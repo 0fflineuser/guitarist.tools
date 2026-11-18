@@ -1,141 +1,111 @@
-import { useState, useEffect, useRef } from 'react';
-import { NOTES, STRING_ROOTS, STRING_MIDI_ROOTS, getScale, getPentatonic, getShapeFretWindow, getChordTones } from '../utils/musicLogic';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { NOTES, NUM_FRETS, STRING_MIDI_ROOTS } from '../utils/musicLogic';
 import styles from './Fretboard.module.css';
 
-const Fretboard = ({ keyIndex, isMinor, shape, showPentatonic = true, showChord = false, activeMidiNote = null, isPlayMode = false, playedNotes = null, targetMidiNotes = [] }) => {
-  const scale = getScale(keyIndex, isMinor);
-  const pentatonic = getPentatonic(scale, isMinor);
-  const chordTones = getChordTones(scale);
-  const windowBounds = getShapeFretWindow(shape, keyIndex, isMinor);
+const STRINGS = [0, 1, 2, 3, 4, 5]; // 1st (high e) on top, like tab
+const SINGLE_DOTS = [3, 5, 7, 9, 15, 17, 19, 21];
+const FRET_MIN_WIDTH = 52; // px per fret before the board starts to scroll
 
-  const numFrets = 22;
-  const strings = [0, 1, 2, 3, 4, 5]; // 1st (high e) to 6th (low E)
-  const frets = Array.from({ length: numFrets + 1 }, (_, i) => i);
+const VARIANT_CLASS = {
+  root: styles.rootNote,
+  scale: styles.scaleNote,
+  blue: styles.blueNote,
+};
 
-  const containerRef = useRef(null);
-  const [showLeftFade, setShowLeftFade] = useState(false);
-  const [showRightFade, setShowRightFade] = useState(false);
-  const [scrollProgress, setScrollProgress] = useState(0);
-  const [thumbWidth, setThumbWidth] = useState(40);
-  const [isScrollable, setIsScrollable] = useState(false);
+/** Tracks horizontal scroll state of an overflowing element. */
+function useHorizontalScroll() {
+  const ref = useRef(null);
+  const [scroll, setScroll] = useState({ scrollable: false, progress: 0, thumb: 40, left: false, right: false });
 
-  const handleScroll = () => {
-    const el = containerRef.current;
+  const update = useCallback(() => {
+    const el = ref.current;
     if (!el) return;
-    const canScrollLeft = el.scrollLeft > 10;
-    const canScrollRight = el.scrollWidth - el.clientWidth - el.scrollLeft > 10;
-    setShowLeftFade(canScrollLeft);
-    setShowRightFade(canScrollRight);
-
-    const maxScroll = el.scrollWidth - el.clientWidth;
-    if (maxScroll > 0) {
-      setIsScrollable(true);
-      setScrollProgress((el.scrollLeft / maxScroll) * 100);
-      const ratio = el.clientWidth / el.scrollWidth;
-      const computedWidth = Math.max(40, Math.min(el.clientWidth / 3, el.clientWidth * ratio));
-      setThumbWidth(computedWidth);
-    } else {
-      setIsScrollable(false);
-    }
-  };
-
-  const handleSliderChange = (e) => {
-    const el = containerRef.current;
-    if (!el) return;
-    const value = parseFloat(e.target.value);
-    const maxScroll = el.scrollWidth - el.clientWidth;
-    el.scrollLeft = (value / 100) * maxScroll;
-    setScrollProgress(value);
-  };
+    const max = el.scrollWidth - el.clientWidth;
+    setScroll({
+      scrollable: max > 1,
+      progress: max > 0 ? (el.scrollLeft / max) * 100 : 0,
+      thumb: Math.max(40, Math.min(el.clientWidth / 3, (el.clientWidth * el.clientWidth) / el.scrollWidth)),
+      left: el.scrollLeft > 10,
+      right: max - el.scrollLeft > 10,
+    });
+  }, []);
 
   useEffect(() => {
-    const el = containerRef.current;
-    if (el) {
-      handleScroll();
-      el.addEventListener('scroll', handleScroll);
-      window.addEventListener('resize', handleScroll);
-      
-      const timer = setTimeout(handleScroll, 100);
-      
-      return () => {
-        el.removeEventListener('scroll', handleScroll);
-        window.removeEventListener('resize', handleScroll);
-        clearTimeout(timer);
-      };
-    }
-  }, [keyIndex, isMinor, shape, activeMidiNote]);
+    const el = ref.current;
+    if (!el) return undefined;
+    update();
+    el.addEventListener('scroll', update, { passive: true });
+    const observer = new ResizeObserver(update);
+    observer.observe(el);
+    return () => {
+      el.removeEventListener('scroll', update);
+      observer.disconnect();
+    };
+  }, [update]);
+
+  const scrollTo = (percent) => {
+    const el = ref.current;
+    if (el) el.scrollLeft = (percent / 100) * (el.scrollWidth - el.clientWidth);
+  };
+
+  return { ref, scroll, scrollTo };
+}
+
+/**
+ * Data-driven fretboard.
+ *
+ * `getNote(stringIndex, fret, midiNote)` returns `null` for an empty position or
+ * `{ label, variant: 'root' | 'scale' | 'blue', pentatonic?, chord?, result?: 'correct' | 'incorrect', title? }`.
+ * `livePosition` (`{ stringIndex, fret }`) marks the note currently being played.
+ */
+const Fretboard = ({ getNote, numFrets = NUM_FRETS, livePosition = null, ariaLabel = 'Fretboard' }) => {
+  const { ref, scroll, scrollTo } = useHorizontalScroll();
+  const frets = Array.from({ length: numFrets + 1 }, (_, i) => i);
+  const minWidth = numFrets * FRET_MIN_WIDTH + 40;
 
   return (
-    <div className={`${styles.fretboardOuter} ${showLeftFade ? styles.showLeftFade : ''} ${showRightFade ? styles.showRightFade : ''}`}>
-      <div ref={containerRef} className={styles.fretboardContainer}>
-        <div className={styles.fretboard}>
+    <div
+      className={`${styles.fretboardOuter} ${scroll.left ? styles.showLeftFade : ''} ${scroll.right ? styles.showRightFade : ''}`}
+    >
+      <div ref={ref} className={styles.fretboardContainer}>
+        <div className={styles.fretboard} style={{ minWidth }} role="img" aria-label={ariaLabel}>
           <div className={styles.fretsBg}>
-            {frets.map(f => (
-              <div key={`fret-bg-${f}`} className={`${styles.fretBg} ${f === 0 ? styles.nut : ''}`}>
-                {f > 0 && [3, 5, 7, 9, 15, 17, 19, 21].includes(f) && <div className={`${styles.dot} single-dot`}></div>}
-                {f > 0 && f === 12 && <div className={`${styles.dot} ${styles.doubleDot}`}></div>}
+            {frets.map((f) => (
+              <div key={f} className={`${styles.fretBg} ${f === 0 ? styles.nut : ''}`}>
+                {SINGLE_DOTS.includes(f) && <div className={styles.dot} />}
+                {f === 12 && <div className={`${styles.dot} ${styles.doubleDot}`} />}
               </div>
             ))}
           </div>
-          
+
           <div className={styles.stringsContainer}>
-            {strings.map(sIndex => (
-              <div key={`string-${sIndex}`} className={styles.guitarString}>
-                {frets.map(f => {
-                  const noteIndex = (STRING_ROOTS[sIndex] + f) % 12;
-                  const isInScale = scale.includes(noteIndex);
-                  const isPentatonic = pentatonic.includes(noteIndex);
-                  const isChordTone = chordTones.includes(noteIndex);
-                  const isRoot = noteIndex === keyIndex;
-                  
-                  const inBaseWindow = f >= windowBounds[0] && f <= windowBounds[1];
-                  const inOctaveUp = f >= windowBounds[0] + 12 && f <= windowBounds[1] + 12;
-                  const inOctaveDown = f >= windowBounds[0] - 12 && f <= windowBounds[1] - 12;
-                  const isInWindow = inBaseWindow || inOctaveUp || inOctaveDown;
-
-                  const isGString = sIndex === 2;
-                  const isCShapeException = shape === 'C' && isGString && (
-                    f === windowBounds[0] + 4 || 
-                    f === windowBounds[0] + 16 || 
-                    f === windowBounds[0] - 8
-                  );
-
-                  const absoluteMidiNote = STRING_MIDI_ROOTS[sIndex] + f;
-
-                  const isTarget = isInScale && isInWindow && !isCShapeException;
-                  const isPlayed = playedNotes && playedNotes.includes(absoluteMidiNote);
-                  const isWrongPitch = isPlayed && targetMidiNotes.length > 0 && !targetMidiNotes.includes(absoluteMidiNote);
-                  
-                  const showNote = isPlayMode
-                    ? (activeMidiNote === absoluteMidiNote)
-                    : (playedNotes !== null ? (isTarget || isWrongPitch) : isTarget);
-
-                  const showPentatonicHighlight = !isPlayMode && showPentatonic && isPentatonic && isTarget;
-                  const showChordHighlight = !isPlayMode && showChord && isChordTone && isTarget;
-                  const isActivePitch = isPlayMode && (activeMidiNote === absoluteMidiNote);
-
-                  let evaluationClass = '';
-                  if (playedNotes !== null && showNote) {
-                    if (isPlayed && isTarget) {
-                      evaluationClass = styles.correctNote;
-                    } else if (isPlayed && !isTarget) {
-                      evaluationClass = styles.incorrectNote;
-                    }
-                  }
+            {STRINGS.map((sIndex) => (
+              <div key={sIndex} className={styles.guitarString}>
+                {frets.map((f) => {
+                  const midiNote = STRING_MIDI_ROOTS[sIndex] + f;
+                  const note = getNote(sIndex, f, midiNote);
+                  const isLive = livePosition && livePosition.stringIndex === sIndex && livePosition.fret === f;
+                  const classes = note
+                    ? [
+                        styles.noteCircle,
+                        VARIANT_CLASS[note.variant] || styles.scaleNote,
+                        note.pentatonic && styles.pentatonicShadow,
+                        note.chord && styles.chordHighlight,
+                        note.result === 'correct' && styles.correctNote,
+                        note.result === 'incorrect' && styles.incorrectNote,
+                      ]
+                        .filter(Boolean)
+                        .join(' ')
+                    : '';
 
                   return (
-                    <div key={`note-${sIndex}-${f}`} className={`${styles.fretCell} ${f === 0 ? styles.openStringCell : ''}`}>
-                      {showNote && (
-                        <div className={`${styles.noteCircle} 
-                          ${isRoot && !isPlayMode && !evaluationClass ? styles.rootNote : styles.scaleNote} 
-                          ${showPentatonicHighlight ? styles.pentatonicShadow : ''}
-                          ${showChordHighlight ? styles.chordHighlight : ''}
-                          ${isActivePitch ? styles.activePitchHighlight : ''}
-                          ${evaluationClass}`}
-                        >
-                          {NOTES[noteIndex]}
+                    <div key={f} className={`${styles.fretCell} ${f === 0 ? styles.openStringCell : ''}`}>
+                      {note && (
+                        <div className={classes} title={note.title || `${NOTES[midiNote % 12]} · fret ${f}`}>
+                          {note.label}
                         </div>
                       )}
+                      {isLive && <div className={styles.livePulse} />}
                     </div>
                   );
                 })}
@@ -143,23 +113,26 @@ const Fretboard = ({ keyIndex, isMinor, shape, showPentatonic = true, showChord 
             ))}
           </div>
         </div>
-        <div className={styles.fretNumbers}>
-          {frets.map(f => (
-            <div key={`num-${f}`} className={styles.fretNum}>{f}</div>
+        <div className={styles.fretNumbers} style={{ minWidth }}>
+          {frets.map((f) => (
+            <div key={f} className={styles.fretNum}>
+              {f}
+            </div>
           ))}
         </div>
       </div>
-      {isScrollable && (
+      {scroll.scrollable && (
         <div className={styles.scrollControlContainer}>
           <input
             type="range"
             min="0"
             max="100"
             step="0.1"
-            value={scrollProgress}
-            onChange={handleSliderChange}
+            value={scroll.progress}
+            onChange={(e) => scrollTo(parseFloat(e.target.value))}
             className={styles.scrollSlider}
-            style={{ '--thumb-width': `${thumbWidth}px` }}
+            style={{ '--thumb-width': `${scroll.thumb}px` }}
+            aria-label="Scroll fretboard"
           />
         </div>
       )}

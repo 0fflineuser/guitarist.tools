@@ -1,5 +1,7 @@
-import { useState, useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { NOTES } from '../utils/musicLogic';
+import { guitarInput } from '../audio/guitarInput';
+import { useIsGuitarConnected } from '../audio/hooks';
 import styles from './TunerPanel.module.css';
 
 const STANDARD_STRINGS = [
@@ -8,117 +10,127 @@ const STANDARD_STRINGS = [
   { note: 'D', midi: 50, name: '4th' },
   { note: 'G', midi: 55, name: '3rd' },
   { note: 'B', midi: 59, name: '2nd' },
-  { note: 'E', midi: 64, name: '1st' }
+  { note: 'E', midi: 64, name: '1st' },
 ];
 
-const TunerPanel = ({ activePitchData, onClose }) => {
-  const isConnected = activePitchData !== undefined;
-  
-  // If not playing anything, show resting state
-  const isPlaying = isConnected && activePitchData !== null;
-  const noteName = isPlaying ? NOTES[activePitchData.midiNote % 12] : '-';
-  const cents = isPlaying ? activePitchData.cents : 0;
+const IN_TUNE_CENTS = 5;
+const HOLD_MS = 1200; // keep showing the last note briefly after it fades out
 
-  // Cents smoothing (low pass filter to avoid needle jitter)
-  const [displayCents, setDisplayCents] = useState(0);
+/** Smoothed tuner reading, driven by its own animation loop. */
+function useTunerReading() {
+  const [reading, setReading] = useState({ midiNote: null, frequency: 0, cents: 0, live: false });
 
   useEffect(() => {
-    const targetCents = isPlaying ? cents : 0;
-    const frameId = requestAnimationFrame(() => {
-      setDisplayCents(prev => prev * 0.8 + targetCents * 0.2);
-    });
-    return () => cancelAnimationFrame(frameId);
-  }, [cents, isPlaying]);
-  
-  // Determine color and status
-  const isPerfect = Math.abs(displayCents) < 5;
-  const isSharp = displayCents > 5;
-  const isFlat = displayCents < -5;
-  
-  let statusText = 'Play a string';
-  let needleColor = 'var(--text-primary)';
-  
-  if (isPlaying) {
-    if (isPerfect) {
-      statusText = 'In Tune';
-      needleColor = '#10b981'; // Green
-    } else if (isSharp) {
-      statusText = 'Too Sharp';
-      needleColor = '#ef4444'; // Red
-    } else if (isFlat) {
-      statusText = 'Too Flat';
-      needleColor = '#f59e0b'; // Orange
-    }
+    let rafId;
+    let smoothed = 0;
+    let held = null;
+    let heldAt = 0;
+
+    const loop = () => {
+      rafId = requestAnimationFrame(loop);
+      const pitch = guitarInput.getState().pitch;
+      const now = performance.now();
+      if (pitch) {
+        held = pitch;
+        heldAt = now;
+      } else if (held && now - heldAt > HOLD_MS) {
+        held = null;
+      }
+
+      // Low-pass filter the needle to avoid jitter.
+      const target = pitch ? pitch.cents : held ? smoothed : 0;
+      smoothed = smoothed * 0.8 + target * 0.2;
+
+      setReading((prev) => {
+        const next = {
+          midiNote: held ? held.midiNote : null,
+          frequency: held ? held.frequency : 0,
+          cents: Math.round(smoothed * 10) / 10,
+          live: !!pitch,
+        };
+        return prev.midiNote === next.midiNote && prev.cents === next.cents && prev.live === next.live ? prev : next;
+      });
+    };
+    loop();
+    return () => cancelAnimationFrame(rafId);
+  }, []);
+
+  return reading;
+}
+
+const TunerPanel = ({ onClose, onRequestConnect }) => {
+  const isConnected = useIsGuitarConnected();
+  const { midiNote, frequency, cents, live } = useTunerReading();
+  const hasNote = midiNote !== null;
+
+  const inTune = hasNote && Math.abs(cents) < IN_TUNE_CENTS;
+  let tone = 'idle';
+  let statusText = isConnected ? 'Play a string' : 'Connect your guitar to tune';
+  if (hasNote) {
+    tone = inTune ? 'good' : Math.abs(cents) < 15 ? 'close' : 'off';
+    statusText = inTune ? 'In tune' : cents > 0 ? 'Sharp · tune down' : 'Flat · tune up';
   }
 
-  // Find closest standard string to highlight
   let closestStringIdx = -1;
-  if (isPlaying) {
+  if (hasNote) {
     let minDiff = Infinity;
     STANDARD_STRINGS.forEach((str, idx) => {
-      const diff = Math.abs(activePitchData.midiNote - str.midi);
+      const diff = Math.abs(midiNote - str.midi);
       if (diff < minDiff) {
         minDiff = diff;
         closestStringIdx = idx;
       }
     });
-    // Only highlight if within 3 semitones of standard open string notes
-    if (Math.abs(activePitchData.midiNote - STANDARD_STRINGS[closestStringIdx].midi) > 3) {
-      closestStringIdx = -1;
-    }
+    if (minDiff > 3) closestStringIdx = -1;
   }
 
-  // Map cents (-50 to 50) to rotation (-45deg to 45deg)
-  const clampedCents = Math.max(-50, Math.min(50, displayCents));
-  const needleRotation = clampedCents * 0.9; 
+  // ±50 cents maps to ±45 degrees.
+  const needleRotation = Math.max(-50, Math.min(50, cents)) * 0.9;
 
   return (
-    <div className={`${styles.tunerPanel} glass-panel fade-in`}>
+    <div className={`${styles.tunerPanel} glass-panel fade-in`} data-tone={tone} role="dialog" aria-label="Guitar tuner">
       <div className={styles.tunerHeader}>
-        <h3>Guitar Tuner</h3>
-        <button 
-          onClick={onClose}
-          title="Close Tuner"
-          style={{background: 'none', border: 'none', color: 'var(--text-secondary)', cursor: 'pointer', padding: '0.25rem', display: 'flex'}}
-        >
+        <h3>Tuner</h3>
+        <button onClick={onClose} className="icon-button" aria-label="Close tuner" title="Close">
           <span className="material-symbols-outlined">close</span>
         </button>
       </div>
 
       <div className={styles.tunerContent}>
-        <div className={styles.tunerNoteDisplay}>
-          <span className={`${styles.tunerNote} ${isPerfect ? styles.perfect : ''}`}>{noteName}</span>
-        </div>
-        
-        <div className={styles.tunerMeter}>
-          <div className={styles.tunerScale}>
-            {/* The marks are visually represented by border-top dashed line now */}
-          </div>
-          <div className={styles.tunerNeedleContainer} style={{ transform: `translateX(-50%) rotate(${needleRotation}deg)` }}>
-            <div 
-              className={styles.tunerNeedle} 
-              style={{ backgroundColor: needleColor }}
-            ></div>
-          </div>
-          <div className={styles.tunerPivot}></div>
+        <div className={`${styles.tunerNoteDisplay} ${live ? '' : styles.held}`}>
+          <span className={styles.tunerNote}>{hasNote ? NOTES[midiNote % 12] : '–'}</span>
+          {hasNote && <span className={styles.octave}>{Math.floor(midiNote / 12) - 1}</span>}
         </div>
 
-        <div className={styles.tunerStatus} style={{ color: needleColor }}>
-          {statusText}
+        <div className={styles.tunerMeter} aria-hidden="true">
+          <div className={styles.tunerScale} />
+          <div className={styles.tunerNeedleContainer} style={{ transform: `translateX(-50%) rotate(${needleRotation}deg)` }}>
+            <div className={styles.tunerNeedle} />
+          </div>
+          <div className={styles.tunerPivot} />
         </div>
+
+        <div className={styles.readout} aria-live="polite">
+          <span className={styles.tunerStatus}>{statusText}</span>
+          {hasNote && (
+            <span className={styles.details}>
+              {cents > 0 ? '+' : ''}
+              {Math.round(cents)}¢ · {frequency.toFixed(1)} Hz
+            </span>
+          )}
+        </div>
+
+        {!isConnected && (
+          <button className={styles.connectBtn} onClick={onRequestConnect}>
+            <span className="material-symbols-outlined">cable</span>
+            Connect guitar
+          </button>
+        )}
 
         <div className={styles.stringsGuide}>
           {STANDARD_STRINGS.map((str, idx) => (
-            <div 
-              key={idx} 
-              className={`${styles.stringGuideItem} ${closestStringIdx === idx ? styles.activeStringGuide : ''}`}
-            >
-              <span 
-                className={styles.stringGuideNote} 
-                style={closestStringIdx === idx ? { color: needleColor } : undefined}
-              >
-                {str.note}
-              </span>
+            <div key={idx} className={`${styles.stringGuideItem} ${closestStringIdx === idx ? styles.activeStringGuide : ''}`}>
+              <span className={styles.stringGuideNote}>{str.note}</span>
               <span className={styles.stringGuideNum}>{str.name}</span>
             </div>
           ))}

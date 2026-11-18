@@ -1,5 +1,6 @@
 .tunerPanel {
-  width: 320px;
+  --tone: var(--text-primary);
+  width: min(320px, calc(100vw - 2rem));
   padding: 1.5rem;
   display: flex;
   flex-direction: column;
@@ -44,9 +45,35 @@
   color: var(--text-primary);
 }
 
-.tunerNote.perfect {
-  color: #10b981; /* emerald-500 */
+.tunerPanel[data-tone='good'] { --tone: var(--success); }
+.tunerPanel[data-tone='close'] { --tone: var(--warning); }
+.tunerPanel[data-tone='off'] { --tone: var(--danger); }
+
+.tunerPanel[data-tone='good'] .tunerNoteDisplay {
+  border-color: var(--success);
+  box-shadow: 0 0 20px color-mix(in srgb, var(--success) 35%, transparent);
 }
+
+.tunerNoteDisplay.held { opacity: 0.55; }
+
+.octave {
+  position: absolute;
+  right: 26px;
+  bottom: 26px;
+  font-size: 1rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.readout { display: flex; flex-direction: column; align-items: center; gap: 0.25rem; min-height: 2.75rem; }
+.details { font-size: 0.8125rem; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+
+.connectBtn {
+  display: inline-flex; align-items: center; gap: 0.5rem;
+  padding: 0.625rem 1rem; background: var(--text-primary); color: var(--bg-color);
+  border: none; font: 600 0.8125rem 'Inter', sans-serif; text-transform: uppercase; letter-spacing: 0.04em; cursor: pointer;
+}
+.connectBtn :global(.material-symbols-outlined) { font-size: 1.125rem; }
 
 .tunerMeter {
   width: 100%;
@@ -86,8 +113,9 @@
   left: 0;
   width: 100%;
   height: 100%;
-  background-color: var(--text-primary);
+  background-color: var(--tone);
   border-radius: 2px;
+  transition: background-color 0.2s;
 }
 
 .tunerPivot {
@@ -104,7 +132,8 @@
 
 .tunerStatus {
   font-size: 0.875rem;
-  color: var(--text-secondary);
+  font-weight: 600;
+  color: var(--tone);
   text-transform: uppercase;
   letter-spacing: 0.1em;
 }
@@ -119,6 +148,7 @@
 }
 
 .stringGuideItem {
+  color: var(--text-primary);
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -129,13 +159,14 @@
 
 .stringGuideItem.activeStringGuide {
   opacity: 1;
+  color: var(--tone);
   transform: scale(1.1);
 }
 
 .stringGuideNote {
   font-size: 0.9rem;
   font-weight: 700;
-  color: var(--text-primary);
+  color: inherit;
 }
 
 .stringGuideNum {

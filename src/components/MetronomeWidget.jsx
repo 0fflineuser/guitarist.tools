@@ -1,194 +1,188 @@
-import { useState, useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { metronome } from '../utils/metronomeLogic';
+import { usePersistentState } from '../utils/storage';
 import Button from './shared/Button';
 import Select from './shared/Select';
 import styles from './MetronomeWidget.module.css';
 
-const MetronomeWidget = ({ isOpen, onClose }) => {
-  const [isPlaying, setIsPlaying] = useState(false);
-  const [tempo, setTempo] = useState(120);
-  const [beatsPerBar, setBeatsPerBar] = useState(4);
-  const [subdivision, setSubdivision] = useState(1);
-  const [visualTick, setVisualTick] = useState(null);
-  const [soundType, setSoundType] = useState('synth');
-  const [activeBeat, setActiveBeat] = useState(0);
+const TAP_RESET_MS = 2000;
+const clampTempo = (t) => Math.max(30, Math.min(300, Math.round(t)));
 
+/**
+ * Floating metronome. It stays mounted while closed so the click keeps going;
+ * `onPlayingChange` lets the tools button show that it is running.
+ */
+const MetronomeWidget = ({ isOpen, onClose, onPlayingChange }) => {
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [tempo, setTempo] = usePersistentState('gt_metronome_tempo', 120);
+  const [beatsPerBar, setBeatsPerBar] = usePersistentState('gt_metronome_beats', 4);
+  const [subdivision, setSubdivision] = usePersistentState('gt_metronome_subdivision', 1);
+  const [soundType, setSoundType] = usePersistentState('gt_metronome_sound', 'synth');
+  const [visualTick, setVisualTick] = useState(null);
+  const [activeBeat, setActiveBeat] = useState(0);
   const tapTimes = useRef([]);
 
+  // Keep the engine in sync with the (possibly persisted) settings.
   useEffect(() => {
-    metronome.onTick = (isAccent, isBeat, isSub, beatIndex) => {
-      if (isAccent) setVisualTick('accent');
-      else if (isBeat) setVisualTick('beat');
-      else setVisualTick('sub');
-      
-      if (isBeat || isAccent) {
-        setActiveBeat(beatIndex || 0);
-      }
-      
-      setTimeout(() => setVisualTick(null), 100);
-    };
+    metronome.setTempo(tempo);
+    metronome.setBeatsPerBar(beatsPerBar);
+    metronome.setSubdivision(subdivision);
+    metronome.setSoundType(soundType);
+  }, [tempo, beatsPerBar, subdivision, soundType]);
 
+  useEffect(() => {
+    let clearTimer;
+    metronome.onTick = (isAccent, isBeat, _isSub, beatIndex) => {
+      setVisualTick(isAccent ? 'accent' : isBeat ? 'beat' : 'sub');
+      if (isBeat) setActiveBeat(beatIndex);
+      clearTimeout(clearTimer);
+      clearTimer = setTimeout(() => setVisualTick(null), 100);
+    };
     return () => {
+      clearTimeout(clearTimer);
       metronome.onTick = null;
       metronome.stop();
     };
   }, []);
 
+  useEffect(() => {
+    onPlayingChange?.(isPlaying);
+  }, [isPlaying, onPlayingChange]);
+
   const togglePlay = () => {
     if (isPlaying) {
       metronome.stop();
-      setIsPlaying(false);
     } else {
+      setActiveBeat(0);
       metronome.start();
-      setIsPlaying(true);
     }
-  };
-
-  const handleTempoChange = (newTempo) => {
-    const boundedTempo = Math.max(30, Math.min(newTempo, 300));
-    setTempo(boundedTempo);
-    metronome.setTempo(boundedTempo);
-  };
-
-  const handleBeatsChange = (newBeats) => {
-    setBeatsPerBar(newBeats);
-    metronome.setBeatsPerBar(newBeats);
-    setActiveBeat(0);
-  };
-
-  const handleSubdivisionChange = (newSub) => {
-    setSubdivision(newSub);
-    metronome.setSubdivision(newSub);
-  };
-
-  const handleSoundTypeChange = (newType) => {
-    setSoundType(newType);
-    metronome.setSoundType(newType);
+    setIsPlaying(!isPlaying);
   };
 
   const handleTap = () => {
     const now = performance.now();
     const times = tapTimes.current;
+    if (times.length && now - times[times.length - 1] > TAP_RESET_MS) times.length = 0;
     times.push(now);
-    
-    if (times.length > 4) {
-      times.shift();
-    }
-    
+    if (times.length > 5) times.shift();
     if (times.length >= 2) {
-      let totalDiff = 0;
-      for (let i = 1; i < times.length; i++) {
-        totalDiff += (times[i] - times[i-1]);
-      }
-      const avgDiff = totalDiff / (times.length - 1);
-      const tappedBpm = Math.round(60000 / avgDiff);
-      const boundedBpm = Math.max(30, Math.min(tappedBpm, 300));
-      handleTempoChange(boundedBpm);
+      const avg = (times[times.length - 1] - times[0]) / (times.length - 1);
+      setTempo(clampTempo(60000 / avg));
     }
   };
 
+  // Keyboard shortcuts while the panel is open: space toggles, arrows nudge the tempo.
   useEffect(() => {
-    const clearTaps = () => {
-      tapTimes.current = [];
+    if (!isOpen) return undefined;
+    const onKey = (e) => {
+      if (e.target.closest('input, select, textarea, button')) return;
+      if (e.code === 'Space') {
+        e.preventDefault();
+        togglePlay();
+      } else if (e.key === 'ArrowUp' || e.key === 'ArrowRight') {
+        e.preventDefault();
+        setTempo((t) => clampTempo(t + (e.shiftKey ? 5 : 1)));
+      } else if (e.key === 'ArrowDown' || e.key === 'ArrowLeft') {
+        e.preventDefault();
+        setTempo((t) => clampTempo(t - (e.shiftKey ? 5 : 1)));
+      }
     };
-    const timer = setInterval(clearTaps, 2000);
-    return () => clearInterval(timer);
-  }, []);
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  });
+
+  if (!isOpen) return null;
 
   return (
-    <div className={styles.metronomeWrapper}>
-      {isOpen && (
-        <div className={`${styles.metronomePanel} glass-panel fade-in`}>
-          <button 
-            onClick={onClose}
-            className={styles.closeBtn}
-            title="Close"
-          >
-            <span className="material-symbols-outlined">close</span>
-          </button>
+    <div className={`${styles.metronomePanel} glass-panel fade-in`} role="dialog" aria-label="Metronome">
+      <button onClick={onClose} className={styles.closeBtn} aria-label="Close metronome" title="Close">
+        <span className="material-symbols-outlined">close</span>
+      </button>
 
-          {/* Beat visualizer row */}
-          <div className={styles.beatIndicatorsRow}>
-            {Array.from({ length: beatsPerBar }).map((_, i) => (
-              <div 
-                key={i} 
-                className={`
-                  ${styles.beatIndicatorDot} 
-                  ${isPlaying && activeBeat === i ? styles.activeDot : ''} 
-                  ${isPlaying && activeBeat === i && visualTick === 'accent' ? styles.activeAccentDot : ''}
-                  ${i === 0 ? styles.accentDot : ''}
-                `}
-              />
-            ))}
-          </div>
+      <div className={styles.beatIndicatorsRow} aria-hidden="true">
+        {Array.from({ length: beatsPerBar }).map((_, i) => (
+          <div
+            key={i}
+            className={[
+              styles.beatIndicatorDot,
+              i === 0 && styles.accentDot,
+              isPlaying && activeBeat === i && styles.activeDot,
+              isPlaying && activeBeat === i && visualTick === 'accent' && styles.activeAccentDot,
+            ]
+              .filter(Boolean)
+              .join(' ')}
+          />
+        ))}
+      </div>
 
-          <div className={styles.displayContainer}>
-            <button 
-              className={styles.adjustBtn} 
-              onClick={() => handleTempoChange(tempo - 1)}
-              disabled={tempo <= 30}
-              title="Decrease Tempo"
-            >
-              <span className="material-symbols-outlined">remove</span>
-            </button>
+      <div className={styles.displayContainer}>
+        <button
+          className={styles.adjustBtn}
+          onClick={() => setTempo(clampTempo(tempo - 1))}
+          disabled={tempo <= 30}
+          aria-label="Decrease tempo"
+        >
+          <span className="material-symbols-outlined">remove</span>
+        </button>
 
-            <div className={styles.metronomeDisplay}>
-              <span className={styles.bpmText}>{tempo}</span>
-              <span className={styles.bpmLabel}>BPM</span>
-            </div>
-
-            <button 
-              className={styles.adjustBtn} 
-              onClick={() => handleTempoChange(tempo + 1)}
-              disabled={tempo >= 300}
-              title="Increase Tempo"
-            >
-              <span className="material-symbols-outlined">add</span>
-            </button>
-          </div>
-
-          <div className={styles.metronomeControlsInner}>
-            <input 
-              type="range" 
-              min="30" max="300" 
-              value={tempo} 
-              onChange={(e) => handleTempoChange(parseInt(e.target.value))}
-              className={styles.bpmSlider}
-            />
-            
-            <Button variant="secondary" className={styles.tapBtn} onClick={handleTap}>
-              Tap Tempo
-            </Button>
-
-            <div className={styles.settingsRow}>
-              <Select label="Time" value={beatsPerBar} onChange={e => handleBeatsChange(parseInt(e.target.value))}>
-                {[2, 3, 4, 5, 6, 7, 8].map(b => (
-                   <option key={b} value={b}>{b}/4</option>
-                ))}
-              </Select>
-
-              <Select label="Notes" value={subdivision} onChange={e => handleSubdivisionChange(parseInt(e.target.value))}>
-                <option value={1}>1/4</option>
-                <option value={2}>1/8</option>
-                <option value={3}>1/8 T</option>
-                <option value={4}>1/16</option>
-              </Select>
-
-              <Select label="Sound" value={soundType} onChange={e => handleSoundTypeChange(e.target.value)}>
-                <option value="synth">Synth</option>
-                <option value="woodblock">Woodblock</option>
-                <option value="cowbell">Cowbell</option>
-              </Select>
-            </div>
-
-            <Button variant={isPlaying ? 'secondary' : 'primary'} onClick={togglePlay} style={{ marginTop: '0.5rem' }}>
-              <span className="material-symbols-outlined" style={{display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '1.75rem'}}>
-                {isPlaying ? 'pause' : 'play_arrow'}
-              </span>
-            </Button>
-          </div>
+        <div className={styles.metronomeDisplay}>
+          <span className={styles.bpmText}>{tempo}</span>
+          <span className={styles.bpmLabel}>BPM</span>
         </div>
-      )}
+
+        <button
+          className={styles.adjustBtn}
+          onClick={() => setTempo(clampTempo(tempo + 1))}
+          disabled={tempo >= 300}
+          aria-label="Increase tempo"
+        >
+          <span className="material-symbols-outlined">add</span>
+        </button>
+      </div>
+
+      <div className={styles.metronomeControlsInner}>
+        <input
+          type="range"
+          min="30"
+          max="300"
+          value={tempo}
+          onChange={(e) => setTempo(parseInt(e.target.value, 10))}
+          className={styles.bpmSlider}
+          aria-label="Tempo"
+        />
+
+        <Button variant="secondary" className={styles.tapBtn} onClick={handleTap}>
+          Tap Tempo
+        </Button>
+
+        <div className={styles.settingsRow}>
+          <Select label="Time" value={beatsPerBar} onChange={(e) => setBeatsPerBar(parseInt(e.target.value, 10))}>
+            {[2, 3, 4, 5, 6, 7, 8].map((b) => (
+              <option key={b} value={b}>
+                {b}/4
+              </option>
+            ))}
+          </Select>
+
+          <Select label="Notes" value={subdivision} onChange={(e) => setSubdivision(parseInt(e.target.value, 10))}>
+            <option value={1}>1/4</option>
+            <option value={2}>1/8</option>
+            <option value={3}>1/8 T</option>
+            <option value={4}>1/16</option>
+          </Select>
+
+          <Select label="Sound" value={soundType} onChange={(e) => setSoundType(e.target.value)}>
+            <option value="synth">Synth</option>
+            <option value="woodblock">Woodblock</option>
+            <option value="cowbell">Cowbell</option>
+          </Select>
+        </div>
+
+        <Button variant={isPlaying ? 'secondary' : 'primary'} onClick={togglePlay} aria-label={isPlaying ? 'Stop' : 'Start'}>
+          <span className={`material-symbols-outlined ${styles.playIcon}`}>{isPlaying ? 'pause' : 'play_arrow'}</span>
+        </Button>
+        <p className={styles.shortcutHint}>Space to start/stop · arrows to nudge tempo</p>
+      </div>
     </div>
   );
 };

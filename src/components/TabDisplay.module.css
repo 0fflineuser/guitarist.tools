@@ -3,8 +3,8 @@
   flex: 1;
   background: var(--panel-bg);
   border: 1px solid var(--panel-border);
-  border-radius: 8px;
   overflow: hidden;
+  min-height: 320px;
   display: flex;
   flex-direction: column;
 }
@@ -17,17 +17,14 @@
   align-items: center;
 }
 
-.tabTitle {
-  font-size: 1.25rem;
-  margin: 0;
-}
+.actions { display: flex; gap: 0.5rem; }
 
 .tabContent {
   display: flex;
   flex-direction: column;
   padding: 1rem;
-  font-family: 'Inter', monospace;
   font-weight: 600;
+  font-variant-numeric: tabular-nums;
   overflow-y: auto;
   flex: 1;
   position: relative;
@@ -104,7 +101,8 @@
   align-items: center;
   justify-content: center;
   color: var(--text-secondary);
-  font-style: italic;
+  text-align: center;
+  padding: 1rem;
   position: absolute;
   left: 0;
   right: 0;

@@ -1,101 +1,73 @@
-import { useState } from 'react';
+import { lazy, Suspense, useEffect } from 'react';
 import { Routes, Route, Navigate, NavLink, useLocation } from 'react-router-dom';
-import ExploreMode from './components/ExploreMode';
-import PracticeMode from './components/PracticeMode';
-import PlayMode from './components/PlayMode';
-import RhythmMode from './components/RhythmMode';
-import LegatoMode from './components/LegatoMode';
-import BluesCoach from './components/BluesCoach';
 import SideNav from './components/SideNav';
 import ToolsMenuWidget from './components/ToolsMenuWidget';
-import './index.css';
+import { findSection } from './sections';
 import styles from './App.module.css';
 
+// Each mode is its own chunk so the first load only pays for the current page.
+const ExploreMode = lazy(() => import('./components/ExploreMode'));
+const PracticeMode = lazy(() => import('./components/PracticeMode'));
+const PlayMode = lazy(() => import('./components/PlayMode'));
+const RhythmMode = lazy(() => import('./components/RhythmMode'));
+const LegatoMode = lazy(() => import('./components/LegatoMode'));
+const BluesCoach = lazy(() => import('./components/BluesCoach'));
+const TabTrainer = lazy(() => import('./components/TabTrainer'));
+
 function App() {
-  const location = useLocation();
-  const isPlayMode = location.pathname.startsWith('/play');
-  const isRhythmMode = location.pathname.startsWith('/rhythm');
-  const isLegatoMode = location.pathname.startsWith('/legato');
-  const isBluesMode = location.pathname.startsWith('/blues');
-  const [keyIndex, setKeyIndex] = useState(0); // C
-  const [isMinor, setIsMinor] = useState(false); // Major
-  const [shape, setShape] = useState('C');
-  const [activePitchData, setActivePitchData] = useState(null);
-  const [activeAttackTime, setActiveAttackTime] = useState(null);
-  const [activeAudioData, setActiveAudioData] = useState(null);
-  const [isGuitarConnected, setIsGuitarConnected] = useState(false);
+  const { pathname } = useLocation();
+  const section = findSection(pathname);
+
+  useEffect(() => {
+    document.title = `${section.title} · guitarist.tools`;
+  }, [section]);
 
   return (
     <div className={styles.appLayout}>
+      <a href="#main" className="skip-link">
+        Skip to content
+      </a>
       <SideNav />
       <div className={styles.appMain}>
         <div className={styles.appContainer}>
-          <header className={`${styles.appHeader} glass-panel`}>
-        <div className={styles.logo}>
-          <h1>{isPlayMode ? 'Play' : isRhythmMode ? 'Rhythm' : isLegatoMode ? 'Legato' : isBluesMode ? 'Blues Coach' : 'CAGED'}</h1>
-        </div>
-        {isPlayMode && (
-          <nav className={styles.tabs}>
-            <NavLink 
-              to="/play/visualizer"
-              className={({ isActive }) => `${styles.tabBtn} ${isActive ? styles.active : ''}`}
-            >
-              Visualizer
-            </NavLink>
-            <NavLink 
-              to="/play/tab"
-              className={({ isActive }) => `${styles.tabBtn} ${isActive ? styles.active : ''}`}
-            >
-              Infinite Tab
-            </NavLink>
-          </nav>
-        )}
-        
-        {(!isPlayMode && !isRhythmMode && !isLegatoMode && !isBluesMode) && (
-          <nav className={styles.tabs}>
-            <NavLink 
-              to="/explore"
-              className={({ isActive }) => `${styles.tabBtn} ${isActive ? styles.active : ''}`}
-            >
-              Explore
-            </NavLink>
-            <NavLink 
-              to="/practice"
-              className={({ isActive }) => `${styles.tabBtn} ${isActive ? styles.active : ''}`}
-            >
-              Practice
-            </NavLink>
-          </nav>
-        )}
-      </header>
+          <header className={styles.appHeader}>
+            <div className={styles.headerText}>
+              <h1>{section.title}</h1>
+              <p>{section.description}</p>
+            </div>
+            {section.tabs && (
+              <nav className={styles.tabs} aria-label={`${section.title} views`}>
+                {section.tabs.map((tab) => (
+                  <NavLink
+                    key={tab.to}
+                    to={tab.to}
+                    className={({ isActive }) => `${styles.tabBtn} ${isActive ? styles.active : ''}`}
+                  >
+                    {tab.label}
+                  </NavLink>
+                ))}
+              </nav>
+            )}
+          </header>
 
-      <main className={styles.mainContent}>
-        <Routes>
-          <Route path="/explore" element={
-            <ExploreMode 
-              keyIndex={keyIndex} setKeyIndex={setKeyIndex}
-              isMinor={isMinor} setIsMinor={setIsMinor}
-              shape={shape} setShape={setShape}
-            />
-          } />
-          <Route path="/practice" element={<PracticeMode activePitchData={activePitchData} isGuitarConnected={isGuitarConnected} />} />
-          <Route path="/rhythm" element={<RhythmMode activeAttackTime={activeAttackTime} isGuitarConnected={isGuitarConnected} />} />
-          <Route path="/legato" element={<LegatoMode activePitchData={activePitchData} activeAttackTime={activeAttackTime} activeAudioData={activeAudioData} isGuitarConnected={isGuitarConnected} />} />
-          <Route path="/blues" element={<BluesCoach activePitchData={activePitchData} activeAttackTime={activeAttackTime} isGuitarConnected={isGuitarConnected} />} />
-          <Route path="/play/*" element={<PlayMode activePitchData={activePitchData} activeAttackTime={activeAttackTime} activeAudioData={activeAudioData} />} />
-          <Route path="*" element={<Navigate to="/explore" replace />} />
-        </Routes>
-      </main>
+          <main id="main" className={styles.mainContent}>
+            <Suspense fallback={<div className={styles.loading} aria-busy="true" />}>
+              <Routes>
+                <Route path="/explore" element={<ExploreMode />} />
+                <Route path="/practice" element={<PracticeMode />} />
+                <Route path="/rhythm" element={<RhythmMode />} />
+                <Route path="/legato" element={<LegatoMode />} />
+                <Route path="/blues" element={<BluesCoach />} />
+                <Route path="/tabs" element={<TabTrainer />} />
+                <Route path="/play/*" element={<PlayMode />} />
+                <Route path="*" element={<Navigate to="/explore" replace />} />
+              </Routes>
+            </Suspense>
+          </main>
+        </div>
+      </div>
+      <ToolsMenuWidget />
     </div>
-  </div>
-  <ToolsMenuWidget 
-    activePitchData={activePitchData} 
-    onPitchDetected={setActivePitchData} 
-    onAttackDetected={setActiveAttackTime}
-    onAudioData={setActiveAudioData}
-    onConnectionChange={setIsGuitarConnected}
-  />
-</div>
   );
 }
 

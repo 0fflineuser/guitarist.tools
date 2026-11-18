@@ -5,79 +5,99 @@ import styles from './TabDisplay.module.css';
 const STRINGS = ['e', 'B', 'G', 'D', 'A', 'E'];
 const COLUMN_WIDTH = 32;
 const LABELS_WIDTH = 40;
+const TEXT_ROW_LENGTH = 24;
 
-const TabDisplay = ({ notes = [], onClear }) => {
+/** Plain-text tab, e.g. for pasting into a forum post or notes app. */
+function toAsciiTab(notes) {
+  const blocks = [];
+  for (let i = 0; i < notes.length; i += TEXT_ROW_LENGTH) {
+    const chunk = notes.slice(i, i + TEXT_ROW_LENGTH);
+    const lines = STRINGS.map((name, s) => {
+      const cells = chunk.map((n) => {
+        const fret = n.stringIndex === s ? String(n.fret) : '';
+        return fret.padEnd(2, '-') + '-';
+      });
+      return `${name}|-${cells.join('')}|`;
+    });
+    blocks.push(lines.join('\n'));
+  }
+  return blocks.join('\n\n');
+}
+
+const TabDisplay = ({ notes = [], onClear, isConnected }) => {
   const containerRef = useRef(null);
   const scrollRef = useRef(null);
   const [notesPerRow, setNotesPerRow] = useState(20);
+  const [copied, setCopied] = useState(false);
 
-  // Measure available width and calculate notes per row
   useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return undefined;
     const measure = () => {
-      if (containerRef.current) {
-        const width = containerRef.current.clientWidth;
-        const availableWidth = width - LABELS_WIDTH - 32; // padding offset
-        const maxColumns = Math.max(1, Math.floor(availableWidth / COLUMN_WIDTH));
-        setNotesPerRow(maxColumns);
-      }
+      const available = el.clientWidth - LABELS_WIDTH - 32;
+      setNotesPerRow(Math.max(1, Math.floor(available / COLUMN_WIDTH)));
     };
-
     measure();
     const observer = new ResizeObserver(measure);
-    if (containerRef.current) {
-      observer.observe(containerRef.current);
-    }
-
+    observer.observe(el);
     return () => observer.disconnect();
   }, []);
 
-  // Auto-scroll vertically when notes change
+  // Keep the newest notes in view.
   useEffect(() => {
-    if (scrollRef.current) {
-      scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
-    }
+    if (scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
   }, [notes, notesPerRow]);
 
-  // Chunk notes into rows
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(toAsciiTab(notes));
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+    } catch {
+      // Clipboard can be unavailable (permissions, insecure context).
+    }
+  };
+
   const rows = [];
-  for (let i = 0; i < Math.max(1, notes.length); i += notesPerRow) {
-    rows.push(notes.slice(i, i + notesPerRow));
-  }
+  for (let i = 0; i < notes.length; i += notesPerRow) rows.push(notes.slice(i, i + notesPerRow));
 
   return (
     <div className={styles.tabWrapper} ref={containerRef}>
       <div className={styles.tabHeader}>
-        <h3 className={styles.tabTitle}>Infinite Tab</h3>
-        <Button variant="secondary" onClick={onClear} disabled={notes.length === 0}>
-          Clear Tab
-        </Button>
+        <span className="eyebrow">{notes.length} notes</span>
+        <div className={styles.actions}>
+          <Button variant="secondary" onClick={copy} disabled={notes.length === 0}>
+            {copied ? 'Copied' : 'Copy as text'}
+          </Button>
+          <Button variant="secondary" onClick={onClear} disabled={notes.length === 0}>
+            Clear
+          </Button>
+        </div>
       </div>
-      
+
       <div className={styles.tabContent} ref={scrollRef}>
         {notes.length === 0 ? (
           <div className={styles.emptyState}>
-            Play notes to generate tab...
+            {isConnected ? 'Start playing: every note you play is written here as tab.' : 'Connect your guitar from the tools button, then start playing.'}
           </div>
         ) : (
           rows.map((rowNotes, rowIndex) => (
             <div key={rowIndex} className={styles.tabRow}>
               <div className={styles.stringLabels}>
-                {STRINGS.map((str, idx) => (
-                  <div key={idx} className={styles.stringLabel}>{str}</div>
+                {STRINGS.map((str) => (
+                  <div key={str + rowIndex} className={styles.stringLabel}>
+                    {str}
+                  </div>
                 ))}
               </div>
-              
               <div className={styles.scrollArea}>
-                {rowNotes.map((note, colIndex) => (
-                  <div key={note.id || colIndex} className={styles.tabColumn}>
-                    {[0, 1, 2, 3, 4, 5].map(stringIndex => {
-                      const isPlayedString = note.stringIndex === stringIndex;
-                      return (
-                        <div key={stringIndex} className={styles.tabCell}>
-                          {isPlayedString ? <span>{note.fret}</span> : null}
-                        </div>
-                      );
-                    })}
+                {rowNotes.map((note) => (
+                  <div key={note.id} className={styles.tabColumn}>
+                    {STRINGS.map((_, stringIndex) => (
+                      <div key={stringIndex} className={styles.tabCell}>
+                        {note.stringIndex === stringIndex && <span>{note.fret}</span>}
+                      </div>
+                    ))}
                   </div>
                 ))}
               </div>

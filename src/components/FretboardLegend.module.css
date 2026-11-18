@@ -1,0 +1,29 @@
+.legend {
+  list-style: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 1.25rem;
+  font-size: 0.8125rem;
+  color: var(--text-secondary);
+}
+
+.legend li {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.swatch {
+  display: inline-block;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--note-scale-bg);
+  border: 1px solid var(--note-border);
+}
+
+.root { background: var(--note-root-bg); border-color: var(--note-root-bg); }
+.pentatonic { box-shadow: var(--pentatonic-glow); border: 2px solid var(--text-primary); }
+.chord { border-radius: 0; border: 2px solid var(--text-primary); }
+.correct { background: var(--success); border-color: var(--success); }
+.incorrect { background: var(--danger); border-color: var(--danger); }

@@ -1,51 +1,5 @@
-.metronomeWrapper {
-  position: fixed;
-  bottom: 2rem;
-  right: 2rem;
-  z-index: 1100; /* Set above ToolsMenuWidget (1000) to hide the floating + button behind the panel */
-  display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: 1rem;
-}
-
-.metronomeToggle {
-  width: 60px;
-  height: 60px;
-  border-radius: 50%;
-  background-color: var(--panel-bg);
-  border: 1px solid var(--panel-border);
-  color: var(--text-primary);
-  display: flex;
-  justify-content: center;
-  align-items: center;
-  cursor: pointer;
-  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.4);
-  transition: all 0.3s ease;
-}
-
-:global(.light-mode) .metronomeToggle {
-  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.1);
-}
-
-.metronomeToggle:hover {
-  background-color: var(--nav-hover-bg);
-  border-color: var(--text-primary);
-}
-
-.metronomeToggle.pulse {
-  border-color: var(--text-secondary);
-  animation: borderPulse 2s infinite;
-}
-
-@keyframes borderPulse {
-  0% { box-shadow: 0 0 0 0 rgba(150, 150, 150, 0.5); }
-  70% { box-shadow: 0 0 0 15px rgba(150, 150, 150, 0); }
-  100% { box-shadow: 0 0 0 0 rgba(150, 150, 150, 0); }
-}
-
 .metronomePanel {
-  width: 320px;
+  width: min(320px, calc(100vw - 2rem));
   padding: 2.25rem 1.5rem 1.5rem 1.5rem;
   display: flex;
   flex-direction: column;
@@ -67,7 +21,6 @@
   align-items: center;
   justify-content: center;
   transition: color 0.2s ease, transform 0.2s ease;
-  outline: none;
 }
 
 .closeBtn:hover {
@@ -98,14 +51,14 @@
 }
 
 .activeDot {
-  background-color: #6366f1 !important; /* Indigo beat glow */
-  box-shadow: 0 0 12px #6366f1, inset 0 1px 2px rgba(255, 255, 255, 0.4) !important;
+  background-color: var(--text-primary);
+  box-shadow: 0 0 10px color-mix(in srgb, var(--text-primary) 60%, transparent);
   transform: scale(1.15);
 }
 
 .activeAccentDot {
-  background-color: #10b981 !important; /* Emerald accent glow */
-  box-shadow: 0 0 16px #10b981, inset 0 1px 2px rgba(255, 255, 255, 0.5) !important;
+  background-color: var(--success);
+  box-shadow: 0 0 14px var(--success);
   transform: scale(1.25);
 }
 
@@ -125,8 +78,6 @@
   background-color: var(--bg-color);
   border: 1px solid var(--panel-border);
   padding: 0.75rem 0;
-  border-radius: 8px;
-  box-shadow: inset 0 2px 8px rgba(0, 0, 0, 0.2);
   width: 160px;
   box-sizing: border-box;
 }
@@ -159,7 +110,6 @@
   align-items: center;
   cursor: pointer;
   transition: all 0.2s ease;
-  outline: none; /* Clear browser blue outline */
   flex-shrink: 0;
   aspect-ratio: 1 / 1;
 }
@@ -195,6 +145,10 @@
   accent-color: var(--text-primary);
   cursor: pointer;
 }
+
+.playIcon { display: flex; align-items: center; justify-content: center; font-size: 1.75rem; }
+
+.shortcutHint { font-size: 0.6875rem; color: var(--text-secondary); text-align: center; margin-top: -0.75rem; }
 
 .tapBtn {
   width: 100%;
@@ -296,4 +250,6 @@
   .bpmSlider {
     height: 12px;
   }
+
+  .shortcutHint { display: none; }
 }

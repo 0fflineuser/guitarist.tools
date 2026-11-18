@@ -1,393 +1,272 @@
-import { useState, useEffect, useRef } from 'react';
-import { getSharedAudioContext } from '../utils/audioContext';
+import { useRef, useState } from 'react';
 import { NOTES } from '../utils/musicLogic';
+import { guitarInput } from '../audio/guitarInput';
+import { useAudioFrames, useIsGuitarConnected, useLiveMidi, useNoteEvents } from '../audio/hooks';
+import { playCompleteCue, playStepCue } from '../audio/cues';
 import Button from './shared/Button';
+import { ConnectNotice } from './trainer/TrainerParts';
 import styles from './LegatoMode.module.css';
 
 const EXERCISES = [
   {
     id: 'hammer-on',
-    name: 'Hammer-On Drill',
-    description: 'Pluck the first note cleanly, then press your fretting finger down hard on a higher fret to trigger the second note. Do not pluck the second note.',
+    icon: 'keyboard_double_arrow_up',
+    name: 'Hammer-On',
+    description: 'Pick a note, then hammer onto a higher fret on the same string without picking again.',
     steps: [
-      { type: 'pick', label: '1. PLUCK', instruction: 'Pluck any note' },
-      { type: 'legato', label: '2. HAMMER-ON', direction: 'up', instruction: 'Hammer-on to a HIGHER note' }
-    ]
+      { type: 'pick', label: 'Pick', instruction: 'Pick any note' },
+      { type: 'legato', label: 'Hammer-on', direction: 'up', instruction: 'Hammer to a higher note' },
+    ],
   },
   {
     id: 'pull-off',
-    name: 'Pull-Off Drill',
-    description: 'Pluck the first note cleanly, then pull your fretting finger off to sound a lower fretted or open note. Do not pluck the second note.',
+    icon: 'keyboard_double_arrow_down',
+    name: 'Pull-Off',
+    description: 'Pick a note, then pull your finger off to sound a lower fret or the open string.',
     steps: [
-      { type: 'pick', label: '1. PLUCK', instruction: 'Pluck any note' },
-      { type: 'legato', label: '2. PULL-OFF', direction: 'down', instruction: 'Pull-off to a LOWER note' }
-    ]
+      { type: 'pick', label: 'Pick', instruction: 'Pick any note' },
+      { type: 'legato', label: 'Pull-off', direction: 'down', instruction: 'Pull off to a lower note' },
+    ],
   },
   {
     id: 'ascending-run',
-    name: 'Ascending Legato Run',
-    description: 'Pluck the first note, then hammer-on twice consecutively to higher notes. Essential for building 3-note-per-string speed.',
+    icon: 'trending_up',
+    name: 'Ascending Run',
+    description: 'One pick, two hammer-ons. The core of three-notes-per-string runs.',
     steps: [
-      { type: 'pick', label: '1. PLUCK', instruction: 'Pluck starting note' },
-      { type: 'legato', label: '2. HAMMER 1', direction: 'up', instruction: 'Hammer-on to a HIGHER note' },
-      { type: 'legato', label: '3. HAMMER 2', direction: 'up', instruction: 'Hammer-on to another HIGHER note' }
-    ]
+      { type: 'pick', label: 'Pick', instruction: 'Pick the starting note' },
+      { type: 'legato', label: 'Hammer 1', direction: 'up', instruction: 'Hammer to a higher note' },
+      { type: 'legato', label: 'Hammer 2', direction: 'up', instruction: 'Hammer higher again' },
+    ],
   },
   {
     id: 'descending-run',
-    name: 'Descending Legato Run',
-    description: 'Pluck the first high note, then pull-off twice consecutively to lower frets. Build speed on descending scales.',
+    icon: 'trending_down',
+    name: 'Descending Run',
+    description: 'One pick, two pull-offs. Builds clean descending lines.',
     steps: [
-      { type: 'pick', label: '1. PLUCK', instruction: 'Pluck high starting note' },
-      { type: 'legato', label: '2. PULL 1', direction: 'down', instruction: 'Pull-off to a LOWER note' },
-      { type: 'legato', label: '3. PULL 2', direction: 'down', instruction: 'Pull-off to another LOWER note' }
-    ]
+      { type: 'pick', label: 'Pick', instruction: 'Pick the high starting note' },
+      { type: 'legato', label: 'Pull 1', direction: 'down', instruction: 'Pull off to a lower note' },
+      { type: 'legato', label: 'Pull 2', direction: 'down', instruction: 'Pull off lower again' },
+    ],
   },
   {
     id: 'trill',
-    name: 'Trill Master',
-    description: 'Pluck the first note, then alternate rapidly between a higher and lower note using only hammer-ons and pull-offs in a continuous sequence.',
+    icon: 'sync',
+    name: 'Trill',
+    description: 'Pick once, then alternate between two notes using only hammer-ons and pull-offs.',
     steps: [
-      { type: 'pick', label: '1. PLUCK', instruction: 'Pluck the starting note' },
-      { type: 'legato', label: '2. HAMMER', direction: 'up', instruction: 'Hammer-on up' },
-      { type: 'legato', label: '3. PULL', direction: 'down', instruction: 'Pull-off down' },
-      { type: 'legato', label: '4. HAMMER', direction: 'up', instruction: 'Hammer-on up' }
-    ]
+      { type: 'pick', label: 'Pick', instruction: 'Pick the starting note' },
+      { type: 'legato', label: 'Hammer', direction: 'up', instruction: 'Hammer up' },
+      { type: 'legato', label: 'Pull', direction: 'down', instruction: 'Pull off down' },
+      { type: 'legato', label: 'Hammer', direction: 'up', instruction: 'Hammer up' },
+    ],
   },
   {
-    id: 'satriani-pivot',
-    name: 'Satriani Legato Pivot',
-    description: 'Pluck once, hammer up twice consecutively, then pull-off twice back down. A classic finger independence and pivot stamina drill.',
+    id: 'pivot',
+    icon: 'unfold_more',
+    name: 'Pivot',
+    description: 'Pick once, hammer up twice, then pull off twice back down. Great for finger independence.',
     steps: [
-      { type: 'pick', label: '1. PLUCK', instruction: 'Pluck starting note' },
-      { type: 'legato', label: '2. HAMMER 1', direction: 'up', instruction: 'Hammer-on up' },
-      { type: 'legato', label: '3. HAMMER 2', direction: 'up', instruction: 'Hammer-on further up' },
-      { type: 'legato', label: '4. PULL 1', direction: 'down', instruction: 'Pull-off down' },
-      { type: 'legato', label: '5. PULL 2', direction: 'down', instruction: 'Pull-off further down' }
-    ]
-  }
+      { type: 'pick', label: 'Pick', instruction: 'Pick the starting note' },
+      { type: 'legato', label: 'Hammer 1', direction: 'up', instruction: 'Hammer up' },
+      { type: 'legato', label: 'Hammer 2', direction: 'up', instruction: 'Hammer further up' },
+      { type: 'legato', label: 'Pull 1', direction: 'down', instruction: 'Pull off down' },
+      { type: 'legato', label: 'Pull 2', direction: 'down', instruction: 'Pull off further down' },
+    ],
+  },
 ];
 
-const LegatoMode = ({ activePitchData, activeAttackTime, activeAudioData, isGuitarConnected }) => {
-  const [activeExerciseIndex, setActiveExerciseIndex] = useState(0);
-  const exercise = EXERCISES[activeExerciseIndex];
-  
+const INITIAL_FEEDBACK = { type: 'info', message: 'Pick the first note to begin.' };
+const FEEDBACK_ICON = { success: 'check_circle', error: 'cancel', warning: 'error', info: 'info' };
+const WEAK_SUSTAIN_RATIO = 0.25;
+
+const freshSteps = (exercise) => new Array(exercise.steps.length).fill('idle');
+
+const LegatoMode = () => {
+  const isGuitarConnected = useIsGuitarConnected();
+  const liveMidi = useLiveMidi();
+
+  const [exerciseIndex, setExerciseIndex] = useState(0);
+  const exercise = EXERCISES[exerciseIndex];
   const [currentStep, setCurrentStep] = useState(0);
-  const [feedbackMsg, setFeedbackMsg] = useState('Play the first note to begin.');
-  const [feedbackType, setFeedbackType] = useState('info'); // 'info', 'success', 'warning', 'error'
-  const [stepStates, setStepStates] = useState(new Array(exercise.steps.length).fill('idle')); // 'idle', 'success', 'failed'
-  
+  const [stepStates, setStepStates] = useState(() => freshSteps(exercise));
+  const [feedback, setFeedback] = useState(INITIAL_FEEDBACK);
   const [successCount, setSuccessCount] = useState(0);
   const [attemptCount, setAttemptCount] = useState(0);
 
-  const prevMidiRef = useRef(null);
-  const consecutiveNoteRef = useRef({ note: null, count: 0 });
-  const nullFramesCountRef = useRef(0);
+  const selectExercise = (idx) => {
+    setExerciseIndex(idx);
+    setCurrentStep(0);
+    setStepStates(freshSteps(EXERCISES[idx]));
+    setFeedback(INITIAL_FEEDBACK);
+  };
 
-  // Audio Context for success beeps
-  const playStepBeep = (isComplete) => {
-    const ctx = getSharedAudioContext();
-    if (!ctx) return;
-    if (ctx.state === 'suspended') {
-      ctx.resume();
-    }
-    const now = ctx.currentTime;
-    
-    if (isComplete) {
-      // Completed full exercise: High success arpeggio
-      const freqs = [587.33, 880]; // D5, A5
-      freqs.forEach((f, idx) => {
-        const osc = ctx.createOscillator();
-        const gain = ctx.createGain();
-        osc.type = 'sine';
-        osc.frequency.value = f;
-        const noteStart = now + idx * 0.08;
-        gain.gain.setValueAtTime(0, noteStart);
-        gain.gain.linearRampToValueAtTime(0.08, noteStart + 0.02);
-        gain.gain.exponentialRampToValueAtTime(0.001, noteStart + 0.25);
-        osc.connect(gain);
-        gain.connect(ctx.destination);
-        osc.start(noteStart);
-        osc.stop(noteStart + 0.3);
-      });
+  const fail = (message) => {
+    const states = freshSteps(exercise);
+    states[currentStep] = 'failed';
+    setStepStates(states);
+    setFeedback({ type: 'error', message });
+    setAttemptCount((n) => n + 1);
+    setCurrentStep(0);
+  };
+
+  const succeed = () => {
+    const states = currentStep === 0 ? freshSteps(exercise) : [...stepStates];
+    states[currentStep] = 'success';
+    setStepStates(states);
+
+    if (currentStep === exercise.steps.length - 1) {
+      setFeedback({ type: 'success', message: 'Clean legato! Pick again to repeat the drill.' });
+      setSuccessCount((n) => n + 1);
+      setAttemptCount((n) => n + 1);
+      setCurrentStep(0);
+      playCompleteCue();
     } else {
-      // Completed single step: short positive beep
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = 'sine';
-      osc.frequency.value = 659.25; // E5
-      gain.gain.setValueAtTime(0, now);
-      gain.gain.linearRampToValueAtTime(0.06, now + 0.02);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.12);
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.start(now);
-      osc.stop(now + 0.15);
+      const next = exercise.steps[currentStep + 1];
+      setFeedback({ type: 'success', message: `Good. Now: ${next.instruction.toLowerCase()}.` });
+      setCurrentStep(currentStep + 1);
+      playStepCue();
     }
   };
 
-  // Calculate real-time signal volume (RMS)
-  let rms = 0;
-  if (activeAudioData) {
-    let sumSquares = 0;
-    const len = Math.min(activeAudioData.length, 256);
-    for (let i = 0; i < len; i++) {
-      const val = activeAudioData[i] / 255;
-      sumSquares += val * val;
-    }
-    rms = Math.sqrt(sumSquares / len);
-  }
-
-  // Monitor pitch and transitions
-  useEffect(() => {
-    if (!isGuitarConnected) {
-      consecutiveNoteRef.current = { note: null, count: 0 };
-      nullFramesCountRef.current = 0;
+  useNoteEvents(({ midiNote, picked, previousMidiNote }) => {
+    const step = exercise.steps[currentStep];
+    if (step.type === 'pick') {
+      if (picked) succeed();
+      else setFeedback({ type: 'warning', message: 'Start the drill with a picked note.' });
       return;
     }
 
-    if (!activePitchData) {
-      nullFramesCountRef.current += 1;
-      if (nullFramesCountRef.current > 2) {
-        consecutiveNoteRef.current = { note: null, count: 0 };
-      }
+    if (picked) {
+      fail('That note was picked. Sound it with your fretting hand only.');
       return;
     }
+    if (previousMidiNote === null || previousMidiNote === midiNote) return;
 
-    nullFramesCountRef.current = 0;
-    const midiNote = activePitchData.midiNote;
-
-    // Debounce pitch reading to filter transients
-    if (consecutiveNoteRef.current.note === midiNote) {
-      consecutiveNoteRef.current.count += 1;
+    const correct = step.direction === 'up' ? midiNote > previousMidiNote : midiNote < previousMidiNote;
+    if (correct) {
+      succeed();
     } else {
-      consecutiveNoteRef.current = { note: midiNote, count: 1 };
+      fail(step.direction === 'up' ? 'A hammer-on should go to a higher note.' : 'A pull-off should go to a lower note.');
     }
+  }, isGuitarConnected);
 
-    if (consecutiveNoteRef.current.count < 2) {
-      return; // Wait for stable pitch frame
+  // Sustain meter: current level relative to the level of the picked note.
+  const sustainFillRef = useRef(null);
+  const sustainWarningRef = useRef(null);
+  const peakRef = useRef(0);
+  useAudioFrames((_, rms) => {
+    const gate = guitarInput.getState().noiseGate;
+    if (rms < gate) peakRef.current = 0;
+    else peakRef.current = Math.max(peakRef.current * 0.999, rms);
+    const ratio = peakRef.current > 0 ? rms / peakRef.current : 0;
+    if (sustainFillRef.current) sustainFillRef.current.style.width = `${Math.round(ratio * 100)}%`;
+    if (sustainWarningRef.current) {
+      sustainWarningRef.current.dataset.show = rms > gate && ratio < WEAK_SUSTAIN_RATIO ? 'true' : 'false';
     }
-
-    const prevMidi = prevMidiRef.current;
-    
-    // Trigger logic ONLY on note change transitions
-    if (prevMidi !== null && midiNote !== prevMidi) {
-      const audioContext = getSharedAudioContext();
-      if (!audioContext) return;
-      
-      const now = audioContext.currentTime;
-      // Calculate delay since last picking attack transient
-      const attackDelay = activeAttackTime ? (now - activeAttackTime) : Infinity;
-      
-      // Determine transition type:
-      // If attack happened within 130ms of note change, it is considered PICKED.
-      // Otherwise, it is a SLURRED (Legato) transition.
-      const isPickedTransition = attackDelay < 0.13;
-      
-      const targetStep = exercise.steps[currentStep];
-      
-      if (targetStep) {
-        // Wrap React state changes in setTimeout to avoid cascading render lint errors
-        setTimeout(() => {
-          if (targetStep.type === 'pick') {
-            // Expecting a picked starting note
-            if (isPickedTransition) {
-              // Success: starting note picked correctly
-              setStepStates(prev => {
-                const nextStates = [...prev];
-                nextStates[currentStep] = 'success';
-                return nextStates;
-              });
-              setFeedbackMsg('Good pick! Now perform the legato transition...');
-              setFeedbackType('success');
-              playStepBeep(false);
-              setCurrentStep(prev => prev + 1);
-            } else {
-              // User hammered starting note
-              setFeedbackMsg('First note should be plucked to start the legato run.');
-              setFeedbackType('warning');
-            }
-          } else if (targetStep.type === 'legato') {
-            // Expecting slurred hammer-on or pull-off
-            if (isPickedTransition) {
-              // Failed: user plucked the note instead of hammering/pulling
-              setStepStates(() => {
-                const nextStates = new Array(exercise.steps.length).fill('idle');
-                nextStates[currentStep] = 'failed';
-                return nextStates;
-              });
-              setFeedbackMsg('Picked! Try to hammer-on/pull-off without picking the string.');
-              setFeedbackType('error');
-              setAttemptCount(prev => prev + 1);
-              setCurrentStep(0); // Reset exercise
-            } else {
-              // Check pitch direction
-              const directionCorrect = targetStep.direction === 'up' 
-                ? midiNote > prevMidi 
-                : midiNote < prevMidi;
-
-              if (directionCorrect) {
-                setStepStates(prev => {
-                  const nextStates = [...prev];
-                  nextStates[currentStep] = 'success';
-                  return nextStates;
-                });
-
-                if (currentStep === exercise.steps.length - 1) {
-                  // Completed full sequence!
-                  setFeedbackMsg('Perfect Legato! Dynamic slur executed successfully.');
-                  setFeedbackType('success');
-                  setSuccessCount(prev => prev + 1);
-                  setAttemptCount(prev => prev + 1);
-                  playStepBeep(true);
-                  setCurrentStep(0); // Restart drill
-                } else {
-                  // Advance to next legato step (for trills)
-                  setFeedbackMsg('Nice slur! Keep the trill going...');
-                  setFeedbackType('success');
-                  playStepBeep(false);
-                  setCurrentStep(prev => prev + 1);
-                }
-              } else {
-                // Wrong direction
-                setStepStates(() => {
-                  const nextStates = new Array(exercise.steps.length).fill('idle');
-                  nextStates[currentStep] = 'failed';
-                  return nextStates;
-                });
-                setFeedbackMsg(targetStep.direction === 'up' 
-                  ? 'Incorrect! Hammer-on should transition to a HIGHER note.' 
-                  : 'Incorrect! Pull-off should transition to a LOWER note.'
-                );
-                setFeedbackType('error');
-                setAttemptCount(prev => prev + 1);
-                setCurrentStep(0);
-              }
-            }
-          }
-        }, 0);
-      }
-    }
-
-    prevMidiRef.current = midiNote;
-  }, [activePitchData, activeAttackTime, currentStep, isGuitarConnected, exercise]);
-
-  const activeNoteName = activePitchData ? NOTES[activePitchData.midiNote % 12] : '-';
+  }, isGuitarConnected);
 
   return (
     <div className={styles.legatoLayout}>
-      <div className={styles.leftCol}>
-        <div className={`glass-panel ${styles.infoPanel}`}>
-          <h2>Legato Trainer</h2>
-          <p className={styles.subtext}>Master smooth note connections, hammer-ons, and pull-offs by training your fretting hand strength and coordination.</p>
-          
-          <div className={styles.exerciseSelector}>
-            <h3>Select Exercise</h3>
-            <div className={styles.exerciseList}>
-              {EXERCISES.map((ex, idx) => (
-                <button 
-                  key={ex.id}
-                  className={`${styles.exerciseCard} ${activeExerciseIndex === idx ? styles.activeCard : ''}`}
-                  onClick={() => {
-                    setActiveExerciseIndex(idx);
-                    setCurrentStep(0);
-                    setFeedbackMsg('Play the first note to begin.');
-                    setFeedbackType('info');
-                    setStepStates(new Array(ex.steps.length).fill('idle'));
-                    prevMidiRef.current = null;
-                    consecutiveNoteRef.current = { note: null, count: 0 };
-                  }}
-                >
-                  <div className={styles.exerciseCardHeader}>
-                    <span className="material-symbols-outlined">
-                      {ex.id === 'hammer-on' || ex.id === 'ascending-run' ? 'keyboard_double_arrow_up' : 
-                       ex.id === 'pull-off' || ex.id === 'descending-run' ? 'keyboard_double_arrow_down' : 
-                       ex.id === 'trill' ? 'sync' : 'unfold_more'}
-                    </span>
-                    <h4>{ex.name}</h4>
-                  </div>
-                  <p>{ex.description}</p>
-                </button>
-              ))}
+      <section className={`glass-panel ${styles.infoPanel}`} aria-label="Exercises">
+        <h3 className="eyebrow">Exercise</h3>
+        <div className={styles.exerciseList}>
+          {EXERCISES.map((ex, idx) => (
+            <button
+              key={ex.id}
+              className={`${styles.exerciseCard} ${exerciseIndex === idx ? styles.activeCard : ''}`}
+              onClick={() => selectExercise(idx)}
+              aria-pressed={exerciseIndex === idx}
+            >
+              <div className={styles.exerciseCardHeader}>
+                <span className="material-symbols-outlined" aria-hidden="true">
+                  {ex.icon}
+                </span>
+                <h4>{ex.name}</h4>
+              </div>
+              <p>{ex.description}</p>
+            </button>
+          ))}
+        </div>
+      </section>
+
+      <section className={`glass-panel ${styles.dashboardPanel}`} aria-label="Workout">
+        <div className={styles.headerRow}>
+          <h3>{exercise.name}</h3>
+          <div className={styles.statsContainer}>
+            <div className={styles.statBox}>
+              <span className="eyebrow">Clean</span>
+              <span className={styles.statVal}>{successCount}</span>
             </div>
+            <div className={styles.statBox}>
+              <span className="eyebrow">Attempts</span>
+              <span className={styles.statVal}>{attemptCount}</span>
+            </div>
+            <Button
+              variant="secondary"
+              onClick={() => {
+                setSuccessCount(0);
+                setAttemptCount(0);
+              }}
+            >
+              Reset
+            </Button>
           </div>
         </div>
-      </div>
 
-      <div className={styles.rightCol}>
-        <div className={`glass-panel ${styles.dashboardPanel}`}>
-          <div className={styles.headerRow}>
-            <h3>Active Workout</h3>
-            <div className={styles.statsContainer}>
-              <div className={styles.statBox}>
-                <span className={styles.statLabel}>Success</span>
-                <span className={styles.statVal}>{successCount}</span>
-              </div>
-              <div className={styles.statBox}>
-                <span className={styles.statLabel}>Total</span>
-                <span className={styles.statVal}>{attemptCount}</span>
-              </div>
-              <Button variant="secondary" onClick={() => { setSuccessCount(0); setAttemptCount(0); }}>
-                Reset
-              </Button>
-            </div>
+        <div className={styles.trainerConsole}>
+          <div className={styles.noteDisplay}>
+            <span className={styles.pitchName}>{liveMidi !== null ? NOTES[liveMidi % 12] : '–'}</span>
+            <span className={styles.pitchDetails}>
+              {liveMidi !== null ? `Octave ${Math.floor(liveMidi / 12) - 1}` : 'No note detected'}
+            </span>
           </div>
 
-          <div className={styles.trainerConsole}>
-            {/* Note Display Bubble */}
-            <div className={styles.noteDisplay}>
-              <span className={styles.pitchName}>{activeNoteName}</span>
-              <span className={styles.pitchDetails}>
-                {activePitchData ? `${Math.round(activePitchData.frequency)} Hz` : 'No sound detected'}
-              </span>
-            </div>
+          <ol className={styles.sequenceFlow}>
+            {exercise.steps.map((step, idx) => {
+              let stepClass = styles.stepBubble;
+              if (stepStates[idx] === 'success') stepClass += ` ${styles.stepSuccess}`;
+              else if (stepStates[idx] === 'failed') stepClass += ` ${styles.stepFailed}`;
+              else if (currentStep === idx) stepClass += ` ${styles.stepActive}`;
+              return (
+                <li key={idx} className={stepClass} aria-current={currentStep === idx ? 'step' : undefined}>
+                  <span className={styles.stepLabel}>
+                    {idx + 1}. {step.label}
+                  </span>
+                  <span className={styles.stepDesc}>{step.instruction}</span>
+                </li>
+              );
+            })}
+          </ol>
 
-            {/* Sequence Flow */}
-            <div className={styles.sequenceFlow}>
-              {exercise.steps.map((step, idx) => {
-                let stepClass = styles.stepBubble;
-                if (stepStates[idx] === 'success') stepClass += ` ${styles.stepSuccess}`;
-                else if (stepStates[idx] === 'failed') stepClass += ` ${styles.stepFailed}`;
-                else if (currentStep === idx) stepClass += ` ${styles.stepActive}`;
-
-                return (
-                  <div key={idx} className={stepClass}>
-                    <span className={styles.stepLabel}>{step.label}</span>
-                    <span className={styles.stepDesc}>{step.instruction}</span>
-                  </div>
-                );
-              })}
-            </div>
-
-            {/* Realtime Feedback Console */}
-            <div className={`${styles.feedbackConsole} ${styles[feedbackType]}`}>
-              <span className="material-symbols-outlined">
-                {feedbackType === 'success' ? 'check_circle' : feedbackType === 'error' ? 'cancel' : feedbackType === 'warning' ? 'error' : 'info'}
-              </span>
-              <p>{feedbackMsg}</p>
-            </div>
-
-            {/* Volume/Sustain Gauge */}
-            <div className={styles.sustainContainer}>
-              <div className={styles.sustainHeader}>
-                <span>Sustain Strength (RMS)</span>
-                <span>{Math.round(rms * 1000)} / 1000</span>
+          {isGuitarConnected ? (
+            <>
+              <div className={`${styles.feedbackConsole} ${styles[feedback.type]}`} aria-live="polite">
+                <span className="material-symbols-outlined" aria-hidden="true">
+                  {FEEDBACK_ICON[feedback.type]}
+                </span>
+                <p>{feedback.message}</p>
               </div>
-              <div className={styles.sustainBarBg}>
-                <div 
-                  className={styles.sustainBarFill} 
-                  style={{ width: `${Math.min(100, rms * 500)}%` }}
-                />
-                {/* Sustain threshold line */}
-                <div className={styles.sustainThresholdLine} style={{ left: '15%' }} title="Target Legato Volume" />
+
+              <div className={styles.sustainContainer}>
+                <div className={styles.sustainHeader}>
+                  <span>Sustain (relative to the picked note)</span>
+                </div>
+                <div className={styles.sustainBarBg}>
+                  <div ref={sustainFillRef} className={styles.sustainBarFill} />
+                  <div className={styles.sustainThresholdLine} style={{ left: `${WEAK_SUSTAIN_RATIO * 100}%` }} />
+                </div>
+                <p ref={sustainWarningRef} className={styles.sustainWarning} data-show="false">
+                  Sustain is dropping. Hammer and pull with more force so the notes keep ringing.
+                </p>
               </div>
-              <p className={`${styles.sustainWarning} ${rms > 0 && rms < 0.03 ? styles.show : ''}`}>
-                Sustain dropping! Keep your fingers pressing firmly.
-              </p>
-            </div>
-          </div>
+            </>
+          ) : (
+            <ConnectNotice>Connect your guitar from the tools button to have your legato checked.</ConnectNotice>
+          )}
         </div>
-      </div>
+      </section>
     </div>
   );
 };

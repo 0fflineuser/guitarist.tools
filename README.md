@@ -1,11 +1,25 @@
 # guitarist.tools
 
-A premium, interactive guitar fretboard web application that visualizes the CAGED system.
+Practice tools for guitarists that run in the browser, installable as a PWA.
 
 ## Features
 
-- **Explore Mode**: Visualize Major and Minor scales in any key and shape across the fretboard.
-- **Practice Mode**: Test your knowledge with randomized learning challenges to master the CAGED system.
+- **CAGED: Explore**: any major/minor scale in each of the five CAGED shapes, with note-name or interval labels and pentatonic/chord highlighting.
+- **CAGED: Practice**: random key/scale/shape challenges (filterable); with a guitar connected, play the shape root to root and back to solve them.
+- **Rhythm**: downpicking, gallop and sixteenth-note timing drills with streaks and accuracy.
+- **Play**: an audio-reactive visualizer, and an "infinite tab" that transcribes what you play (copyable as text).
+- **Tabs**: paste a plain-text tab (or load an example) and play it in wait mode. The cursor advances when you play the right note and marks clean, corrected and skipped notes. Supports practice sections, looping and alternate tunings from string labels.
+- **Legato**: hammer-on/pull-off drills that detect whether a note was picked.
+- **Blues Coach**: 12-bar backing track in five keys, strumming grading, and a blues-scale fretboard with live chord tones.
+- **Tools** (floating button): guitar/mic connection with level meter, tuner, and metronome.
+
+## Architecture notes
+
+- `src/audio/guitarInput.js`: the audio engine (mic stream, pitch, onset and attack detection). It lives outside React; components use the hooks in `src/audio/hooks.js` so the tree is not re-rendered every animation frame.
+- `src/utils/metronomeLogic.js`: a lookahead Web Audio `Metronome` class. Each feature creates its own instance.
+- `src/audio/useTimingTrainer.js`: shared grading, streak and latency-calibration logic for Rhythm and Blues.
+- `src/utils/tabParser.js` / `src/utils/tabFollower.js`: text-tab parsing and the wait-mode score follower (pure functions).
+- `src/components/Fretboard.jsx`: a data-driven fretboard (`getNote(string, fret, midi)`) used by every mode.
 
 ## Getting Started
 

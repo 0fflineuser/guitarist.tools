@@ -1,25 +1,19 @@
-
 import styles from './Toggle.module.css';
 
-const Toggle = ({ id, checked, onChange, label, scale = 1, width = '44px', labelStyle = {} }) => {
-  return (
-    <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-      <div className={styles.toggleContainer} style={{ transform: scale !== 1 ? `scale(${scale})` : undefined, transformOrigin: 'left center', width }}>
-        <input 
-          type="checkbox" 
-          id={id} 
-          checked={checked}
-          onChange={e => onChange(e.target.checked)}
-        />
-        <label htmlFor={id} className={styles.toggleLabel}></label>
-      </div>
-      {label && (
-        <label htmlFor={id} style={{ cursor: 'pointer', ...labelStyle }}>
-          {label}
-        </label>
-      )}
-    </div>
-  );
-};
+/** Accessible on/off switch with an optional text label. */
+const Toggle = ({ id, checked, onChange, label, className = '' }) => (
+  <label htmlFor={id} className={`${styles.toggle} ${className}`.trim()}>
+    <input
+      type="checkbox"
+      role="switch"
+      id={id}
+      checked={checked}
+      onChange={(e) => onChange(e.target.checked)}
+      aria-label={label ? undefined : id}
+    />
+    <span className={styles.track} aria-hidden="true" />
+    {label && <span className={styles.text}>{label}</span>}
+  </label>
+);
 
 export default Toggle;

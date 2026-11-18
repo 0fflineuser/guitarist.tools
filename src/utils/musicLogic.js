@@ -1,5 +1,7 @@
 export const NOTES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
 
+export const SHAPES = ['C', 'A', 'G', 'E', 'D'];
+
 const MAJOR_INTERVALS = [2, 2, 1, 2, 2, 2, 1];
 const MINOR_INTERVALS = [2, 1, 2, 2, 1, 2, 2];
 
@@ -67,64 +69,69 @@ export function getChordTones(scale) {
   return [scale[0], scale[2], scale[4]];
 }
 
-// Get all absolute MIDI notes for a given shape, key, and scale
-// Returns an array of Sets, where each Set contains the target MIDI notes for one octave region (base, octaveUp, octaveDown)
-export function getShapeMidiNotes(shape, keyIndex, isMinor) {
-  const scale = getScale(keyIndex, isMinor);
-  const windowBounds = getShapeFretWindow(shape, keyIndex, isMinor);
-  
-  const baseNotes = new Set();
-  const octaveUpNotes = new Set();
-  const octaveDownNotes = new Set();
-  
-  const numFrets = 22;
-  
-  for (let sIndex = 0; sIndex < 6; sIndex++) {
-    for (let f = 0; f <= numFrets; f++) {
-      const noteIndex = (STRING_ROOTS[sIndex] + f) % 12;
-      const isInScale = scale.includes(noteIndex);
-      
-      const inBaseWindow = f >= windowBounds[0] && f <= windowBounds[1];
-      const inOctaveUp = f >= windowBounds[0] + 12 && f <= windowBounds[1] + 12;
-      const inOctaveDown = f >= windowBounds[0] - 12 && f <= windowBounds[1] - 12;
+export const NUM_FRETS = 22;
 
-      const isGString = sIndex === 2;
-      const isCShapeExceptionBase = shape === 'C' && isGString && (f === windowBounds[0] + 4);
-      const isCShapeExceptionUp = shape === 'C' && isGString && (f === windowBounds[0] + 16);
-      const isCShapeExceptionDown = shape === 'C' && isGString && (f === windowBounds[0] - 8);
+export const INTERVAL_NAMES = ['1', 'b2', '2', 'b3', '3', '4', 'b5', '5', 'b6', '6', 'b7', '7'];
 
-      if (isInScale) {
-        if (inBaseWindow && !isCShapeExceptionBase) {
-          baseNotes.add(STRING_MIDI_ROOTS[sIndex] + f);
-        }
-        if (inOctaveUp && !isCShapeExceptionUp) {
-          octaveUpNotes.add(STRING_MIDI_ROOTS[sIndex] + f);
-        }
-        if (inOctaveDown && !isCShapeExceptionDown) {
-          octaveDownNotes.add(STRING_MIDI_ROOTS[sIndex] + f);
-        }
-      }
-    }
-  }
-  
-  return [baseNotes, octaveUpNotes, octaveDownNotes].filter(set => set.size > 0);
+/** Interval name of `noteIndex` relative to `rootIndex` (e.g. 'b3'). */
+export function getIntervalName(noteIndex, rootIndex) {
+  return INTERVAL_NAMES[(noteIndex - rootIndex + 12) % 12];
 }
 
-// Get tab position (string and fret) for a given MIDI note
-export function getTabPosition(midiNote) {
-  let bestPos = null;
-  
-  // Iterate through strings (0 is high e, 5 is low E)
-  for (let sIndex = 0; sIndex < 6; sIndex++) {
-    const stringMidi = STRING_MIDI_ROOTS[sIndex];
-    const fret = midiNote - stringMidi;
-    
-    if (fret >= 0 && fret <= 22) {
-      if (!bestPos || fret < bestPos.fret) {
-        bestPos = { stringIndex: sIndex, fret };
+/**
+ * Whether a fret position belongs to the given CAGED shape (in any octave).
+ * The shape spans a five-fret window; in the C shape the G-string note at the
+ * top of the window is played on the B string instead.
+ */
+export function isInShapeWindow(stringIndex, fret, shape, keyIndex, isMinor) {
+  const [low, high] = getShapeFretWindow(shape, keyIndex, isMinor);
+  return [-12, 0, 12].some((offset) => {
+    if (fret < low + offset || fret > high + offset) return false;
+    const isCShapeException = shape === 'C' && stringIndex === 2 && fret === low + offset + 4;
+    return !isCShapeException;
+  });
+}
+
+// Get all absolute MIDI notes for a given shape, key, and scale.
+// Returns one Set of MIDI notes per octave region of the shape that fits on the neck.
+export function getShapeMidiNotes(shape, keyIndex, isMinor) {
+  const scale = getScale(keyIndex, isMinor);
+  const [low, high] = getShapeFretWindow(shape, keyIndex, isMinor);
+
+  return [0, 12, -12]
+    .map((offset) => {
+      const notes = new Set();
+      for (let sIndex = 0; sIndex < 6; sIndex++) {
+        for (let f = Math.max(0, low + offset); f <= Math.min(NUM_FRETS, high + offset); f++) {
+          const isCShapeException = shape === 'C' && sIndex === 2 && f === low + offset + 4;
+          if (!isCShapeException && scale.includes((STRING_ROOTS[sIndex] + f) % 12)) {
+            notes.add(STRING_MIDI_ROOTS[sIndex] + f);
+          }
+        }
       }
+      return notes;
+    })
+    .filter((set) => set.size > 0);
+}
+
+/**
+ * Tab position (string and fret) for a MIDI note. When the previous position is
+ * known, prefer the one closest to where the hand already is; otherwise use the
+ * lowest fret.
+ */
+export function getTabPosition(midiNote, previous = null) {
+  let best = null;
+  let bestScore = Infinity;
+  for (let sIndex = 0; sIndex < 6; sIndex++) {
+    const fret = midiNote - STRING_MIDI_ROOTS[sIndex];
+    if (fret < 0 || fret > NUM_FRETS) continue;
+    const score = previous
+      ? Math.abs(fret - previous.fret) * 2 + Math.abs(sIndex - previous.stringIndex)
+      : fret;
+    if (score < bestScore) {
+      bestScore = score;
+      best = { stringIndex: sIndex, fret };
     }
   }
-  
-  return bestPos;
+  return best;
 }

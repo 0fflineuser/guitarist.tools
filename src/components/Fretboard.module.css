@@ -1,5 +1,5 @@
 .fretboardContainer { width: 100%; overflow-x: auto; padding-bottom: 1rem; }
-.fretboard { position: relative; min-width: 1200px; height: 240px; background: var(--fretboard-bg); border: 1px solid var(--panel-border); }
+.fretboard { position: relative; height: 240px; background: var(--fretboard-bg); border: 1px solid var(--panel-border); }
 .fretsBg { position: absolute; top: 0; left: 0; right: 0; bottom: 0; display: flex; }
 .fretBg { flex: 1; border-right: 2px solid var(--fret-wire); position: relative; box-sizing: border-box; }
 .fretBg.nut { flex: 0 0 40px; border-right: 4px solid var(--text-primary); background: var(--panel-bg); }
@@ -19,34 +19,45 @@
 .scaleNote { background: var(--note-scale-bg); border: 1px solid var(--note-border); }
 .rootNote { background: var(--note-root-bg); color: var(--bg-color); width: 28px; height: 28px; }
 .pentatonicShadow { box-shadow: var(--pentatonic-glow); border: 2px solid var(--text-primary); }
-.fretNumbers { display: flex; margin-top: 10px; padding-left: 20px; min-width: 1200px; }
-.fretNum { flex: 1; text-align: center; color: var(--text-secondary); font-size: 0.75rem; }
-.fretNum:first-child { flex: 0 0 20px; }
+.fretNumbers { display: flex; margin-top: 10px; }
+.fretNum { flex: 1; text-align: center; color: var(--text-secondary); font-size: 0.75rem; font-variant-numeric: tabular-nums; }
+.fretNum:first-child { flex: 0 0 40px; }
 
 .chordHighlight { border-radius: 0; border: 2px solid var(--text-primary); }
 .rootNote.chordHighlight { background-color: var(--note-root-bg); color: var(--bg-color); }
 
-.activePitchHighlight {
-  background-color: var(--text-primary) !important;
-  color: var(--bg-color) !important;
-  transform: scale(1.3) !important;
-  box-shadow: 0 0 20px var(--text-primary), 0 0 40px var(--text-primary) !important;
-  z-index: 10 !important;
-  transition: all 0.1s ease-out !important;
-}
+.blueNote { background: var(--note-scale-bg); border: 2px dashed var(--text-primary); }
 
 .correctNote {
-  background-color: #10b981 !important; /* emerald green */
-  color: #ffffff !important;
-  border-color: #047857 !important;
-  box-shadow: 0 0 15px rgba(16, 185, 129, 0.6) !important;
+  background-color: var(--success) !important;
+  color: var(--on-status) !important;
+  border-color: var(--success) !important;
+  box-shadow: 0 0 12px color-mix(in srgb, var(--success) 60%, transparent) !important;
 }
 
 .incorrectNote {
-  background-color: #ef4444 !important; /* red */
-  color: #ffffff !important;
-  border-color: #b91c1c !important;
-  box-shadow: 0 0 15px rgba(239, 68, 68, 0.6) !important;
+  background-color: var(--danger) !important;
+  color: var(--on-status) !important;
+  border-color: var(--danger) !important;
+  box-shadow: 0 0 12px color-mix(in srgb, var(--danger) 60%, transparent) !important;
+}
+
+/* Ring around the position currently being played */
+.livePulse {
+  position: absolute;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  border: 2px solid var(--danger);
+  box-shadow: 0 0 12px var(--danger);
+  animation: livePulse 0.8s ease-in-out infinite alternate;
+  pointer-events: none;
+  z-index: 3;
+}
+
+@keyframes livePulse {
+  from { transform: scale(0.9); opacity: 0.6; }
+  to { transform: scale(1.1); opacity: 1; }
 }
 
 .fretboardOuter {
@@ -69,12 +80,12 @@
 
 .fretboardOuter::before {
   left: 0;
-  background: linear-gradient(to right, var(--bg-color), transparent);
+  background: linear-gradient(to right, var(--panel-bg), transparent);
 }
 
 .fretboardOuter::after {
   right: 0;
-  background: linear-gradient(to left, var(--bg-color), transparent);
+  background: linear-gradient(to left, var(--panel-bg), transparent);
 }
 
 .fretboardOuter.showLeftFade::before {
@@ -87,7 +98,7 @@
 
 .scrollControlContainer {
   width: 100%;
-  padding: 0.5rem 2rem;
+  padding: 0.5rem 0;
   display: flex;
   justify-content: center;
   box-sizing: border-box;

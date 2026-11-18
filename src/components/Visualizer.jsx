@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { NOTES } from '../utils/musicLogic';
+import { guitarInput } from '../audio/guitarInput';
+import { useAttackEvents, useAudioFrames, useIsGuitarConnected } from '../audio/hooks';
 import styles from './Visualizer.module.css';
 
 const NUM_PARTICLES = 80;
@@ -26,39 +28,28 @@ const createParticle = (baseDistance) => {
   };
 };
 
-const Visualizer = ({ activePitchData, activeAttackTime, activeAudioData }) => {
+const Visualizer = () => {
+  const isGuitarConnected = useIsGuitarConnected();
   const containerRef = useRef(null);
   const canvasRef = useRef(null);
   const requestRef = useRef(null);
-  
+
   const audioDataRef = useRef(null);
-  const pitchDataRef = useRef(null);
   const shockwaveTriggerRef = useRef(false);
-  const hasStartedRef = useRef(false);
   const [hasData, setHasData] = useState(false);
 
-  // Sync incoming props to refs to avoid effect re-binding
-  useEffect(() => {
-    if (activeAttackTime) {
-      shockwaveTriggerRef.current = true;
-      if (!hasStartedRef.current) {
-        hasStartedRef.current = true;
-        setTimeout(() => setHasData(true), 0);
-      }
+  // Copy each analysis frame; the engine reuses its buffer between frames.
+  useAudioFrames((freqData) => {
+    if (!audioDataRef.current || audioDataRef.current.length !== freqData.length) {
+      audioDataRef.current = new Uint8Array(freqData.length);
     }
-  }, [activeAttackTime]);
+    audioDataRef.current.set(freqData);
+    if (!hasData && freqData.some((v) => v > 10)) setHasData(true);
+  }, isGuitarConnected);
 
-  useEffect(() => {
-    audioDataRef.current = activeAudioData;
-    pitchDataRef.current = activePitchData;
-    if (activeAudioData && !hasStartedRef.current) {
-      const hasSound = activeAudioData.some(val => val > 10);
-      if (hasSound) {
-        hasStartedRef.current = true;
-        setTimeout(() => setHasData(true), 0);
-      }
-    }
-  }, [activeAudioData, activePitchData]);
+  useAttackEvents(() => {
+    shockwaveTriggerRef.current = true;
+  }, isGuitarConnected);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -68,24 +59,24 @@ const Visualizer = ({ activePitchData, activeAttackTime, activeAudioData }) => {
 
     let width = 0;
     let height = 0;
+    let particles = [];
 
     const resize = () => {
-      if (containerRef.current) {
-        width = containerRef.current.clientWidth;
-        height = containerRef.current.clientHeight;
-        const dpr = window.devicePixelRatio || 1;
-        canvas.width = width * dpr;
-        canvas.height = height * dpr;
-        ctx.scale(dpr, dpr);
-      }
+      if (!containerRef.current) return;
+      width = containerRef.current.clientWidth;
+      height = containerRef.current.clientHeight;
+      const dpr = window.devicePixelRatio || 1;
+      canvas.width = width * dpr;
+      canvas.height = height * dpr;
+      // setTransform (not scale) so repeated resizes do not compound.
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      const baseDistance = Math.min(width, height) * 0.16;
+      particles = Array.from({ length: NUM_PARTICLES }, () => createParticle(baseDistance));
     };
-    
-    resize();
-    window.addEventListener('resize', resize);
 
-    // Initialize particles
-    const baseDistance = Math.min(width, height) * 0.16;
-    const particles = Array.from({ length: NUM_PARTICLES }, () => createParticle(baseDistance));
+    resize();
+    const observer = new ResizeObserver(resize);
+    observer.observe(containerRef.current);
 
     // Smoothly interpolated values to prevent visual pops
     let smoothedRms = 0;
@@ -139,7 +130,7 @@ const Visualizer = ({ activePitchData, activeAttackTime, activeAudioData }) => {
       ctx.clearRect(0, 0, width, height);
 
       const data = audioDataRef.current;
-      const pitchInfo = pitchDataRef.current;
+      const pitchInfo = guitarInput.getState().pitch;
       
       // Detect theme dynamically for contrast settings
       const isLightMode = document.documentElement.classList.contains('light-mode');
@@ -262,7 +253,7 @@ const Visualizer = ({ activePitchData, activeAttackTime, activeAudioData }) => {
     requestRef.current = requestAnimationFrame(render);
 
     return () => {
-      window.removeEventListener('resize', resize);
+      observer.disconnect();
       if (requestRef.current) cancelAnimationFrame(requestRef.current);
     };
   }, []);
@@ -271,7 +262,9 @@ const Visualizer = ({ activePitchData, activeAttackTime, activeAudioData }) => {
     <div className={styles.visualizerContainer} ref={containerRef}>
       {!hasData && (
         <div className={styles.emptyState}>
-          Connect and play your guitar to generate visuals...
+          {isGuitarConnected
+            ? 'Start playing to bring the visuals to life.'
+            : 'Connect your guitar from the tools button, then play to generate visuals.'}
         </div>
       )}
       <canvas ref={canvasRef} className={styles.canvas} />

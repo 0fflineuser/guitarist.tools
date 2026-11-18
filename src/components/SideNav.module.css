@@ -4,16 +4,16 @@
   align-items: flex-start; padding: 1.5rem 1rem; z-index: 50; transition: background-color 0.3s;
 }
 .navProfile { margin-bottom: 2rem; width: 100%; }
-.navLogo { display: flex; align-items: center; gap: 0.75rem; }
 .navLogoText { font-family: 'Playfair Display', serif; font-weight: 700; font-size: 1.1rem; color: var(--text-primary); white-space: nowrap; }
 .navLinks { flex: 1; width: 100%; display: flex; flex-direction: column; align-items: flex-start; gap: 0.5rem; }
 .navItem {
   width: 100%; color: var(--text-secondary); padding: 0.75rem 1rem; transition: all 0.3s;
   text-decoration: none; display: flex; justify-content: flex-start; align-items: center;
   gap: 0.75rem; font-family: 'Inter', sans-serif; font-weight: 500; font-size: 0.95rem; cursor: pointer; border: none; background: transparent; text-align: left;
+  border-left: 3px solid transparent;
 }
-.navItem:hover { color: var(--text-primary); background-color: var(--nav-hover-bg); border-radius: 0.25rem; }
-.navItem.active, .active { color: var(--text-primary); background-color: var(--nav-active-bg); border-left: 3px solid var(--text-primary); border-radius: 0.25rem; }
+.navItem:hover { color: var(--text-primary); background-color: var(--nav-hover-bg); }
+.navItem.active { color: var(--text-primary); background-color: var(--nav-active-bg); border-left-color: var(--text-primary); }
 
 .navFooter { width: 100%; border-top: 1px solid var(--panel-border); padding-top: 1rem; margin-top: auto; }
 
@@ -39,12 +39,12 @@
     border-top: 3px solid transparent;
     border-radius: 0; flex: 1 1 0%;
   }
-  .navItem.active, .active { 
-    border-left: none !important; 
-    border-top: 3px solid var(--text-primary); 
-    background-color: var(--nav-active-bg); 
+  .navItem.active {
+    border-top-color: var(--text-primary);
+    background-color: var(--nav-active-bg);
   }
-  .navItem .material-symbols-outlined { font-size: 1.5rem; }
+  .navItem :global(.material-symbols-outlined) { font-size: 1.5rem; }
+  .navItem span:last-child { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; padding: 0 2px; }
   .navFooter {
     width: auto !important; height: 100% !important; border-top: none !important; padding: 0 !important; margin: 0 !important;
     display: flex; align-items: stretch; justify-content: center; flex: 1 1 0%;

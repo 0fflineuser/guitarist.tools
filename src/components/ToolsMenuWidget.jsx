@@ -1,98 +1,103 @@
-import { useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import MetronomeWidget from './MetronomeWidget';
 import TunerPanel from './TunerPanel';
 import AudioInputTracker from './AudioInputTracker';
+import { useGuitarInput } from '../audio/hooks';
 import styles from './ToolsMenuWidget.module.css';
 
-const ToolsMenuWidget = ({ activePitchData, onPitchDetected, onAttackDetected, onAudioData, onConnectionChange }) => {
+const TOOLS = [
+  { id: 'connect', icon: 'cable', label: 'Connect Guitar' },
+  { id: 'tuner', icon: 'tune', label: 'Tuner' },
+  { id: 'metronome', icon: 'timer', label: 'Metronome' },
+];
+
+const ToolsMenuWidget = () => {
   const [isMenuOpen, setIsMenuOpen] = useState(false);
-  const [activeTool, setActiveTool] = useState(null); // 'metronome', 'tuner', 'connect', null
+  const [activeTool, setActiveTool] = useState(null); // 'connect' | 'tuner' | 'metronome' | null
+  const [isMetronomePlaying, setIsMetronomePlaying] = useState(false);
+  const status = useGuitarInput((s) => s.status);
+  const isConnected = status === 'connected';
+
+  const closeAll = useCallback(() => {
+    setIsMenuOpen(false);
+    setActiveTool(null);
+  }, []);
+
+  useEffect(() => {
+    const onKey = (e) => {
+      if (e.key === 'Escape') closeAll();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [closeAll]);
 
   const toggleMenu = () => {
     if (activeTool) {
-      setActiveTool(null);
+      closeAll();
+    } else {
+      setIsMenuOpen((open) => !open);
     }
-    setIsMenuOpen(!isMenuOpen);
   };
 
   const openTool = (tool) => {
-    const nextTool = activeTool === tool ? null : tool;
-    setActiveTool(nextTool);
-    setIsMenuOpen(false); // Close menu when opening a tool
+    setActiveTool((current) => (current === tool ? null : tool));
+    setIsMenuOpen(false);
   };
 
+  const isExpanded = isMenuOpen || activeTool !== null;
+  const statusLabel = [isConnected && 'guitar connected', isMetronomePlaying && 'metronome running']
+    .filter(Boolean)
+    .join(', ');
+
   return (
-    <>
-      <div className={styles.toolsWidgetContainer}>
-        {/* The pop-out menu list */}
-        <div className={`${styles.toolsMenu} ${isMenuOpen ? styles.open : ''}`}>
-          <button className={styles.toolBtn} onClick={() => openTool('connect')}>
-            <span className={`material-symbols-outlined ${styles.materialIcon}`}>cable</span>
-            <span>Connect Guitar</span>
-          </button>
-          
-          <button className={styles.toolBtn} onClick={() => openTool('tuner')}>
-            <span className={`material-symbols-outlined ${styles.materialIcon}`}>tune</span>
-            <span>Tuner</span>
-          </button>
-          
-          <button className={styles.toolBtn} onClick={() => openTool('metronome')}>
-            <span className={`material-symbols-outlined ${styles.materialIcon}`}>timer</span>
-            <span>Metronome</span>
-          </button>
-        </div>
-
-        {/* Main Floating Action Button */}
-        <button 
-          className={`${styles.toolsToggleBtn} ${isMenuOpen ? styles.active : ''}`}
-          onClick={toggleMenu}
-          title="Tools"
-        >
-          <span className="material-symbols-outlined" style={{fontSize: '2rem'}}>
-            add
-          </span>
-        </button>
-      </div>
-
-      {/* Render the active tool panels based on state */}
-      <MetronomeWidget 
-        isOpen={activeTool === 'metronome'} 
-        onClose={() => setActiveTool(null)} 
-      />
-      
-      {activeTool === 'tuner' && (
-        <div className={styles.toolsWidgetContainer} style={{ bottom: '90px' }}>
-          <TunerPanel 
-            activePitchData={activePitchData} 
-            onClose={() => setActiveTool(null)} 
-          />
-        </div>
-      )}
-
-      <div className={styles.toolsWidgetContainer} style={{ bottom: '90px', display: activeTool === 'connect' ? 'flex' : 'none' }}>
-        <div className="glass-panel fade-in" style={{ padding: '1.5rem', width: '300px' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.5rem' }}>
-            <h3 style={{ margin: 0, fontSize: '1.25rem' }}>Connect Guitar</h3>
-            <button 
-              onClick={() => setActiveTool(null)}
-              style={{background: 'none', border: 'none', color: 'var(--text-secondary)', cursor: 'pointer', padding: '0.25rem', display: 'flex'}}
-            >
+    <div className={styles.toolsWidgetContainer}>
+      {activeTool === 'connect' && (
+        <div className={`${styles.panel} glass-panel fade-in`} role="dialog" aria-label="Connect guitar">
+          <div className={styles.panelHeader}>
+            <h3>Connect Guitar</h3>
+            <button onClick={closeAll} className="icon-button" aria-label="Close" title="Close">
               <span className="material-symbols-outlined">close</span>
             </button>
           </div>
-          <p style={{ fontSize: '0.875rem', color: 'var(--text-secondary)', marginBottom: '1.5rem', lineHeight: 1.5 }}>
-            Connect your audio interface and select it below to enable pitch detection for the tuner and fretboard.
+          <p className={styles.panelIntro}>
+            Plug in an audio interface (or use your mic) to enable the tuner, note detection and timing feedback.
           </p>
-          <AudioInputTracker 
-            visible={activeTool === 'connect'} 
-            onPitchDetected={onPitchDetected} 
-            onAttackDetected={onAttackDetected} 
-            onAudioData={onAudioData} 
-            onConnectionChange={onConnectionChange} 
-          />
+          <AudioInputTracker active />
         </div>
+      )}
+
+      {activeTool === 'tuner' && <TunerPanel onClose={closeAll} onRequestConnect={() => openTool('connect')} />}
+
+      <MetronomeWidget isOpen={activeTool === 'metronome'} onClose={closeAll} onPlayingChange={setIsMetronomePlaying} />
+
+      <div className={`${styles.toolsMenu} ${isMenuOpen ? styles.open : ''}`} id="tools-menu" aria-hidden={!isMenuOpen}>
+        {TOOLS.map((tool) => (
+          <button
+            key={tool.id}
+            className={styles.toolBtn}
+            onClick={() => openTool(tool.id)}
+            tabIndex={isMenuOpen ? 0 : -1}
+          >
+            <span className={`material-symbols-outlined ${styles.materialIcon}`}>{tool.icon}</span>
+            <span>{tool.id === 'connect' && isConnected ? 'Guitar Connected' : tool.label}</span>
+            {tool.id === 'connect' && isConnected && <span className={styles.statusDot} aria-hidden="true" />}
+            {tool.id === 'metronome' && isMetronomePlaying && <span className={styles.statusDotPulse} aria-hidden="true" />}
+          </button>
+        ))}
       </div>
-    </>
+
+      <button
+        className={`${styles.toolsToggleBtn} ${isExpanded ? styles.active : ''} ${isMetronomePlaying ? styles.ticking : ''}`}
+        onClick={toggleMenu}
+        aria-expanded={isExpanded}
+        aria-controls="tools-menu"
+        aria-label={`Tools${statusLabel ? ` (${statusLabel})` : ''}`}
+        title="Tools: connect guitar, tuner, metronome"
+      >
+        <span className={`material-symbols-outlined ${styles.fabIcon}`}>add</span>
+        {isConnected && <span className={styles.fabBadge} aria-hidden="true" />}
+      </button>
+    </div>
   );
 };
 
