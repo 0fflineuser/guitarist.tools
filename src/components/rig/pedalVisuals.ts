@@ -1,293 +1,367 @@
 import type { PedalTypeId } from '../../domain/pedalboard';
 
-export type FootswitchStyle = 'boss-tread' | 'metal-stomp' | 'ibanez-square' | 'amp-power';
+export type PedalChassisVariant = 'mxr' | 'ibanez' | 'klon' | 'ehx' | 'rat' | 'boss';
+export type KnobLayoutVariant =
+  | 'single'
+  | 'pair'
+  | 'row3'
+  | 'triangle3'
+  | 'concentric3'
+  | 'row4'
+  | 'eq7';
+export type KnobCapStyle = 'mxr-fluted' | 'silver-cap' | 'white-cap' | 'oxblood' | 'witch-hat' | 'fender-skirt' | 'dark-pointer';
 
-export interface StompboxVisualSpec {
+export interface PedalHardwareSpec {
+  readonly chassis: PedalChassisVariant;
+  readonly knobLayout: KnobLayoutVariant;
+  readonly knobCap: KnobCapStyle;
   readonly bodyBg: string;
-  readonly bodyHighlight: string;
+  readonly bodyHi: string;
   readonly inkColor: string;
-  readonly subInkColor: string;
+  readonly accentInk: string;
   readonly brand: string;
   readonly title: string;
   readonly modelCode: string;
-  readonly footswitchStyle: FootswitchStyle;
-  readonly knobCapStyle?: 'silver' | 'oxblood' | 'black-pointer';
-  readonly faceStyle?: 'knobs' | 'eq' | 'amp' | 'cab';
+  readonly isWide?: boolean;
+  readonly topJacks?: boolean;
 }
 
-export const STOMPBOX_VISUALS: Readonly<Record<PedalTypeId, StompboxVisualSpec>> = {
+export const PEDAL_HARDWARE: Readonly<Record<PedalTypeId, PedalHardwareSpec>> = {
   comp: {
-    bodyBg: '#b91c1c',
-    bodyHighlight: '#dc2626',
+    chassis: 'mxr',
+    knobLayout: 'pair',
+    knobCap: 'mxr-fluted',
+    bodyBg: '#c42121',
+    bodyHi: '#de3030',
     inkColor: '#ffffff',
-    subInkColor: 'rgba(255,255,255,0.78)',
+    accentInk: 'rgba(255,255,255,0.82)',
     brand: 'MXR',
-    title: 'Dyna Comp',
+    title: 'dyna comp',
     modelCode: 'M102',
-    footswitchStyle: 'metal-stomp',
-    knobCapStyle: 'black-pointer',
-    faceStyle: 'knobs',
   },
   ts808: {
-    bodyBg: '#168042',
-    bodyHighlight: '#22a156',
+    chassis: 'ibanez',
+    knobLayout: 'triangle3',
+    knobCap: 'dark-pointer',
+    bodyBg: '#198b44',
+    bodyHi: '#24a857',
     inkColor: '#f7fee7',
-    subInkColor: 'rgba(247,254,231,0.78)',
-    brand: 'IBANEZ',
-    title: 'Tube Screamer',
+    accentInk: '#d9f99d',
+    brand: 'Ibanez',
+    title: 'TUBE SCREAMER',
     modelCode: 'TS808',
-    footswitchStyle: 'ibanez-square',
-    knobCapStyle: 'black-pointer',
-    faceStyle: 'knobs',
   },
   klon: {
-    bodyBg: '#caa043',
-    bodyHighlight: '#e2bd64',
-    inkColor: '#1f1608',
-    subInkColor: 'rgba(31,22,8,0.74)',
+    chassis: 'klon',
+    knobLayout: 'row3',
+    knobCap: 'oxblood',
+    bodyBg: '#cfa346',
+    bodyHi: '#e4be67',
+    inkColor: '#231607',
+    accentInk: '#5c3310',
     brand: 'KLON',
-    title: 'Centaur',
+    title: 'CENTAUR',
     modelCode: 'OVERDRIVE',
-    footswitchStyle: 'metal-stomp',
-    knobCapStyle: 'oxblood',
-    faceStyle: 'knobs',
+    isWide: true,
+    topJacks: true,
   },
   'blues-driver': {
-    bodyBg: '#1a56cc',
-    bodyHighlight: '#2c6ef0',
+    chassis: 'boss',
+    knobLayout: 'triangle3',
+    knobCap: 'silver-cap',
+    bodyBg: '#1954cc',
+    bodyHi: '#2b6cf0',
     inkColor: '#ffffff',
-    subInkColor: 'rgba(255,255,255,0.8)',
-    brand: 'COMPACT',
+    accentInk: '#bfdbfe',
+    brand: 'BOSS',
     title: 'Blues Driver',
     modelCode: 'BD-2',
-    footswitchStyle: 'boss-tread',
-    knobCapStyle: 'silver',
-    faceStyle: 'knobs',
   },
   ds1: {
+    chassis: 'boss',
+    knobLayout: 'triangle3',
+    knobCap: 'white-cap',
     bodyBg: '#ea5d14',
-    bodyHighlight: '#f97316',
+    bodyHi: '#fb7525',
     inkColor: '#18181b',
-    subInkColor: 'rgba(24,24,27,0.74)',
-    brand: 'COMPACT',
+    accentInk: '#27272a',
+    brand: 'BOSS',
     title: 'Distortion',
     modelCode: 'DS-1',
-    footswitchStyle: 'boss-tread',
-    knobCapStyle: 'silver',
-    faceStyle: 'knobs',
   },
   rat: {
-    bodyBg: '#232329',
-    bodyHighlight: '#32323b',
+    chassis: 'rat',
+    knobLayout: 'row3',
+    knobCap: 'dark-pointer',
+    bodyBg: '#1a1b1f',
+    bodyHi: '#292a31',
     inkColor: '#f4f4f5',
-    subInkColor: 'rgba(244,244,245,0.72)',
-    brand: 'PROCO',
+    accentInk: '#ef4444',
+    brand: 'Pro Co',
     title: 'RAT',
-    modelCode: 'RAT-2',
-    footswitchStyle: 'metal-stomp',
-    knobCapStyle: 'black-pointer',
-    faceStyle: 'knobs',
+    modelCode: 'RAT 2',
   },
   fuzz: {
-    bodyBg: '#c8ccd4',
-    bodyHighlight: '#e2e5ec',
+    chassis: 'ehx',
+    knobLayout: 'row3',
+    knobCap: 'witch-hat',
+    bodyBg: '#c8cdd5',
+    bodyHi: '#e3e7ee',
     inkColor: '#18181b',
-    subInkColor: '#b91c1c',
-    brand: 'EHX',
-    title: 'Big Muff Pi',
-    modelCode: 'FUZZ',
-    footswitchStyle: 'metal-stomp',
-    knobCapStyle: 'black-pointer',
-    faceStyle: 'knobs',
+    accentInk: '#c81e1e',
+    brand: 'electro-harmonix',
+    title: 'BIG MUFF π',
+    modelCode: 'NYC',
+    isWide: true,
   },
   'metal-dist': {
-    bodyBg: '#1c1824',
-    bodyHighlight: '#2c2238',
+    chassis: 'boss',
+    knobLayout: 'concentric3',
+    knobCap: 'dark-pointer',
+    bodyBg: '#1f2025',
+    bodyHi: '#2f3138',
     inkColor: '#f4f4f5',
-    subInkColor: '#fb923c',
-    brand: 'HIGH-GAIN',
-    title: 'Heavy Metal',
+    accentInk: '#f97316',
+    brand: 'BOSS',
+    title: 'Metal Zone',
     modelCode: 'MT-2',
-    footswitchStyle: 'boss-tread',
-    knobCapStyle: 'silver',
-    faceStyle: 'knobs',
   },
   eq7: {
-    bodyBg: '#e5dfd0',
-    bodyHighlight: '#f1ece0',
+    chassis: 'boss',
+    knobLayout: 'eq7',
+    knobCap: 'dark-pointer',
+    bodyBg: '#e7e1d1',
+    bodyHi: '#f4efe2',
     inkColor: '#1c1917',
-    subInkColor: 'rgba(28,25,23,0.68)',
-    brand: 'GRAPHIC',
+    accentInk: '#57534e',
+    brand: 'BOSS',
     title: 'Equalizer',
     modelCode: 'GE-7',
-    footswitchStyle: 'boss-tread',
-    faceStyle: 'eq',
   },
   phaser: {
-    bodyBg: '#d9531e',
-    bodyHighlight: '#ee6a32',
+    chassis: 'mxr',
+    knobLayout: 'single',
+    knobCap: 'mxr-fluted',
+    bodyBg: '#df5619',
+    bodyHi: '#f46d2c',
     inkColor: '#18181b',
-    subInkColor: 'rgba(24,24,27,0.72)',
+    accentInk: '#27272a',
     brand: 'MXR',
-    title: 'Phase 90',
+    title: 'phase 90',
     modelCode: 'M101',
-    footswitchStyle: 'metal-stomp',
-    knobCapStyle: 'black-pointer',
-    faceStyle: 'knobs',
   },
   chorus: {
-    bodyBg: '#6fc3eb',
-    bodyHighlight: '#8ad4f5',
+    chassis: 'boss',
+    knobLayout: 'pair',
+    knobCap: 'silver-cap',
+    bodyBg: '#6ec3ea',
+    bodyHi: '#8cd6f7',
     inkColor: '#0f172a',
-    subInkColor: 'rgba(15,23,42,0.7)',
-    brand: 'ANALOG',
+    accentInk: '#1e3a5f',
+    brand: 'BOSS',
     title: 'Chorus',
     modelCode: 'CE-2',
-    footswitchStyle: 'boss-tread',
-    knobCapStyle: 'silver',
-    faceStyle: 'knobs',
   },
   tremolo: {
-    bodyBg: '#1b7a69',
-    bodyHighlight: '#249480',
+    chassis: 'boss',
+    knobLayout: 'triangle3',
+    knobCap: 'silver-cap',
+    bodyBg: '#197968',
+    bodyHi: '#239480',
     inkColor: '#ecfdf5',
-    subInkColor: 'rgba(236,253,245,0.78)',
-    brand: 'OPTICAL',
+    accentInk: '#fde68a',
+    brand: 'BOSS',
     title: 'Tremolo',
     modelCode: 'TR-2',
-    footswitchStyle: 'boss-tread',
-    knobCapStyle: 'silver',
-    faceStyle: 'knobs',
   },
   delay: {
-    bodyBg: '#eef1f5',
-    bodyHighlight: '#ffffff',
+    chassis: 'boss',
+    knobLayout: 'row4',
+    knobCap: 'silver-cap',
+    bodyBg: '#eef1f6',
+    bodyHi: '#ffffff',
     inkColor: '#1d4ed8',
-    subInkColor: 'rgba(29,78,216,0.74)',
-    brand: 'BBD / DIGI',
-    title: 'Analog Delay',
+    accentInk: '#3b82f6',
+    brand: 'BOSS',
+    title: 'Digital Delay',
     modelCode: 'DD-5',
-    footswitchStyle: 'boss-tread',
-    knobCapStyle: 'silver',
-    faceStyle: 'knobs',
   },
   reverb: {
-    bodyBg: '#7a4b38',
-    bodyHighlight: '#915b46',
+    chassis: 'boss',
+    knobLayout: 'triangle3',
+    knobCap: 'fender-skirt',
+    bodyBg: '#734535',
+    bodyHi: '#8a5543',
     inkColor: '#fef3c7',
-    subInkColor: 'rgba(254,243,199,0.76)',
-    brand: 'SPRING',
-    title: 'Reverb',
+    accentInk: '#fcd34d',
+    brand: 'Fender',
+    title: "'63 Reverb",
     modelCode: 'FRV-1',
-    footswitchStyle: 'boss-tread',
-    knobCapStyle: 'silver',
-    faceStyle: 'knobs',
   },
 };
 
-/** Returns an amp-accurate enclosure theme for whichever real NAM capture is active. */
-export function getNamAmpVisual(activeProfileId: string | null): StompboxVisualSpec {
+export interface AmpHeadHardwareSpec {
+  readonly brand: string;
+  readonly model: string;
+  readonly tolexBg: string;
+  readonly grilleStyle: 'marshall' | 'evh' | 'fender' | 'roland' | 'vox' | 'dumble';
+  readonly panelBg: string;
+  readonly panelInk: string;
+  readonly pipingColor: string;
+  readonly jewelColor: string;
+  readonly knobStyle: 'marshall-gold' | 'chicken-white' | 'fender-skirt' | 'silver-cap';
+}
+
+/** Returns authentic amplifier head hardware visuals matching the active real NAM capture. */
+export function getAmpHeadHardwareSpec(activeProfileId: string | null): AmpHeadHardwareSpec {
   switch (activeProfileId) {
     case 'nam-jcm800':
       return {
-        bodyBg: '#1c1b18',
-        bodyHighlight: '#b8943e',
-        inkColor: '#f7e6b2',
-        subInkColor: '#d4af37',
-        brand: 'MARSHALL',
-        title: 'JCM800',
-        modelCode: 'NAM A2',
-        footswitchStyle: 'amp-power',
-        faceStyle: 'amp',
+        brand: 'Marshall',
+        model: 'JCM 800 · LEAD',
+        tolexBg: '#161619',
+        grilleStyle: 'marshall',
+        panelBg: 'linear-gradient(180deg, #e0bd62 0%, #c69c3d 55%, #a88029 100%)',
+        panelInk: '#18140a',
+        pipingColor: '#d4d4d8',
+        jewelColor: '#ef4444',
+        knobStyle: 'marshall-gold',
       };
     case 'nam-5153':
       return {
-        bodyBg: '#16161c',
-        bodyHighlight: '#2b2c36',
-        inkColor: '#f8fafc',
-        subInkColor: '#f87171',
         brand: 'EVH',
-        title: '5150 III',
-        modelCode: 'NAM A2',
-        footswitchStyle: 'amp-power',
-        faceStyle: 'amp',
+        model: '5150 III · 100W',
+        tolexBg: '#131317',
+        grilleStyle: 'evh',
+        panelBg: 'linear-gradient(180deg, #1d1e24 0%, #111216 100%)',
+        panelInk: '#f4f4f5',
+        pipingColor: '#e4e4e7',
+        jewelColor: '#ef4444',
+        knobStyle: 'chicken-white',
       };
     case 'nam-deluxe':
       return {
-        bodyBg: '#17191f',
-        bodyHighlight: '#2b303c',
-        inkColor: '#e2e8f0',
-        subInkColor: '#93c5fd',
-        brand: 'FENDER',
-        title: 'Deluxe Reverb',
-        modelCode: 'NAM A2',
-        footswitchStyle: 'amp-power',
-        faceStyle: 'amp',
+        brand: 'Fender',
+        model: 'Deluxe Reverb',
+        tolexBg: '#15161a',
+        grilleStyle: 'fender',
+        panelBg: 'linear-gradient(180deg, #d8dde4 0%, #b5bcc7 100%)',
+        panelInk: '#111827',
+        pipingColor: '#cbd5e1',
+        jewelColor: '#dc2626',
+        knobStyle: 'fender-skirt',
       };
     case 'nam-jc120':
       return {
-        bodyBg: '#23262e',
-        bodyHighlight: '#3d424f',
-        inkColor: '#f1f5f9',
-        subInkColor: '#7dd3fc',
-        brand: 'ROLAND',
-        title: 'JC-120',
-        modelCode: 'NAM A2',
-        footswitchStyle: 'amp-power',
-        faceStyle: 'amp',
+        brand: 'Roland',
+        model: 'JC-120 JAZZ CHORUS',
+        tolexBg: '#18191e',
+        grilleStyle: 'roland',
+        panelBg: 'linear-gradient(180deg, #cfd5de 0%, #9fa7b4 100%)',
+        panelInk: '#0f172a',
+        pipingColor: '#94a3b8',
+        jewelColor: '#38bdf8',
+        knobStyle: 'silver-cap',
       };
     case 'nam-ac10':
       return {
-        bodyBg: '#3a2224',
-        bodyHighlight: '#593337',
-        inkColor: '#fde68a',
-        subInkColor: '#fbbf24',
         brand: 'VOX',
-        title: 'AC10',
-        modelCode: 'NAM A2',
-        footswitchStyle: 'amp-power',
-        faceStyle: 'amp',
+        model: 'AC10 CUSTOM',
+        tolexBg: '#271718',
+        grilleStyle: 'vox',
+        panelBg: 'linear-gradient(180deg, #9a5436 0%, #6f3924 100%)',
+        panelInk: '#fef3c7',
+        pipingColor: '#d4af37',
+        jewelColor: '#f59e0b',
+        knobStyle: 'chicken-white',
       };
     case 'nam-dumble':
       return {
-        bodyBg: '#2a2623',
-        bodyHighlight: '#453e37',
-        inkColor: '#f5e6cc',
-        subInkColor: '#d4a96a',
-        brand: 'DUMBLE',
-        title: 'Overdrive Spec',
-        modelCode: 'NAM A2',
-        footswitchStyle: 'amp-power',
-        faceStyle: 'amp',
+        brand: 'Dumble',
+        model: 'OVERDRIVE SPECIAL',
+        tolexBg: '#23201d',
+        grilleStyle: 'dumble',
+        panelBg: 'linear-gradient(180deg, #d7d8dc 0%, #aeb1b8 100%)',
+        panelInk: '#18181b',
+        pipingColor: '#c9a66b',
+        jewelColor: '#f59e0b',
+        knobStyle: 'fender-skirt',
       };
     default:
       return {
-        bodyBg: '#1b1d24',
-        bodyHighlight: '#272a34',
-        inkColor: '#f4f4f5',
-        subInkColor: '#93c5fd',
-        brand: 'NAM WASM',
-        title: 'Custom Amp',
-        modelCode: 'NEURAL',
-        footswitchStyle: 'amp-power',
-        faceStyle: 'amp',
+        brand: 'NAM',
+        model: 'NEURAL AMP HEAD',
+        tolexBg: '#181920',
+        grilleStyle: 'evh',
+        panelBg: 'linear-gradient(180deg, #272933 0%, #17181f 100%)',
+        panelInk: '#f4f4f5',
+        pipingColor: '#7a85ff',
+        jewelColor: '#34d399',
+        knobStyle: 'silver-cap',
       };
   }
 }
 
-export const CAB_IR_VISUAL: StompboxVisualSpec = {
-  bodyBg: '#2c2220',
-  bodyHighlight: '#3b2e2b',
-  inkColor: '#f5e6d3',
-  subInkColor: 'rgba(245,230,211,0.72)',
-  brand: 'SPEAKER',
-  title: 'Cabinet IR',
-  modelCode: 'CONVOLVER',
-  footswitchStyle: 'amp-power',
-  faceStyle: 'cab',
-};
+export interface SpeakerCabHardwareSpec {
+  readonly brand: string;
+  readonly model: string;
+  readonly speakerCount: 2 | 4;
+  readonly clothStyle: 'mesa-jute' | 'celestion-salt' | 'eminence-silver';
+  readonly pipingColor: string;
+  readonly badgeBg: string;
+  readonly badgeInk: string;
+}
 
-/** Maps a parameter value within [min, max] onto a classic stompbox rotary sweep (-135deg to +135deg). */
+/** Returns authentic speaker cabinet visuals matching the active `.wav` Cabinet IR. */
+export function getSpeakerCabHardwareSpec(
+  activeIrId: string | null,
+  fallbackName?: string | null,
+): SpeakerCabHardwareSpec {
+  switch (activeIrId) {
+    case 'ir-mesa':
+      return {
+        brand: 'MESA',
+        model: '4×12 RECTIFIER',
+        speakerCount: 4,
+        clothStyle: 'mesa-jute',
+        pipingColor: '#3f3f46',
+        badgeBg: '#18181b',
+        badgeInk: '#e4e4e7',
+      };
+    case 'ir-celestion':
+      return {
+        brand: 'CELESTION',
+        model: '4×12 BRITISH',
+        speakerCount: 4,
+        clothStyle: 'celestion-salt',
+        pipingColor: '#e4e4e7',
+        badgeBg: '#18181b',
+        badgeInk: '#f7e6b2',
+      };
+    case 'ir-eminence':
+      return {
+        brand: 'EMINENCE',
+        model: '2×12 OPEN-BACK',
+        speakerCount: 2,
+        clothStyle: 'eminence-silver',
+        pipingColor: '#cbd5e1',
+        badgeBg: '#0f172a',
+        badgeInk: '#f8fafc',
+      };
+    default:
+      return {
+        brand: 'CAB IR',
+        model: fallbackName ? fallbackName.slice(0, 16) : 'CUSTOM 4×12',
+        speakerCount: 4,
+        clothStyle: 'mesa-jute',
+        pipingColor: '#71717a',
+        badgeBg: '#18181b',
+        badgeInk: '#f4f4f5',
+      };
+  }
+}
+
+/** Maps a parameter value within [min, max] onto a classic rotary sweep (-135deg to +135deg). */
 export function valueToKnobDegrees(value: number, min: number, max: number): number {
   const span = Math.max(0.0001, max - min);
   const ratio = Math.max(0, Math.min(1, (value - min) / span));

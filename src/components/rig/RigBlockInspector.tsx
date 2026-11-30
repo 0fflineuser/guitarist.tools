@@ -2,7 +2,6 @@ import type { CSSProperties } from 'react';
 import {
   getPedalCatalogItem,
   movePedalInSlot,
-  removePedalFromBoard,
   togglePedalBypass,
   togglePedalPosition,
   updatePedalParam,
@@ -11,7 +10,11 @@ import {
 } from '../../domain/pedalboard';
 import { Button, Card, SegmentedControl } from '../ui/Primitives';
 import { NamAmpPanel } from '../tabs/NamAmpPanel';
-import { CAB_IR_VISUAL, getNamAmpVisual, STOMPBOX_VISUALS, valueToKnobDegrees } from './pedalVisuals';
+import {
+  getAmpHeadHardwareSpec,
+  PEDAL_HARDWARE,
+  valueToKnobDegrees,
+} from './pedalVisuals';
 import styles from './RigBuilder.module.css';
 
 export type SelectedRigBlock =
@@ -24,42 +27,40 @@ interface RigBlockInspectorProps {
   selectedBlock: SelectedRigBlock;
   namStatus: { state: 'idle' | 'loading' | 'ready' | 'error'; message?: string };
   onChangeBoard: (next: PedalboardConfig) => void;
-  onAfterDeletePedal: () => void;
 }
 
 /**
- * Contextual parameter inspector for whichever stompbox, NAM Amp Head, or Cabinet IR block
- * is currently selected on the studio pedalboard.
+ * Contextual parameter inspector for whichever pedal, NAM Amp Head, or Speaker Cabinet block
+ * is currently selected. Deleting blocks is performed via right-click contextual menu on the board.
  */
 export function RigBlockInspector({
   board,
   selectedBlock,
   namStatus,
   onChangeBoard,
-  onAfterDeletePedal,
 }: RigBlockInspectorProps) {
   if (selectedBlock.kind === 'nam-amp' || selectedBlock.kind === 'cab-ir') {
     const isAmp = selectedBlock.kind === 'nam-amp';
-    const visual = isAmp ? getNamAmpVisual(board.nam.activeProfileId) : CAB_IR_VISUAL;
+    const ampSpec = getAmpHeadHardwareSpec(board.nam.activeProfileId);
     return (
       <Card className={styles.inspectorCard}>
         <div className={styles.inspectorHeader}>
           <div className={styles.inspectorTitleWrap}>
             <span
               className={styles.inspectorSwatch}
-              style={{ background: visual.bodyHighlight }}
+              style={{ background: isAmp ? ampSpec.panelBg : '#52525b' }}
               aria-hidden="true"
             />
             <div>
               <h3 className={styles.inspectorTitle}>
                 {isAmp
-                  ? `${visual.brand} ${visual.title} — Neural Amp Modeler`
+                  ? `${ampSpec.brand} ${ampSpec.model} — Neural Amp Modeler`
                   : 'Speaker Cabinet Impulse Response (IR)'}
               </h3>
               <p className={styles.inspectorDesc}>
                 {isAmp
-                  ? 'Select a bundled TONE3000 .nam amp capture, import custom .nam files, and shape input gain, gate, EQ, and pickup voicing.'
-                  : 'Pair your NAM amp with a bundled .wav speaker cabinet IR or import your own impulse response.'}
+                  ? 'Select a bundled TONE3000 .nam amp capture, import custom .nam files, and shape gain, gate, EQ, and pickup voicing.'
+                  : 'Pair your NAM amp head with a bundled .wav speaker cabinet IR or import your own impulse response.'}
               </p>
             </div>
           </div>
@@ -76,11 +77,7 @@ export function RigBlockInspector({
           />
         </div>
 
-        <NamAmpPanel
-          board={board}
-          engineStatus={namStatus}
-          onChangeBoard={onChangeBoard}
-        />
+        <NamAmpPanel board={board} engineStatus={namStatus} onChangeBoard={onChangeBoard} />
       </Card>
     );
   }
@@ -89,7 +86,7 @@ export function RigBlockInspector({
   if (!pedal) return null;
 
   const catalog = getPedalCatalogItem(pedal.type);
-  const visual = STOMPBOX_VISUALS[pedal.type];
+  const spec = PEDAL_HARDWARE[pedal.type];
   const sameSlot = board.pedals.filter((p) => p.position === pedal.position);
   const slotIdx = sameSlot.findIndex((p) => p.id === pedal.id);
 
@@ -99,14 +96,16 @@ export function RigBlockInspector({
         <div className={styles.inspectorTitleWrap}>
           <span
             className={styles.inspectorSwatch}
-            style={{ background: visual.bodyBg }}
+            style={{ background: spec.bodyBg }}
             aria-hidden="true"
           />
           <div>
             <h3 className={styles.inspectorTitle}>
-              {visual.brand} {visual.title} ({visual.modelCode})
+              {spec.brand} {spec.title} ({spec.modelCode})
             </h3>
-            <p className={styles.inspectorDesc}>{catalog.description}</p>
+            <p className={styles.inspectorDesc}>
+              {catalog.description} · Right-click the pedal on the board to delete.
+            </p>
           </div>
         </div>
 
@@ -144,17 +143,6 @@ export function RigBlockInspector({
             aria-label="Move block later in signal chain"
             onClick={() => onChangeBoard(movePedalInSlot(board, pedal.id, 1))}
           />
-          <Button
-            variant="danger"
-            size="sm"
-            icon="delete"
-            onClick={() => {
-              onChangeBoard(removePedalFromBoard(board, pedal.id));
-              onAfterDeletePedal();
-            }}
-          >
-            Delete Block
-          </Button>
         </div>
       </div>
 
@@ -163,13 +151,13 @@ export function RigBlockInspector({
           const val = pedal.params[knob.key] ?? knob.defaultValue;
           const deg = valueToKnobDegrees(val, knob.min, knob.max);
           const rangeId = `rig-knob-${pedal.id}-${knob.key}`;
+          const isLightBody =
+            spec.bodyBg === '#eef1f6' || spec.bodyBg === '#e7e1d1' || spec.bodyBg === '#c8cdd5';
           const sliderVars = {
             '--attr-min': knob.min,
             '--attr-max': knob.max,
             '--control-value': val,
-            '--slider-fill-color': visual.bodyBg === '#eef1f5' || visual.bodyBg === '#e5dfd0'
-              ? 'var(--accent-primary)'
-              : visual.bodyBg,
+            '--slider-fill-color': isLightBody ? 'var(--accent-primary)' : spec.bodyBg,
           } as CSSProperties;
 
           return (
