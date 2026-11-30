@@ -1,14 +1,20 @@
-import { useEffect, useState, useSyncExternalStore } from 'react';
-import { NOTES, STANDARD_STRINGS } from '../../domain/music';
+import { useEffect, useState, useSyncExternalStore, type CSSProperties } from 'react';
+import { NOTES } from '../../domain/music';
+import { formatTuningShortName, getTuningStringsLowToHigh } from '../../domain/tuning';
 import { tunerEngine } from '../../audio/tunerEngine';
+import { usePractice } from '../../state/store';
 import { Button, Card } from '../ui/Primitives';
 import styles from './ChromaticTuner.module.css';
 
 const IN_TUNE_CENTS = 5;
 const HOLD_MS = 1100;
 
-/** Precision Standard-E Chromatic Tuner powered by Pitchy Web Audio detection. */
+/** Precision Chromatic Tuner synced to the user's global 6-, 7-, or 8-string guitar tuning. */
 export function ChromaticTuner() {
+  const { data } = usePractice();
+  const tuning = data.guitarTuning;
+  const targetStrings = getTuningStringsLowToHigh(tuning);
+  const tuningName = formatTuningShortName(tuning);
   const snap = useSyncExternalStore(tunerEngine.subscribe, tunerEngine.getSnapshot);
   const [smoothed, setSmoothed] = useState({ midi: null as number | null, cents: 0, hz: 0, live: false });
 
@@ -56,7 +62,7 @@ export function ChromaticTuner() {
   const statusText = !isConnected
     ? 'Enable microphone or audio interface to tune'
     : !hasNote
-      ? 'Pluck an open string (Standard E)'
+      ? `Pluck an open string (${tuningName})`
       : inTune
         ? 'In Tune'
         : smoothed.cents > 0
@@ -64,7 +70,7 @@ export function ChromaticTuner() {
           : 'Flat — tune up';
 
   const closestIndex = hasNote
-    ? STANDARD_STRINGS.reduce(
+    ? targetStrings.reduce(
         (best, str, idx) => {
           const diff = Math.abs((smoothed.midi ?? 0) - str.midi);
           return diff < best.diff && diff <= 3 ? { idx, diff } : best;
@@ -74,13 +80,16 @@ export function ChromaticTuner() {
     : -1;
 
   const gaugePercent = 50 + Math.max(-50, Math.min(50, smoothed.cents));
+  const openLabelsSummary = targetStrings.map((s) => s.label).join(' · ');
 
   return (
     <Card className={styles.tunerCard}>
       <div className={styles.topRow}>
         <div>
           <h2 className={styles.title}>Chromatic Tuner</h2>
-          <p className={styles.subtitle}>Standard E (E2 · A2 · D3 · G3 · B3 · E4) · A4 = 440 Hz</p>
+          <p className={styles.subtitle}>
+            {tuningName} ({openLabelsSummary}) · A4 = 440 Hz
+          </p>
         </div>
 
         <div className={styles.connControls}>
@@ -137,9 +146,15 @@ export function ChromaticTuner() {
         </div>
       </div>
 
-      <div className={styles.stringsGrid}>
-        {STANDARD_STRINGS.map((str, idx) => (
-          <div key={str.label} className={`${styles.stringPill} ${closestIndex === idx ? styles.stringActive : ''}`}>
+      <div
+        className={styles.stringsGrid}
+        style={{ '--string-count': targetStrings.length } as CSSProperties}
+      >
+        {targetStrings.map((str, idx) => (
+          <div
+            key={`${str.stringIndex}-${str.label}`}
+            className={`${styles.stringPill} ${closestIndex === idx ? styles.stringActive : ''}`}
+          >
             <span className={`${styles.stringNote} mono-tabular`}>{str.note}</span>
             <span className={styles.stringMeta}>{str.name}</span>
           </div>

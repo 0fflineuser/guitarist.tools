@@ -17,7 +17,7 @@
 
   .board {
     position: relative;
-    block-size: 11.5rem;
+    block-size: calc(var(--string-count, 6) * 1.92rem);
     display: flex;
     flex-direction: column;
     justify-content: space-between;
@@ -89,6 +89,8 @@
   .gauge_3 { block-size: 2.1px; }
   .gauge_4 { block-size: 2.5px; }
   .gauge_5 { block-size: 3px; }
+  .gauge_6 { block-size: 3.4px; }
+  .gauge_7 { block-size: 3.8px; }
 
   .cell {
     flex: 1;

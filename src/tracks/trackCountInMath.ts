@@ -24,6 +24,58 @@ export interface CountInLiveState {
   readonly bpm: number;
 }
 
+export interface ScheduledLoopPass {
+  readonly passNumber: number;
+  readonly countInStartAt: number;
+  readonly songStartAt: number;
+  readonly songEndAt: number;
+  readonly audioStartOffset: number;
+}
+
+export interface LoopPassPlaybackDisplay {
+  readonly passNumber: number;
+  readonly songTime: number;
+  readonly countInState: CountInLiveState | null;
+}
+
+/**
+ * Resolves the live UI state (active pass number, playhead position, and optional count-in beat)
+ * for a sequence of scheduled loop passes that each begin with a tempo-locked count-in.
+ */
+export function resolveLoopPassDisplay(
+  audioNow: number,
+  passes: readonly ScheduledLoopPass[],
+  plan: CountInPlan,
+): LoopPassPlaybackDisplay | null {
+  if (passes.length === 0) return null;
+
+  for (const pass of passes) {
+    if (audioNow < pass.songStartAt) {
+      return {
+        passNumber: pass.passNumber,
+        songTime: pass.audioStartOffset,
+        countInState: getCountInLiveState(audioNow, pass.countInStartAt, plan),
+      };
+    }
+    if (audioNow < pass.songEndAt) {
+      const elapsedInPass = Math.max(0, audioNow - pass.songStartAt);
+      const maxAudioDur = Math.max(0, pass.songEndAt - pass.songStartAt);
+      return {
+        passNumber: pass.passNumber,
+        songTime: pass.audioStartOffset + Math.min(maxAudioDur, elapsedInPass),
+        countInState: null,
+      };
+    }
+  }
+
+  const last = passes[passes.length - 1]!;
+  return {
+    passNumber: last.passNumber,
+    songTime: last.audioStartOffset + Math.max(0, last.songEndAt - last.songStartAt),
+    countInState: null,
+  };
+}
+
 const DEFAULT_COUNT_IN_BPM = 120;
 const DEFAULT_BEATS_PER_BAR = 4;
 

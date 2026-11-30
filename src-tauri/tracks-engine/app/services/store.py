@@ -20,6 +20,7 @@ from app.models import (
     BeatMap,
     BeatMapOverridesPatch,
     BeatMapStatus,
+    JobMetadataPatch,
     JobRecord,
     JobStatus,
     OutputFormat,
@@ -32,6 +33,9 @@ CREATE_JOBS_TABLE_SQL = """
 CREATE TABLE IF NOT EXISTS jobs (
     id TEXT PRIMARY KEY,
     original_filename TEXT NOT NULL,
+    song_title TEXT,
+    artist TEXT,
+    album TEXT,
     mode TEXT NOT NULL,
     output_format TEXT NOT NULL,
     split_guitar INTEGER NOT NULL,
@@ -52,6 +56,9 @@ CREATE TABLE IF NOT EXISTS jobs (
 """
 
 SCHEMA_MIGRATIONS: tuple[tuple[str, str], ...] = (
+    ("song_title", "TEXT"),
+    ("artist", "TEXT"),
+    ("album", "TEXT"),
     ("beat_map_status", "TEXT NOT NULL DEFAULT 'none'"),
     ("median_bpm", "REAL"),
     ("dominant_beats_per_bar", "INTEGER"),
@@ -125,6 +132,19 @@ class JobStore:
         updated = current.model_copy(update={**updates, "updated_at": utc_now_iso()})
         self._save_record(updated)
         return updated
+
+    def update_job_metadata(self, job_id: str, patch: JobMetadataPatch) -> JobRecord:
+        """Persist user-edited song title, artist, and album metadata for a track."""
+        raw_fields = patch.model_dump(exclude_unset=True)
+        normalized: dict[str, str | None] = {}
+        for key in ("song_title", "artist", "album"):
+            if key in raw_fields:
+                value = raw_fields[key]
+                cleaned = value.strip() if isinstance(value, str) else None
+                normalized[key] = cleaned or None
+        if not normalized:
+            return self.get_job(job_id)
+        return self.update_job(job_id, **normalized)
 
     def delete_job(self, job_id: str) -> None:
         """Delete a job record and its stored media files from disk."""
@@ -260,16 +280,20 @@ class JobStore:
             conn.execute(
                 """
                 INSERT OR REPLACE INTO jobs (
-                    id, original_filename, mode, output_format, split_guitar,
+                    id, original_filename, song_title, artist, album,
+                    mode, output_format, split_guitar,
                     status, progress, stage_message, duration_seconds,
                     created_at, updated_at, error_message, stems_json,
                     beat_map_status, median_bpm, dominant_beats_per_bar,
                     is_variable_tempo, has_artwork
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     record.id,
                     record.original_filename,
+                    record.song_title,
+                    record.artist,
+                    record.album,
                     record.mode.value,
                     record.output_format.value,
                     int(record.split_guitar),
@@ -298,6 +322,9 @@ class JobStore:
         return JobRecord(
             id=row["id"],
             original_filename=row["original_filename"],
+            song_title=row["song_title"] if "song_title" in keys else None,
+            artist=row["artist"] if "artist" in keys else None,
+            album=row["album"] if "album" in keys else None,
             mode=SeparationMode(row["mode"]),
             output_format=OutputFormat(row["output_format"]),
             split_guitar=bool(row["split_guitar"]),

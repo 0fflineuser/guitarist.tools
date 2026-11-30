@@ -7,8 +7,9 @@ import { SONG_LADDER } from '../data/songs';
 import { formatScaleTitle } from '../domain/music';
 import { getStageProgress } from '../domain/progress';
 import { parseAsciiTabToBars } from '../domain/tabModel';
+import { formatTuningSummary, type GuitarTuningConfig } from '../domain/tuning';
 import { exportTabDocumentToPdf } from '../domain/pdf/exportTabPdf';
-import { DEFAULT_GUITAR_TUNING, type TabPdfDocument, type TabPdfTrack } from '../domain/pdf/types';
+import type { TabPdfDocument, TabPdfTrack } from '../domain/pdf/types';
 import { usePractice } from '../state/store';
 import { Badge, Button, Card, ModalDialog, ProgressBar, SegmentedControl } from '../components/ui/Primitives';
 import styles from './CurriculumPage.module.css';
@@ -24,6 +25,7 @@ function buildSongProgressPdfDocument(
   rhythmTab: string,
   soloTab: string,
   notes: string,
+  guitarTuning: GuitarTuningConfig,
 ): TabPdfDocument {
   const tracks: TabPdfTrack[] = [];
   if (rhythmTab.trim()) {
@@ -31,7 +33,8 @@ function buildSongProgressPdfDocument(
       name: 'Rhythm Guitar',
       role: 'rhythm',
       bpm: song.rhythm.targetBpm,
-      bars: parseAsciiTabToBars(rhythmTab),
+      guitarTuning,
+      bars: parseAsciiTabToBars(rhythmTab, guitarTuning),
       rawAscii: rhythmTab,
     });
   }
@@ -40,7 +43,8 @@ function buildSongProgressPdfDocument(
       name: 'Lead / Solo Guitar',
       role: 'solo',
       bpm: song.solo.targetBpm,
-      bars: parseAsciiTabToBars(soloTab),
+      guitarTuning,
+      bars: parseAsciiTabToBars(soloTab, guitarTuning),
       rawAscii: soloTab,
     });
   }
@@ -52,7 +56,8 @@ function buildSongProgressPdfDocument(
     title: song.title,
     artist: song.artist,
     subtitle: `${song.tier} · ${formatScaleTitle(song.keyIndex, song.scaleType)}`,
-    tuning: DEFAULT_GUITAR_TUNING,
+    tuning: formatTuningSummary(guitarTuning),
+    guitarTuning,
     bpm: song.bpm,
     notes: noteLines,
     tracks,
@@ -307,6 +312,7 @@ export default function CurriculumPage() {
                                 progress.rhythmTab ?? '',
                                 progress.soloTab ?? '',
                                 progress.notes ?? '',
+                                data.guitarTuning,
                               ),
                             )
                           }
@@ -391,7 +397,13 @@ export default function CurriculumPage() {
                 disabled={!rhythmTabDraft.trim() && !soloTabDraft.trim()}
                 onClick={() =>
                   void exportTabDocumentToPdf(
-                    buildSongProgressPdfDocument(editingSong, rhythmTabDraft, soloTabDraft, notesDraft),
+                    buildSongProgressPdfDocument(
+                      editingSong,
+                      rhythmTabDraft,
+                      soloTabDraft,
+                      notesDraft,
+                      data.guitarTuning,
+                    ),
                   )
                 }
               >

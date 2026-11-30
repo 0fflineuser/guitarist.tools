@@ -12,6 +12,7 @@ import { Badge, Button, Card, ModalDialog, SegmentedControl } from '../component
 import { BpmSparkline } from '../components/ui/BpmSparkline';
 import { AudioInterfaceSettingsCard } from '../components/settings/AudioInterfaceSettingsCard';
 import { DesktopStorageCard } from '../components/settings/DesktopStorageCard';
+import { GuitarTuningCard } from '../components/settings/GuitarTuningCard';
 import styles from './SettingsPage.module.css';
 
 export default function SettingsPage() {
@@ -92,6 +93,8 @@ export default function SettingsPage() {
           />
         </div>
       </Card>
+
+      <GuitarTuningCard />
 
       {isDesktopApp && <AudioInterfaceSettingsCard />}
       {isDesktopApp && <DesktopStorageCard />}

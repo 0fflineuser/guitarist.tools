@@ -1,4 +1,9 @@
-import { NOTES, STRING_LABELS, STRING_MIDI_ROOTS } from './music';
+import { NOTES } from './music';
+import {
+  DEFAULT_GUITAR_TUNING_CONFIG,
+  getTuningStringLabels,
+  type GuitarTuningConfig,
+} from './tuning';
 
 export type LegatoDrillId =
   | 'hammer-climb'
@@ -99,15 +104,17 @@ function makeStep(
   fret: number,
   articulation: LegatoArticulation,
   finger: 1 | 2 | 3 | 4,
+  tuning: GuitarTuningConfig,
+  stringLabels: readonly string[],
 ): LegatoStep {
-  const clampedStr = Math.max(0, Math.min(5, stringIndex));
+  const clampedStr = Math.max(0, Math.min(tuning.stringCount - 1, stringIndex));
   const clampedFret = Math.max(0, Math.min(22, fret));
-  const midiNote = (STRING_MIDI_ROOTS[clampedStr] ?? 55) + clampedFret;
+  const midiNote = (tuning.midiNotes[clampedStr] ?? 55) + clampedFret;
   const noteName = `${NOTES[((midiNote % 12) + 12) % 12] ?? ''}${Math.floor(midiNote / 12) - 1}`;
   return {
     index,
     stringIndex: clampedStr,
-    stringLabel: STRING_LABELS[clampedStr] ?? 'G',
+    stringLabel: stringLabels[clampedStr] ?? 'G',
     fret: clampedFret,
     midiNote,
     noteName,
@@ -118,14 +125,17 @@ function makeStep(
 
 /**
  * Generates the exact fret/string/articulation sequence for a legato drill at a chosen
- * base fret position (`baseFret`, e.g. 5, 7, 9, 12) and optional single-string index (`0..5`).
+ * base fret position (`baseFret`, e.g. 5, 7, 9, 12), single-string index, and guitar tuning.
  */
 export function buildLegatoSteps(
   drillId: LegatoDrillId,
   baseFret: number,
   singleStringIndex = 2,
+  tuning: GuitarTuningConfig = DEFAULT_GUITAR_TUNING_CONFIG,
 ): LegatoStep[] {
   const f = Math.max(3, Math.min(15, Math.round(baseFret)));
+  const stringLabels = getTuningStringLabels(tuning);
+  const clampedSingle = Math.max(0, Math.min(tuning.stringCount - 1, singleStringIndex));
   const raw: Array<[number, number, LegatoArticulation, 1 | 2 | 3 | 4]> = [];
 
   switch (drillId) {
@@ -150,45 +160,51 @@ export function buildLegatoSteps(
     case 'hp-roll':
       // 6-note single-string legato roll (e.g. 7 h 9 h 10 p 9 p 7 h 9)
       raw.push(
-        [singleStringIndex, f, 'pick', 1],
-        [singleStringIndex, f + 2, 'h', 3],
-        [singleStringIndex, f + 3, 'h', 4],
-        [singleStringIndex, f + 2, 'p', 3],
-        [singleStringIndex, f, 'p', 1],
-        [singleStringIndex, f + 2, 'h', 3],
+        [clampedSingle, f, 'pick', 1],
+        [clampedSingle, f + 2, 'h', 3],
+        [clampedSingle, f + 3, 'h', 4],
+        [clampedSingle, f + 2, 'p', 3],
+        [clampedSingle, f, 'p', 1],
+        [clampedSingle, f + 2, 'h', 3],
       );
       break;
 
     case 'trill-34':
       // Ring (3) + Pinky (4) alternating trill (whole-step stretch f+2 <-> f+4)
       raw.push(
-        [singleStringIndex, f + 2, 'pick', 3],
-        [singleStringIndex, f + 4, 'h', 4],
-        [singleStringIndex, f + 2, 'p', 3],
-        [singleStringIndex, f + 4, 'h', 4],
-        [singleStringIndex, f + 2, 'p', 3],
-        [singleStringIndex, f + 4, 'h', 4],
-        [singleStringIndex, f + 2, 'p', 3],
-        [singleStringIndex, f + 4, 'h', 4],
+        [clampedSingle, f + 2, 'pick', 3],
+        [clampedSingle, f + 4, 'h', 4],
+        [clampedSingle, f + 2, 'p', 3],
+        [clampedSingle, f + 4, 'h', 4],
+        [clampedSingle, f + 2, 'p', 3],
+        [clampedSingle, f + 4, 'h', 4],
+        [clampedSingle, f + 2, 'p', 3],
+        [clampedSingle, f + 4, 'h', 4],
       );
       break;
 
     case 'trill-12':
       // Index (1) + Middle (2) rapid trill (f <-> f+2)
       raw.push(
-        [singleStringIndex, f, 'pick', 1],
-        [singleStringIndex, f + 2, 'h', 2],
-        [singleStringIndex, f, 'p', 1],
-        [singleStringIndex, f + 2, 'h', 2],
-        [singleStringIndex, f, 'p', 1],
-        [singleStringIndex, f + 2, 'h', 2],
-        [singleStringIndex, f, 'p', 1],
-        [singleStringIndex, f + 2, 'h', 2],
+        [clampedSingle, f, 'pick', 1],
+        [clampedSingle, f + 2, 'h', 2],
+        [clampedSingle, f, 'p', 1],
+        [clampedSingle, f + 2, 'h', 2],
+        [clampedSingle, f, 'p', 1],
+        [clampedSingle, f + 2, 'h', 2],
+        [clampedSingle, f, 'p', 1],
+        [clampedSingle, f + 2, 'h', 2],
       );
       break;
 
     case 'scale-3nps':
-      // Natural minor 3NPS across all 6 strings (18 notes, only 6 picks!)
+      // Natural minor 3NPS across all strings (starts on lowest bass string up to high string)
+      if (tuning.stringCount >= 8) {
+        raw.push([7, f, 'pick', 1], [7, f + 2, 'h', 3], [7, f + 3, 'h', 4]);
+      }
+      if (tuning.stringCount >= 7) {
+        raw.push([6, f, 'pick', 1], [6, f + 2, 'h', 3], [6, f + 3, 'h', 4]);
+      }
       raw.push(
         [5, f, 'pick', 1], [5, f + 2, 'h', 3], [5, f + 3, 'h', 4],
         [4, f, 'pick', 1], [4, f + 2, 'h', 3], [4, f + 3, 'h', 4],
@@ -200,7 +216,9 @@ export function buildLegatoSteps(
       break;
   }
 
-  return raw.map(([str, fret, art, finger], idx) => makeStep(idx, str, fret, art, finger));
+  return raw.map(([str, fret, art, finger], idx) =>
+    makeStep(idx, str, fret, art, finger, tuning, stringLabels),
+  );
 }
 
 export interface LegatoProgressSnapshot {

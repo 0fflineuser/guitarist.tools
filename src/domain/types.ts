@@ -1,5 +1,6 @@
 import type { TabBar, UploadedTabSong } from './tabModel';
 import type { PedalboardConfig, SavedRigPreset } from './pedalboard';
+import type { GuitarTuningConfig } from './tuning';
 
 export type CagedShape = 'C' | 'A' | 'G' | 'E' | 'D';
 
@@ -89,6 +90,8 @@ export interface WorkoutBlock {
   tab?: string;
   /** Structured Guitar-Pro-style bars authored via Tab Builder (preserves durations, ties, and techniques). */
   tabBars?: TabBar[];
+  /** Optional per-block guitar tuning & string count override (6/7/8 strings). */
+  tabTuning?: GuitarTuningConfig;
   /** Optional link to a saved CustomTabDocument in the IndexedDB Tab Builder library. */
   tabId?: string;
   notes?: string;
@@ -196,4 +199,5 @@ export interface PracticeData {
   activeRigId?: string;
   geminiApiKey?: string;
   metronomeSound: MetronomeSound;
+  guitarTuning: GuitarTuningConfig;
 }

@@ -2,6 +2,7 @@ import { isTauriRuntime } from '../audio/nativeRhythmBridge';
 import type {
   BeatMap,
   BeatMapOverridesPatch,
+  TrackJobMetadataPatch,
   TrackJobRecord,
   TracksEngineStatus,
   TracksHealthInfo,
@@ -100,6 +101,23 @@ export async function deleteTrackJob(apiBaseUrl: string, jobId: string): Promise
   if (!response.ok) {
     throw new Error(await parseErrorMessage(response));
   }
+}
+
+/** Persists user-edited song title, artist, and album metadata on an extracted track job. */
+export async function updateTrackJobMetadata(
+  apiBaseUrl: string,
+  jobId: string,
+  patch: TrackJobMetadataPatch,
+): Promise<TrackJobRecord> {
+  const response = await fetch(`${apiBaseUrl}/jobs/${encodeURIComponent(jobId)}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(patch),
+  });
+  if (!response.ok) {
+    throw new Error(await parseErrorMessage(response));
+  }
+  return (await response.json()) as TrackJobRecord;
 }
 
 export function subscribeToTrackJob(

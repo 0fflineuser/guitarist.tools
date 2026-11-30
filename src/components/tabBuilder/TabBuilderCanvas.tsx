@@ -4,10 +4,15 @@ import {
   useEffect,
   useRef,
   useState,
+  type CSSProperties,
   type KeyboardEvent,
   type PointerEvent as ReactPointerEvent,
 } from 'react';
-import { STRING_LABELS } from '../../domain/music';
+import {
+  DEFAULT_GUITAR_TUNING_CONFIG,
+  getTuningStringLabels,
+  type GuitarTuningConfig,
+} from '../../domain/tuning';
 import type { TabBar, TabColumn } from '../../domain/tabModel';
 import type { TabLoopRange } from '../../audio/guitarSynth';
 import {
@@ -208,6 +213,7 @@ const BuilderRhythmSvg = memo(function BuilderRhythmSvg({
 interface TabBuilderCanvasProps {
   id: string;
   bars: readonly TabBar[];
+  tuning?: GuitarTuningConfig;
   cursor: TabCursor;
   selection: TabSelectionRange | null;
   loopEnabled: boolean;
@@ -229,6 +235,7 @@ interface TabBuilderCanvasProps {
 export function TabBuilderCanvas({
   id,
   bars,
+  tuning = DEFAULT_GUITAR_TUNING_CONFIG,
   cursor,
   selection,
   loopEnabled,
@@ -241,6 +248,7 @@ export function TabBuilderCanvas({
   onBarContextMenu,
   onKeyDown,
 }: TabBuilderCanvasProps) {
+  const stringLabels = getTuningStringLabels(tuning);
   const surfaceRef = useRef<HTMLDivElement | null>(null);
   const [isDragging, setIsDragging] = useState(false);
 
@@ -388,9 +396,10 @@ export function TabBuilderCanvas({
       ref={surfaceRef}
       id={id}
       className={`${styles.canvasSurface} ${isDragging ? styles.canvasDragging : ''}`}
+      style={{ '--string-count': tuning.stringCount } as CSSProperties}
       tabIndex={0}
       role="application"
-      aria-label="Interactive guitar tablature editor. Click or drag across steps to select a group of notes; use arrow keys to move and type 0 to 24 for frets."
+      aria-label={`Interactive ${tuning.stringCount}-string guitar tablature editor. Click or drag across steps to select a group of notes; use arrow keys to move and type 0 to 24 for frets.`}
       onKeyDown={onKeyDown}
     >
       {systems.map((sysBars, sysIdx) => {
@@ -407,8 +416,8 @@ export function TabBuilderCanvas({
               <div className={styles.clefTopSpacer} />
               <div className={styles.clefStaff}>
                 <div className={styles.clefLinesBackdrop}>
-                  {STRING_LABELS.map((l) => (
-                    <div key={l} className={styles.clefLine} />
+                  {stringLabels.map((l, sIdx) => (
+                    <div key={`${sIdx}-${l}`} className={styles.clefLine} />
                   ))}
                 </div>
                 {sysIdx === 0 ? (
@@ -425,8 +434,8 @@ export function TabBuilderCanvas({
                   </div>
                 ) : (
                   <div className={styles.clefTuningStack}>
-                    {STRING_LABELS.map((l) => (
-                      <span key={l} className={`${styles.clefStringLabel} mono-tabular`}>
+                    {stringLabels.map((l, sIdx) => (
+                      <span key={`${sIdx}-${l}`} className={`${styles.clefStringLabel} mono-tabular`}>
                         {l}
                       </span>
                     ))}
@@ -573,9 +582,9 @@ export function TabBuilderCanvas({
                         })}
                       </div>
 
-                      {/* 6 Interactive String Rows */}
-                      {STRING_LABELS.map((strLabel, sIdx) => (
-                        <div key={strLabel} className={styles.stringRow}>
+                      {/* Interactive String Rows (6, 7, or 8 strings) */}
+                      {stringLabels.map((strLabel, sIdx) => (
+                        <div key={`${sIdx}-${strLabel}`} className={styles.stringRow}>
                           <div className={styles.stringCells} style={colGrid}>
                             {bar.columns.map((col) => {
                               const note = col.notes.find((n) => n.stringIndex === sIdx);

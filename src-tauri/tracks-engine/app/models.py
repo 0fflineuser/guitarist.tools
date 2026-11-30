@@ -129,6 +129,16 @@ class StemMetadata(BaseModel):
     parent_stem: str | None = None
 
 
+class JobMetadataPatch(BaseModel):
+    """Partial user-editable metadata update for PATCH /api/jobs/{job_id}."""
+
+    model_config = ConfigDict(frozen=True)
+
+    song_title: str | None = Field(default=None, max_length=200)
+    artist: str | None = Field(default=None, max_length=200)
+    album: str | None = Field(default=None, max_length=200)
+
+
 class JobRecord(BaseModel):
     """Serializable snapshot of a separation job."""
 
@@ -136,6 +146,9 @@ class JobRecord(BaseModel):
 
     id: str
     original_filename: str
+    song_title: str | None = None
+    artist: str | None = None
+    album: str | None = None
     mode: SeparationMode
     output_format: OutputFormat
     split_guitar: bool

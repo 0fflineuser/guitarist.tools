@@ -14,8 +14,8 @@ import { CagedStepper } from '../components/fretboard/CagedStepper';
 import { MetronomeDeck } from '../components/metronome/MetronomeDeck';
 import { TabPlayer } from '../components/tabs/TabPlayer';
 import { parseAsciiTabToBars, type TabTrack } from '../domain/tabModel';
+import { formatTuningSummary, normalizeGuitarTuning } from '../domain/tuning';
 import { exportTabDocumentToPdf } from '../domain/pdf/exportTabPdf';
-import { DEFAULT_GUITAR_TUNING } from '../domain/pdf/types';
 import styles from './SessionPage.module.css';
 
 function formatClock(totalSeconds: number): string {
@@ -42,11 +42,12 @@ function ActiveBlockRunner({ block, isLastStep, onComplete }: BlockRunnerProps) 
   const [tabDraft, setTabDraft] = useState(block.tab ?? '');
 
   const playableBlockTrack: TabTrack | null = useMemo(() => {
+    const resolvedTuning = normalizeGuitarTuning(block.tabTuning);
     const bars =
       block.tabBars && block.tabBars.length > 0
         ? block.tabBars
         : block.tab
-          ? parseAsciiTabToBars(block.tab)
+          ? parseAsciiTabToBars(block.tab, resolvedTuning)
           : [];
     if (bars.length === 0) return null;
     return {
@@ -54,10 +55,11 @@ function ActiveBlockRunner({ block, isLastStep, onComplete }: BlockRunnerProps) 
       name: block.title,
       role: 'custom',
       bpm,
+      tuning: resolvedTuning,
       rawAscii: block.tab ?? '',
       bars,
     };
-  }, [block.id, block.tab, block.tabBars, block.title, bpm]);
+  }, [block.id, block.tab, block.tabBars, block.tabTuning, block.title, bpm]);
 
   useEffect(() => {
     if (!timerRunning) return;
@@ -195,7 +197,8 @@ function ActiveBlockRunner({ block, isLastStep, onComplete }: BlockRunnerProps) 
                     void exportTabDocumentToPdf({
                       title: block.title,
                       subtitle: block.subtitle,
-                      tuning: DEFAULT_GUITAR_TUNING,
+                      tuning: formatTuningSummary(normalizeGuitarTuning(block.tabTuning ?? data.guitarTuning)),
+                      guitarTuning: normalizeGuitarTuning(block.tabTuning ?? data.guitarTuning),
                       bpm,
                       notes: block.cues,
                       tracks: [{ name: block.title, bpm, bars: [], rawAscii: block.tab }],

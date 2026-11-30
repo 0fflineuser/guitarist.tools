@@ -11,17 +11,25 @@ import {
   startTracksEngine,
   subscribeToTrackJob,
   subscribeTracksSetupLogs,
+  updateTrackJobMetadata,
   uploadTrackForExtraction,
 } from '../tracks/tracksApi';
+import { getTrackDisplayMetadata } from '../tracks/trackMetadata';
 import type {
   BeatMap,
+  TrackJobMetadataPatch,
   TrackJobRecord,
   TracksEngineStatus,
   TracksHealthInfo,
   TrackUploadOptions,
 } from '../tracks/types';
+import { EditTrackMetadataModal } from '../components/tracks/EditTrackMetadataModal';
 import { StemMixer } from '../components/tracks/StemMixer';
 import { TrackExtractionWebGate } from '../components/tracks/TrackExtractionWebGate';
+import {
+  TrackJobContextMenu,
+  type TrackJobContextMenuState,
+} from '../components/tracks/TrackJobContextMenu';
 import { TrackJobProgress } from '../components/tracks/TrackJobProgress';
 import { TrackLibraryView } from '../components/tracks/TrackLibraryView';
 import { TrackUploadDropzone } from '../components/tracks/TrackUploadDropzone';
@@ -55,6 +63,8 @@ function DesktopTrackExtractionStudio() {
   const [view, setView] = useState<TrackStudioView>('library');
   const [selectedJobId, setSelectedJobId] = useState<string | null>(null);
   const [pendingDelete, setPendingDelete] = useState<TrackJobRecord | null>(null);
+  const [editingMetadataJob, setEditingMetadataJob] = useState<TrackJobRecord | null>(null);
+  const [contextMenu, setContextMenu] = useState<TrackJobContextMenuState | null>(null);
   const [isUploading, setIsUploading] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
 
@@ -233,6 +243,30 @@ function DesktopTrackExtractionStudio() {
     setView('song');
   };
 
+  const handleOpenContextMenu = useCallback(
+    (job: TrackJobRecord, x: number, y: number, showOpenAction: boolean) => {
+      setContextMenu((prev) => ({
+        job,
+        x,
+        y,
+        seq: (prev?.seq ?? 0) + 1,
+        showOpenAction,
+      }));
+    },
+    [],
+  );
+
+  const handleSaveMetadata = useCallback(
+    async (jobId: string, patch: TrackJobMetadataPatch) => {
+      if (!apiBaseUrl) {
+        throw new Error('Track Extraction engine is offline.');
+      }
+      const updated = await updateTrackJobMetadata(apiBaseUrl, jobId, patch);
+      setJobs((prev) => upsertJob(prev, updated));
+    },
+    [apiBaseUrl],
+  );
+
   const isEngineReady = Boolean(apiBaseUrl) && Boolean(engineStatus?.ffmpegReady);
 
   return (
@@ -379,6 +413,7 @@ function DesktopTrackExtractionStudio() {
           isEngineReady={isEngineReady}
           onAddNewTrack={handleOpenUpload}
           onOpenTrack={handleOpenTrack}
+          onContextMenuTrack={(job, x, y) => handleOpenContextMenu(job, x, y, true)}
           onRequestDeleteJob={setPendingDelete}
         />
       )}
@@ -402,6 +437,8 @@ function DesktopTrackExtractionStudio() {
               apiBaseUrl={apiBaseUrl}
               job={selectedJob}
               onBackToLibrary={handleBackToLibrary}
+              onEditMetadata={setEditingMetadataJob}
+              onContextMenuTrack={(job, x, y) => handleOpenContextMenu(job, x, y, false)}
               onBeatMapDetected={handleBeatMapDetected}
             />
           ) : (
@@ -410,10 +447,26 @@ function DesktopTrackExtractionStudio() {
               job={selectedJob}
               onReset={handleOpenUpload}
               onBackToLibrary={handleBackToLibrary}
+              onEditMetadata={setEditingMetadataJob}
             />
           )}
         </div>
       )}
+
+      <TrackJobContextMenu
+        menuState={contextMenu}
+        onClose={() => setContextMenu(null)}
+        onOpenTrack={(job) => handleOpenTrack(job.id)}
+        onEditMetadata={setEditingMetadataJob}
+        onRevealFolder={(job) => void revealDesktopDataDir(job.id)}
+        onDeleteTrack={setPendingDelete}
+      />
+
+      <EditTrackMetadataModal
+        job={editingMetadataJob}
+        onClose={() => setEditingMetadataJob(null)}
+        onSave={handleSaveMetadata}
+      />
 
       <ModalDialog
         open={pendingDelete !== null}
@@ -431,8 +484,9 @@ function DesktopTrackExtractionStudio() {
         }
       >
         <p className={styles.subtitle}>
-          This permanently removes <strong>{pendingDelete?.original_filename}</strong> and its extracted audio stems
-          from your Desktop data folder.
+          This permanently removes{' '}
+          <strong>{pendingDelete ? getTrackDisplayMetadata(pendingDelete).title : ''}</strong> and its extracted audio
+          stems from your Desktop data folder.
         </p>
       </ModalDialog>
     </div>

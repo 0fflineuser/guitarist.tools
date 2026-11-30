@@ -83,9 +83,18 @@ export interface StemMetadata {
   readonly parent_stem: string | null;
 }
 
+export interface TrackJobMetadataPatch {
+  readonly song_title?: string | null;
+  readonly artist?: string | null;
+  readonly album?: string | null;
+}
+
 export interface TrackJobRecord {
   readonly id: string;
   readonly original_filename: string;
+  readonly song_title?: string | null;
+  readonly artist?: string | null;
+  readonly album?: string | null;
   readonly mode: SeparationMode;
   readonly output_format: OutputFormat;
   readonly split_guitar: boolean;

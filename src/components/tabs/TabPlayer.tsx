@@ -1,8 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  barsToAsciiTab,
   parseAsciiTabToBars,
+  recomputeBarsMidiForTuning,
   type TabTrack,
 } from '../../domain/tabModel';
+import { normalizeGuitarTuning, type GuitarTuningConfig } from '../../domain/tuning';
 import { exportTabDocumentToPdf } from '../../domain/pdf/exportTabPdf';
 import { tabTrackToPdfDocument } from '../../domain/pdf/types';
 import {
@@ -28,6 +31,7 @@ import { RigPresetPicker } from '../rig/RigPresetPicker';
 import { MetronomePopoverControl } from './MetronomePopoverControl';
 import { PedalboardModal } from './PedalboardModal';
 import { TabSheetView } from './TabSheetView';
+import { TabTuningControl } from './TabTuningControl';
 import styles from './TabPlayer.module.css';
 
 const SPEED_PRESETS = [0.5, 0.75, 0.9, 1.0, 1.15] as const;
@@ -245,10 +249,25 @@ export function TabPlayer({
     [isPlaying, loopEnabled, loopRange, resetMatchingState],
   );
 
-  const handleSaveAscii = () => {
-    const bars = parseAsciiTabToBars(asciiDraft);
+  const trackTuning = normalizeGuitarTuning(track.tuning);
+
+  const handleChangeTuning = (nextTuning: GuitarTuningConfig) => {
+    const nextBars = recomputeBarsMidiForTuning(track.bars, nextTuning);
+    const nextAscii = nextBars.length > 0 ? barsToAsciiTab(nextBars, nextTuning) : track.rawAscii;
+    setAsciiDraft(nextAscii);
     onUpdateTrack({
       ...track,
+      tuning: nextTuning,
+      bars: nextBars,
+      rawAscii: nextAscii,
+    });
+  };
+
+  const handleSaveAscii = () => {
+    const bars = parseAsciiTabToBars(asciiDraft, trackTuning);
+    onUpdateTrack({
+      ...track,
+      tuning: trackTuning,
       rawAscii: asciiDraft,
       bars,
     });
@@ -336,6 +355,7 @@ export function TabPlayer({
                 </Badge>
               </>
             )}
+            <TabTuningControl value={trackTuning} onChange={handleChangeTuning} />
             <button
               type="button"
               className={`${styles.toolBtn} ${styles.toolBtnGhost}`}
@@ -347,6 +367,7 @@ export function TabPlayer({
                     artist: songArtist,
                     subtitle: songSubtitle,
                     notes,
+                    guitarTuning: trackTuning,
                   }),
                 )
               }
@@ -451,9 +472,12 @@ export function TabPlayer({
         <Card className={styles.editorCard}>
           <div className={styles.editorHead}>
             <h3>Edit ASCII Tab ({track.name})</h3>
-            <Button variant="primary" size="sm" icon="save" onClick={handleSaveAscii}>
-              Apply &amp; Re-Parse
-            </Button>
+            <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 'var(--space-2)' }}>
+              <TabTuningControl value={trackTuning} onChange={handleChangeTuning} showLabel />
+              <Button variant="primary" size="sm" icon="save" onClick={handleSaveAscii}>
+                Apply &amp; Re-Parse
+              </Button>
+            </div>
           </div>
           <textarea
             rows={10}
@@ -468,6 +492,7 @@ export function TabPlayer({
         <TabSheetView
           bars={track.bars}
           bpm={effectiveBpm}
+          tuning={trackTuning}
           activeCursor={activeCursor}
           matchMap={matchMap}
           loopEnabled={loopEnabled}

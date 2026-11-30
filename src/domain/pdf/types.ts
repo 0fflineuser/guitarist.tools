@@ -1,7 +1,13 @@
 import type { CustomTabDocument } from '../tabBuilder';
 import type { TabBar, TabTrack, TabTrackRole, UploadedTabSong } from '../tabModel';
+import {
+  DEFAULT_GUITAR_TUNING_CONFIG,
+  formatTuningSummary,
+  normalizeGuitarTuning,
+  type GuitarTuningConfig,
+} from '../tuning';
 
-export const DEFAULT_GUITAR_TUNING = 'E A D G B E (Standard)';
+export const DEFAULT_GUITAR_TUNING = formatTuningSummary(DEFAULT_GUITAR_TUNING_CONFIG);
 export const EXPORT_BRAND_DOMAIN = 'guitarist.tools';
 export const EXPORT_BRAND_URL = 'https://guitarist.tools';
 
@@ -10,6 +16,7 @@ export interface TabPdfTrack {
   readonly role?: TabTrackRole;
   readonly bpm: number;
   readonly tuning?: string;
+  readonly guitarTuning?: GuitarTuningConfig;
   readonly bars: readonly TabBar[];
   readonly rawAscii?: string;
   readonly notes?: readonly string[];
@@ -20,6 +27,7 @@ export interface TabPdfDocument {
   readonly artist?: string;
   readonly subtitle?: string;
   readonly tuning?: string;
+  readonly guitarTuning?: GuitarTuningConfig;
   readonly bpm?: number;
   readonly notes?: readonly string[];
   readonly tracks: readonly TabPdfTrack[];
@@ -41,14 +49,23 @@ export function formatTrackRoleLabel(role?: TabTrackRole): string {
 /** Converts a single `TabTrack` (from Tabs Studio or Session Runner) into a `TabPdfDocument`. */
 export function tabTrackToPdfDocument(
   track: TabTrack,
-  meta?: { title?: string; artist?: string; subtitle?: string; notes?: readonly string[] },
+  meta?: {
+    title?: string;
+    artist?: string;
+    subtitle?: string;
+    notes?: readonly string[];
+    guitarTuning?: GuitarTuningConfig;
+  },
 ): TabPdfDocument {
   const title = meta?.title?.trim() || track.name.trim() || 'Untitled Guitar Tab';
+  const resolvedTuning = normalizeGuitarTuning(track.tuning ?? meta?.guitarTuning);
+  const tuningText = formatTuningSummary(resolvedTuning);
   return {
     title,
     artist: meta?.artist?.trim() || undefined,
     subtitle: meta?.subtitle?.trim() || undefined,
-    tuning: DEFAULT_GUITAR_TUNING,
+    tuning: tuningText,
+    guitarTuning: resolvedTuning,
     bpm: track.bpm,
     notes: meta?.notes,
     tracks: [
@@ -56,7 +73,8 @@ export function tabTrackToPdfDocument(
         name: track.name,
         role: track.role,
         bpm: track.bpm,
-        tuning: DEFAULT_GUITAR_TUNING,
+        tuning: tuningText,
+        guitarTuning: resolvedTuning,
         bars: track.bars,
         rawAscii: track.rawAscii,
       },
@@ -66,34 +84,44 @@ export function tabTrackToPdfDocument(
 
 /** Converts an entire multi-track `UploadedTabSong` into a single `TabPdfDocument`. */
 export function uploadedSongToPdfDocument(song: UploadedTabSong): TabPdfDocument {
+  const primaryTuning = normalizeGuitarTuning(song.tracks[0]?.tuning);
   return {
     title: song.title.trim() || 'Untitled Song',
     artist: song.artist.trim() || undefined,
-    tuning: DEFAULT_GUITAR_TUNING,
+    tuning: formatTuningSummary(primaryTuning),
+    guitarTuning: primaryTuning,
     bpm: song.bpm,
-    tracks: song.tracks.map((track) => ({
-      name: track.name,
-      role: track.role,
-      bpm: track.bpm,
-      tuning: DEFAULT_GUITAR_TUNING,
-      bars: track.bars,
-      rawAscii: track.rawAscii,
-    })),
+    tracks: song.tracks.map((track) => {
+      const trackTuning = normalizeGuitarTuning(track.tuning);
+      return {
+        name: track.name,
+        role: track.role,
+        bpm: track.bpm,
+        tuning: formatTuningSummary(trackTuning),
+        guitarTuning: trackTuning,
+        bars: track.bars,
+        rawAscii: track.rawAscii,
+      };
+    }),
   };
 }
 
 /** Converts a Tab Builder `CustomTabDocument` into a `TabPdfDocument`. */
 export function customTabToPdfDocument(doc: CustomTabDocument): TabPdfDocument {
+  const resolvedTuning = normalizeGuitarTuning(doc.tuning);
+  const tuningText = formatTuningSummary(resolvedTuning);
   return {
     title: doc.title.trim() || 'Untitled Tab',
     artist: doc.artist.trim() || undefined,
-    tuning: DEFAULT_GUITAR_TUNING,
+    tuning: tuningText,
+    guitarTuning: resolvedTuning,
     bpm: doc.bpm,
     tracks: [
       {
         name: doc.title.trim() || 'Guitar Tab',
         bpm: doc.bpm,
-        tuning: DEFAULT_GUITAR_TUNING,
+        tuning: tuningText,
+        guitarTuning: resolvedTuning,
         bars: doc.bars,
       },
     ],

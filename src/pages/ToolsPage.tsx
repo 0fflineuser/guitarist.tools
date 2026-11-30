@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import type { CagedShape, ScaleType, Subdivision } from '../domain/types';
 import { NOTES, SCALE_DEFINITIONS, SHAPES, formatScaleTitle } from '../domain/music';
+import { formatTuningSummary } from '../domain/tuning';
 import { createCagedNoteGetter, getShapeFocusFret } from '../domain/caged';
 import { usePractice } from '../state/store';
 import { Card, SegmentedControl } from '../components/ui/Primitives';
@@ -36,8 +37,9 @@ export default function ToolsPage() {
         showPentatonic,
         showChord,
         showBluesNote,
+        tuning: data.guitarTuning,
       }),
-    [keyIndex, scaleType, shape, labelMode, showPentatonic, showChord, showBluesNote],
+    [keyIndex, scaleType, shape, labelMode, showPentatonic, showChord, showBluesNote, data.guitarTuning],
   );
 
   const focusFret = useMemo(() => getShapeFocusFret(shape, keyIndex, scaleType), [shape, keyIndex, scaleType]);
@@ -70,7 +72,7 @@ export default function ToolsPage() {
                 {formatScaleTitle(keyIndex, scaleType)} ·{' '}
                 <span className={styles.accent}>{shape === 'ALL' ? 'Full Neck' : `${shape} Shape`}</span>
               </h2>
-              <p className={styles.explorerSub}>Standard E (E-A-D-G-B-E) · 22 Frets</p>
+              <p className={styles.explorerSub}>{formatTuningSummary(data.guitarTuning)} · 22 Frets</p>
             </div>
 
             <div className={styles.shapeBar} role="radiogroup" aria-label="CAGED shape filter">
@@ -144,6 +146,7 @@ export default function ToolsPage() {
 
           <Fretboard
             getNote={getNote}
+            tuning={data.guitarTuning}
             focusFret={focusFret}
             ariaLabel={`${formatScaleTitle(keyIndex, scaleType)} ${shape} fretboard`}
           />

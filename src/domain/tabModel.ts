@@ -1,9 +1,13 @@
-import { STRING_MIDI_ROOTS } from './music';
+import {
+  DEFAULT_GUITAR_TUNING_CONFIG,
+  getTuningStringLabels,
+  type GuitarTuningConfig,
+} from './tuning';
 
 export type TabTrackRole = 'rhythm' | 'lead' | 'solo' | 'clean' | 'custom';
 
 export interface TabNote {
-  stringIndex: number; // 0 = high e ... 5 = low E
+  stringIndex: number; // 0 = highest string (e) ... stringCount - 1 = lowest string
   fret: number;
   midiNote: number;
   /** Duration in grid steps of the containing bar (e.g. on 16-step bar: 1=16th, 2=8th, 4=quarter, 8=half, 16=whole). */
@@ -40,6 +44,7 @@ export interface TabTrack {
   name: string;
   role: TabTrackRole;
   bpm: number;
+  tuning?: GuitarTuningConfig;
   rawAscii: string;
   bars: TabBar[];
   sourceFileName?: string;
@@ -55,7 +60,7 @@ export interface UploadedTabSong {
   updatedAt: string;
 }
 
-const STRING_LINE_RE = /^\s*([eEbBgGdDaA][#b♯♭]?|[1-6])?\s*(?:[|:]+|(?=-{2,}))(.+)$/;
+const STRING_LINE_RE = /^\s*([a-gA-G][#b♯♭]?|[1-8])?\s*(?:[|:]+|(?=-{2,}))(.+)$/;
 
 function isLikelyTabLine(line: string): boolean {
   const m = STRING_LINE_RE.exec(line);
@@ -71,10 +76,19 @@ function isLikelyTabLine(line: string): boolean {
   return hyphens >= 4 && body.includes('|');
 }
 
-function stringLetterToIndex(rawLabel: string | undefined, linePosInGroup: number): number {
+function stringLetterToIndex(
+  rawLabel: string | undefined,
+  linePosInGroup: number,
+  stringCount: number,
+): number {
+  const maxIdx = Math.max(0, stringCount - 1);
   const label = (rawLabel ?? '').trim();
-  if (!label) return Math.min(5, Math.max(0, linePosInGroup));
-  if (/^[1-6]$/.test(label)) return Number(label) - 1;
+  if (!label) return Math.min(maxIdx, Math.max(0, linePosInGroup));
+  if (/^[1-8]$/.test(label)) return Math.min(maxIdx, Number(label) - 1);
+  // For 7/8-string tabs (which repeat E/B letters), positional line index is authoritative
+  if (stringCount > 6) {
+    return Math.min(maxIdx, Math.max(0, linePosInGroup));
+  }
   const base = label[0] ?? 'E';
   if (base === 'e') return 0;
   if (base === 'B' || base === 'b') return 1;
@@ -82,7 +96,7 @@ function stringLetterToIndex(rawLabel: string | undefined, linePosInGroup: numbe
   if (base === 'D' || base === 'd') return 3;
   if (base === 'A' || base === 'a') return 4;
   if (base === 'E') return linePosInGroup === 0 ? 0 : 5;
-  return Math.min(5, Math.max(0, linePosInGroup));
+  return Math.min(maxIdx, Math.max(0, linePosInGroup));
 }
 
 export interface StructuredBarNoteInput {
@@ -121,9 +135,39 @@ function resolveStepsPerBar(rawSteps: unknown, maxStep: number, beats: number): 
   return maxStep >= defaultEighths ? Math.max(defaultSixteenths, maxStep + 1) : defaultEighths;
 }
 
+/**
+ * Recomputes every note's MIDI pitch in `bars` for `tuning`, dropping any notes whose
+ * `stringIndex >= tuning.stringCount` when downsizing string count (e.g. 8 -> 6).
+ */
+export function recomputeBarsMidiForTuning(
+  bars: readonly TabBar[],
+  tuning: GuitarTuningConfig,
+): TabBar[] {
+  return bars.map((bar) => ({
+    ...bar,
+    columns: bar.columns.map((col) => {
+      const nextNotes = col.notes
+        .filter((note) => note.stringIndex >= 0 && note.stringIndex < tuning.stringCount)
+        .map((note) => ({
+          ...note,
+          midiNote: (tuning.midiNotes[note.stringIndex] ?? 40) + note.fret,
+        }));
+      return {
+        ...col,
+        notes: nextNotes,
+        isPalmMuted: nextNotes.length > 0 ? col.isPalmMuted || nextNotes.some((n) => n.technique === 'pm') : col.isPalmMuted,
+      };
+    }),
+  }));
+}
+
 /** Converts compact structured JSON bar objects from Gemini into playable `TabBar[]`. */
-export function structuredBarsToTabBars(rawBars: readonly StructuredBarInput[]): TabBar[] {
+export function structuredBarsToTabBars(
+  rawBars: readonly StructuredBarInput[],
+  tuning: GuitarTuningConfig = DEFAULT_GUITAR_TUNING_CONFIG,
+): TabBar[] {
   const bars: TabBar[] = [];
+  const maxStringIdx = tuning.stringCount - 1;
 
   for (const raw of rawBars) {
     const rawNotes = Array.isArray(raw?.notes) ? raw.notes : [];
@@ -137,11 +181,11 @@ export function structuredBarsToTabBars(rawBars: readonly StructuredBarInput[]):
 
     for (const n of rawNotes) {
       if (!n || typeof n.s !== 'number' || typeof n.f !== 'number' || typeof n.t !== 'number') continue;
-      // Accept 1-6 (standard guitar numbering) cleanly
-      const stringIndex = Math.max(0, Math.min(5, Math.round(n.s) - 1));
+      // Accept 1..stringCount (standard guitar numbering) cleanly
+      const stringIndex = Math.max(0, Math.min(maxStringIdx, Math.round(n.s) - 1));
       const fret = Math.max(0, Math.min(24, Math.round(n.f)));
       const step = Math.max(0, Math.min(stepsPerBar - 1, Math.round(n.t)));
-      const openMidi = STRING_MIDI_ROOTS[stringIndex] ?? 40;
+      const openMidi = tuning.midiNotes[stringIndex] ?? 40;
       const existing = colMap.get(step) ?? [];
       // Avoid duplicate note on the exact same string & step
       if (!existing.some((e) => e.stringIndex === stringIndex)) {
@@ -214,20 +258,23 @@ export function structuredBarsToTabBars(rawBars: readonly StructuredBarInput[]):
   return bars;
 }
 
-const ASCII_STRING_PREFIXES = ['e', 'B', 'G', 'D', 'A', 'E'] as const;
-
 function isColumnPalmMuted(col: TabColumn): boolean {
   return Boolean(col.isPalmMuted || col.notes.some((n) => n.technique === 'pm'));
 }
 
-/** Renders `TabBar[]` back into clean, aligned 6-string ASCII guitar tablature (4 bars per system, preserving P.M. spans). */
-export function barsToAsciiTab(bars: readonly TabBar[]): string {
+/** Renders `TabBar[]` back into clean, aligned 6/7/8-string ASCII guitar tablature (4 bars per system, preserving P.M. spans). */
+export function barsToAsciiTab(
+  bars: readonly TabBar[],
+  tuning: GuitarTuningConfig = DEFAULT_GUITAR_TUNING_CONFIG,
+): string {
+  const stringLabels = getTuningStringLabels(tuning);
+  const stringCount = stringLabels.length;
   const systems: string[] = [];
   for (let start = 0; start < bars.length; start += 4) {
     const slice = bars.slice(start, start + 4);
     const systemHasPm = slice.some((b) => b.columns.some(isColumnPalmMuted));
     let pmLine = 'PM|';
-    const lines = ASCII_STRING_PREFIXES.map((prefix) => `${prefix} |`);
+    const lines = stringLabels.map((prefix) => `${prefix.padEnd(2, ' ')}|`);
 
     for (const bar of slice) {
       for (let cIdx = 0; cIdx < bar.columns.length; cIdx++) {
@@ -242,7 +289,7 @@ export function barsToAsciiTab(bars: readonly TabBar[]): string {
             pmLine += '    ';
           }
         }
-        for (let s = 0; s < 6; s++) {
+        for (let s = 0; s < stringCount; s++) {
           const note = col.notes.find((n) => n.stringIndex === s);
           if (note) {
             const tech = note.technique && note.technique !== 'pm' ? note.technique : '';
@@ -254,7 +301,7 @@ export function barsToAsciiTab(bars: readonly TabBar[]): string {
         }
       }
       if (systemHasPm) pmLine += '|';
-      for (let s = 0; s < 6; s++) {
+      for (let s = 0; s < stringCount; s++) {
         lines[s] += '|';
       }
     }
@@ -349,10 +396,14 @@ function isCharColPalmMuted(pmSeg: string, col: number): boolean {
 }
 
 /**
- * Parses standard 6-string ASCII guitar tab text into structured bars, columns, and MIDI notes.
+ * Parses 6-, 7-, or 8-string ASCII guitar tab text into structured bars, columns, and MIDI notes.
  * Works cleanly with multi-stanza tabs, barlines (`|`), chords/power chords, two-digit frets, and P.M. lines.
  */
-export function parseAsciiTabToBars(ascii: string): TabBar[] {
+export function parseAsciiTabToBars(
+  ascii: string,
+  tuning: GuitarTuningConfig = DEFAULT_GUITAR_TUNING_CONFIG,
+): TabBar[] {
+  const maxStrings = tuning.stringCount;
   const rawLines = ascii.replace(/\r\n/g, '\n').split('\n');
   const groups: Array<{ lines: string[]; pmLine?: string }> = [];
   let current: string[] = [];
@@ -361,7 +412,7 @@ export function parseAsciiTabToBars(ascii: string): TabBar[] {
   for (const line of rawLines) {
     if (isLikelyTabLine(line)) {
       current.push(line);
-      if (current.length === 6) {
+      if (current.length === maxStrings) {
         groups.push({ lines: current, pmLine: pendingPmLine });
         current = [];
         pendingPmLine = undefined;
@@ -387,7 +438,7 @@ export function parseAsciiTabToBars(ascii: string): TabBar[] {
       const letter = m?.[1];
       const body = (m?.[2] ?? '').replace(/\|\*|\*\|/g, '|').replace(/\|:+|:+\|/g, '|').replace(/\|{2,}/g, '|');
       return {
-        stringIndex: stringLetterToIndex(letter, idx),
+        stringIndex: stringLetterToIndex(letter, idx, maxStrings),
         segments: body
           .split('|')
           .map((seg) => seg.trimEnd())
@@ -416,7 +467,7 @@ export function parseAsciiTabToBars(ascii: string): TabBar[] {
         for (const s of segs) {
           const hit = readFretAt(s.text, c);
           if (!hit) continue;
-          const openMidi = STRING_MIDI_ROOTS[s.stringIndex] ?? 40;
+          const openMidi = tuning.midiNotes[s.stringIndex] ?? 40;
           notes.push({
             stringIndex: s.stringIndex,
             fret: hit.fret,

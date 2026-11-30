@@ -45,6 +45,7 @@ export interface LaidOutBar {
 
 export interface LaidOutSystem {
   readonly systemIndex: number;
+  readonly stringCount: number;
   readonly clefWidth: number;
   readonly bars: readonly LaidOutBar[];
   readonly hasSectionOrTempo: boolean;
@@ -172,9 +173,13 @@ export function computePalmMuteSpans(columns: readonly TabColumn[]): PalmMuteSpa
 }
 
 /** Computes intra-bar and cross-barline tie arcs for sustained `(fret)` notes. */
-export function computeTieArcs(bar: TabBar, nextBarFirstCol?: TabColumn): TieArcDescriptor[] {
+export function computeTieArcs(
+  bar: TabBar,
+  nextBarFirstCol?: TabColumn,
+  stringCount = 6,
+): TieArcDescriptor[] {
   const arcs: TieArcDescriptor[] = [];
-  for (let s = 0; s < 6; s++) {
+  for (let s = 0; s < stringCount; s++) {
     for (let i = 0; i < bar.columns.length; i++) {
       const note = bar.columns[i]!.notes.find((nt) => nt.stringIndex === s);
       if (!note) continue;
@@ -240,7 +245,11 @@ function estimateBarMinWidth(bar: TabBar, showTimeSignature: boolean): number {
 }
 
 /** Groups bars into balanced, full-width printable systems (up to 4 bars per system). */
-export function groupBarsIntoSystems(bars: readonly TabBar[], contentWidth: number): LaidOutSystem[] {
+export function groupBarsIntoSystems(
+  bars: readonly TabBar[],
+  contentWidth: number,
+  stringCount = 6,
+): LaidOutSystem[] {
   if (bars.length === 0) return [];
   const systems: LaidOutSystem[] = [];
   let cursor = 0;
@@ -250,7 +259,7 @@ export function groupBarsIntoSystems(bars: readonly TabBar[], contentWidth: numb
     const clefWidth = sysIdx === 0 ? FIRST_CLEF_WIDTH : CONTINUATION_CLEF_WIDTH;
     const availableWidth = contentWidth - clefWidth;
     const chunk = selectSystemBars(bars, cursor, availableWidth);
-    systems.push(buildLaidOutSystem(bars, chunk, sysIdx, clefWidth, availableWidth));
+    systems.push(buildLaidOutSystem(bars, chunk, sysIdx, stringCount, clefWidth, availableWidth));
     cursor += chunk.length;
   }
 
@@ -284,6 +293,7 @@ function buildLaidOutSystem(
   allBars: readonly TabBar[],
   chunk: readonly { barIndex: number; minWidth: number; showTimeSig: boolean }[],
   systemIndex: number,
+  stringCount: number,
   clefWidth: number,
   availableWidth: number,
 ): LaidOutSystem {
@@ -310,6 +320,7 @@ function buildLaidOutSystem(
 
   return {
     systemIndex,
+    stringCount,
     clefWidth,
     bars: laidOutBars,
     hasSectionOrTempo,

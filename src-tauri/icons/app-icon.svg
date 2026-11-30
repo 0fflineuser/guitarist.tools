@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none">
+  <defs>
+    <linearGradient id="tileBg" x1="512" y1="42" x2="512" y2="982" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#17171f" />
+      <stop offset="55%" stop-color="#0d0d12" />
+      <stop offset="100%" stop-color="#070709" />
+    </linearGradient>
+    <radialGradient id="topSheen" cx="512" cy="140" r="560" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.08" />
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="pickFill" x1="512" y1="196" x2="512" y2="846" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1e1e29" />
+      <stop offset="100%" stop-color="#111117" />
+    </linearGradient>
+    <linearGradient id="pickStroke" x1="512" y1="196" x2="512" y2="846" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff" />
+      <stop offset="100%" stop-color="#d4d4dc" />
+    </linearGradient>
+    <linearGradient id="indigoBar" x1="512" y1="308" x2="512" y2="690" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#a5adff" />
+      <stop offset="100%" stop-color="#6673ff" />
+    </linearGradient>
+    <linearGradient id="rimStroke" x1="512" y1="42" x2="512" y2="982" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.22" />
+      <stop offset="50%" stop-color="#ffffff" stop-opacity="0.08" />
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0.04" />
+    </linearGradient>
+  </defs>
+
+  <!-- Minimalist obsidian squircle tile -->
+  <rect x="42" y="42" width="940" height="940" rx="216" fill="url(#tileBg)" />
+  <rect x="42" y="42" width="940" height="940" rx="216" fill="url(#topSheen)" />
+  <rect x="46" y="46" width="932" height="932" rx="212" stroke="url(#rimStroke)" stroke-width="8" />
+
+  <!-- Clean geometric guitar pick silhouette -->
+  <path
+    d="M512 198C334 198 228 272 228 396C228 552 372 752 478 832C498 847 526 847 546 832C652 752 796 552 796 396C796 272 690 198 512 198Z"
+    fill="url(#pickFill)"
+    stroke="url(#pickStroke)"
+    stroke-width="38"
+    stroke-linejoin="round"
+  />
+
+  <!-- Three precision resonance / string bars -->
+  <rect x="366" y="384" width="52" height="224" rx="26" fill="#f4f4f5" fill-opacity="0.92" />
+  <rect x="486" y="308" width="52" height="376" rx="26" fill="url(#indigoBar)" />
+  <rect x="606" y="384" width="52" height="224" rx="26" fill="#f4f4f5" fill-opacity="0.92" />
+</svg>

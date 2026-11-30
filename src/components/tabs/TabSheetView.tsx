@@ -1,5 +1,11 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import type { TabBar, TabColumn } from '../../domain/tabModel';
+import {
+  DEFAULT_GUITAR_TUNING_CONFIG,
+  formatTuningSummary,
+  getTuningStringLabels,
+  type GuitarTuningConfig,
+} from '../../domain/tuning';
 import {
   normalizeLoopRange,
   type TabLoopRange,
@@ -7,7 +13,6 @@ import {
 } from '../../audio/guitarSynth';
 import styles from './TabPlayer.module.css';
 
-const STRING_LABELS = ['e', 'B', 'G', 'D', 'A', 'E'] as const;
 const BARS_PER_SYSTEM = 4;
 const LOOP_DRAG_THRESHOLD_PX = 6;
 const SHEET_PX_PER_BEAT = 64;
@@ -27,6 +32,7 @@ function getFixedSheetMeasureWidthPx(bar: TabBar): number {
 interface TabSheetViewProps {
   bars: readonly TabBar[];
   bpm: number;
+  tuning?: GuitarTuningConfig;
   activeCursor: { bar: number; step: number } | null;
   matchMap: Record<string, 'hit' | 'miss'>;
   loopEnabled: boolean;
@@ -300,16 +306,18 @@ const MeasureArticulationRow = memo(function MeasureArticulationRow({
 const MeasureTieArcsSvg = memo(function MeasureTieArcsSvg({
   bar,
   nextBarFirstCol,
+  stringCount,
 }: {
   bar: TabBar;
   nextBarFirstCol?: TabColumn;
+  stringCount: number;
 }) {
   const n = Math.max(1, bar.columns.length);
   const viewW = n * 24;
-  const viewH = 120; // 6 strings × 20 units each (centers at 10, 30, 50, 70, 90, 110)
+  const viewH = stringCount * 20;
   const paths: string[] = [];
 
-  for (let s = 0; s < 6; s++) {
+  for (let s = 0; s < stringCount; s++) {
     const y = s * 20 + 6;
     for (let i = 0; i < bar.columns.length; i++) {
       const note = bar.columns[i]!.notes.find((nt) => nt.stringIndex === s);
@@ -376,6 +384,7 @@ const MeasureTieArcsSvg = memo(function MeasureTieArcsSvg({
 interface MemoMeasureProps {
   bar: TabBar;
   nextBarFirstCol?: TabColumn;
+  stringLabels: readonly string[];
   isLastBarOfSong: boolean;
   systemHasArticulations: boolean;
   activeStep: number;
@@ -398,6 +407,7 @@ interface MemoMeasureProps {
 const TabMeasureView = memo(function TabMeasureView({
   bar,
   nextBarFirstCol,
+  stringLabels,
   isLastBarOfSong,
   systemHasArticulations,
   activeStep,
@@ -469,7 +479,7 @@ const TabMeasureView = memo(function TabMeasureView({
         data-measure-bar={bar.index}
         data-measure-steps={bar.columns.length}
       >
-        <MeasureTieArcsSvg bar={bar} nextBarFirstCol={nextBarFirstCol} />
+        <MeasureTieArcsSvg bar={bar} nextBarFirstCol={nextBarFirstCol} stringCount={stringLabels.length} />
         <div className={styles.columnOverlayGrid} style={colGridStyle}>
           {bar.columns.map((col, idx) => {
             const isActiveCol = activeStep === col.stepInBar;
@@ -538,8 +548,8 @@ const TabMeasureView = memo(function TabMeasureView({
           })}
         </div>
 
-        {STRING_LABELS.map((strLabel, sIdx) => (
-          <div key={strLabel} className={styles.continuousStringLine}>
+        {stringLabels.map((strLabel, sIdx) => (
+          <div key={`${sIdx}-${strLabel}`} className={styles.continuousStringLine}>
             <div className={styles.stringCells} style={colGridStyle}>
               {bar.columns.map((col, idx) => {
                 const note = col.notes.find((n) => n.stringIndex === sIdx);
@@ -601,6 +611,7 @@ const TabMeasureView = memo(function TabMeasureView({
 export function TabSheetView({
   bars,
   bpm,
+  tuning = DEFAULT_GUITAR_TUNING_CONFIG,
   activeCursor,
   matchMap,
   loopEnabled,
@@ -609,6 +620,7 @@ export function TabSheetView({
   onLoopRangeChange,
   onJumpToPos,
 }: TabSheetViewProps) {
+  const stringLabels = useMemo(() => getTuningStringLabels(tuning), [tuning]);
   const sheetRef = useRef<HTMLDivElement | null>(null);
   const activeSystemRef = useRef<HTMLDivElement | null>(null);
 
@@ -797,7 +809,7 @@ export function TabSheetView({
   if (bars.length === 0) {
     return (
       <p className={styles.emptyMsg}>
-        No playable 6-string bars parsed yet. Click &quot;Edit Tab&quot; or upload a tab PDF.
+        No playable {tuning.stringCount}-string bars parsed yet. Click &quot;Edit Tab&quot; or upload a tab PDF.
       </p>
     );
   }
@@ -812,12 +824,13 @@ export function TabSheetView({
       ]
         .filter(Boolean)
         .join(' ')}
+      style={{ '--string-count': tuning.stringCount } as CSSProperties}
       role="region"
-      aria-label="Continuous 6-string guitar tablature"
+      aria-label={`Continuous ${tuning.stringCount}-string guitar tablature`}
     >
       <div className={styles.sheetTopMeta}>
         <span>
-          Tuning: <strong>E A D G B E</strong>
+          Tuning: <strong>{formatTuningSummary(tuning)}</strong>
         </span>
         <span aria-hidden="true">·</span>
         <span className="mono-tabular">
@@ -846,8 +859,8 @@ export function TabSheetView({
               />
               <div className={styles.clefStaff}>
                 <div className={styles.clefLinesBackdrop}>
-                  {STRING_LABELS.map((l) => (
-                    <div key={l} className={styles.clefLine} />
+                  {stringLabels.map((l, sIdx) => (
+                    <div key={`${sIdx}-${l}`} className={styles.clefLine} />
                   ))}
                 </div>
                 {sysIdx === 0 ? (
@@ -858,14 +871,14 @@ export function TabSheetView({
                       <span>B</span>
                     </div>
                     <div className={styles.timeSigStack}>
-                      <span>4</span>
+                      <span>{sys.bars[0]?.beats ?? 4}</span>
                       <span>4</span>
                     </div>
                   </div>
                 ) : (
                   <div className={styles.clefTuningStack}>
-                    {STRING_LABELS.map((label) => (
-                      <span key={label} className={`${styles.clefStringLabel} mono-tabular`}>
+                    {stringLabels.map((label, sIdx) => (
+                      <span key={`${sIdx}-${label}`} className={`${styles.clefStringLabel} mono-tabular`}>
                         {label}
                       </span>
                     ))}
@@ -899,6 +912,7 @@ export function TabSheetView({
                     key={bar.index}
                     bar={bar}
                     nextBarFirstCol={bars[bar.index + 1]?.columns[0]}
+                    stringLabels={stringLabels}
                     isLastBarOfSong={bar.index === bars.length - 1}
                     systemHasArticulations={sys.hasArticulations}
                     activeStep={activeBarIdx === bar.index ? (activeCursor?.step ?? -1) : -1}

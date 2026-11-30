@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs';
 import { buildVerifiedRunToTheHillsBars, buildVerifiedSeekAndDestroyBars } from '../../data/verifiedTabs';
 import { createDefaultTabLibrary } from '../tabBuilder';
-import { createStarterTabSongs } from '../tabModel';
+import { createStarterTabSongs, structuredBarsToTabBars } from '../tabModel';
+import { getTuningConfigByPresetId } from '../tuning';
 import { generateTabPdf } from './tabPdfGenerator';
 import {
   buildPdfFilename,
@@ -67,7 +68,7 @@ describe('tabPdfGenerator', () => {
     expect(firstPage).toContain('Seek And Destroy');
     expect(firstPage).toContain('Metallica');
     expect(firstPage).toContain(`Rhythm Guitar · ${bars.length} bars · 140 BPM`);
-    expect(firstPage).toContain('Tuning: E A D G B E (Standard)');
+    expect(firstPage).toContain('Tuning: Standard E (E A D G B E)');
     expect(firstPage).toContain('Intro 1');
     expect(firstPage).toContain('P.M.');
     expect(firstPage).toContain('(7)');
@@ -152,5 +153,38 @@ describe('tabPdfGenerator', () => {
     expect(asciiTexts[0]).toContain('Keep picking hand relaxed near the bridge.');
     expect(asciiTexts[0]).toContain('e|---7-10-7---|');
     expect(asciiTexts[0]).toContain('guitarist.tools');
+  });
+
+  it('should render 8-string tablature with custom tuning header and all 8 strings in PDF', async () => {
+    const eightStandard = getTuningConfigByPresetId('8-standard')!;
+    const bars = structuredBarsToTabBars(
+      [
+        {
+          barNumber: 1,
+          section: 'Intro Riff',
+          steps: 8,
+          notes: [
+            { s: 8, f: 0, t: 0, d: 2, k: 'pm' },
+            { s: 7, f: 2, t: 2, d: 2 },
+            { s: 8, f: 3, t: 4, d: 4 },
+          ],
+        },
+      ],
+      eightStandard,
+    );
+
+    const { bytes } = generateTabPdf({
+      title: 'Meshuggah Groove',
+      artist: '8-String Study',
+      bpm: 115,
+      guitarTuning: eightStandard,
+      tracks: [{ name: 'Rhythm Guitar', role: 'rhythm', bpm: 115, guitarTuning: eightStandard, bars }],
+    });
+
+    const texts = await extractPdfPagesText(bytes);
+    expect(texts[0]).toContain('Meshuggah Groove');
+    expect(texts[0]).toContain('8-String Standard F# (F# B E A D G B E)');
+    expect(texts[0]).toContain('Intro Riff');
+    expect(texts[0]).toContain('Exported from guitarist.tools');
   });
 });

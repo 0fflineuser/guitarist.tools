@@ -1,10 +1,16 @@
 import { useEffect, useId, useRef, useState, type DragEvent } from 'react';
 import {
   parseAsciiTabToBars,
+  recomputeBarsMidiForTuning,
   type TabTrack,
   type TabTrackRole,
   type UploadedTabSong,
 } from '../../domain/tabModel';
+import {
+  formatTuningShortName,
+  normalizeGuitarTuning,
+  type GuitarTuningConfig,
+} from '../../domain/tuning';
 import {
   GEMINI_TAB_MODEL,
   importTabPdf,
@@ -14,6 +20,7 @@ import {
 import { getRuntimeCapabilities } from '../../audio/runtimeCapabilities';
 import { usePractice } from '../../state/store';
 import { Button, ModalDialog, SegmentedControl } from '../ui/Primitives';
+import { TabTuningControl } from './TabTuningControl';
 import styles from './UploadTabModal.module.css';
 
 function uid(prefix: string): string {
@@ -55,6 +62,9 @@ export function UploadTabModal({ open, defaultSongId, songs, onClose, onImported
   const [trackName, setTrackName] = useState('Rhythm Guitar');
   const [trackRole, setTrackRole] = useState<TabTrackRole>('rhythm');
   const [bpmInput, setBpmInput] = useState('');
+  const [tabTuning, setTabTuning] = useState<GuitarTuningConfig>(() =>
+    normalizeGuitarTuning(data.guitarTuning),
+  );
 
   const [sourceMode, setSourceMode] = useState<'pdf' | 'ascii'>('pdf');
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
@@ -147,7 +157,7 @@ export function UploadTabModal({ open, defaultSongId, songs, onClose, onImported
       } else {
         ascii = asciiInput.trim();
         if (!ascii) {
-          setError('Paste a 6-string ASCII guitar tab.');
+          setError(`Paste a ${tabTuning.stringCount}-string ASCII guitar tab.`);
           return;
         }
       }
@@ -158,9 +168,11 @@ export function UploadTabModal({ open, defaultSongId, songs, onClose, onImported
         return;
       }
 
-      const bars = parsedBars && parsedBars.length > 0 ? parsedBars : parseAsciiTabToBars(ascii);
+      const rawBars =
+        parsedBars && parsedBars.length > 0 ? parsedBars : parseAsciiTabToBars(ascii, tabTuning);
+      const bars = recomputeBarsMidiForTuning(rawBars, tabTuning);
       if (bars.length === 0) {
-        setError('Could not detect any 6-string guitar tab bars (e|, B|, G|, D|, A|, E|).');
+        setError(`Could not detect any ${tabTuning.stringCount}-string guitar tab bars.`);
         return;
       }
 
@@ -169,6 +181,7 @@ export function UploadTabModal({ open, defaultSongId, songs, onClose, onImported
         name: trackName.trim() || 'Guitar Track',
         role: trackRole,
         bpm: resolvedBpm.bpm,
+        tuning: tabTuning,
         rawAscii: ascii,
         bars,
         sourceFileName,
@@ -193,7 +206,7 @@ export function UploadTabModal({ open, defaultSongId, songs, onClose, onImported
         const freshSong: UploadedTabSong = {
           id: uid('tabsong'),
           title: finalTitle,
-          artist: songArtist.trim() || detectedArtist || 'Standard E',
+          artist: songArtist.trim() || detectedArtist || formatTuningShortName(tabTuning),
           bpm: resolvedBpm.bpm,
           tracks: [newTrack],
           updatedAt: new Date().toISOString(),
@@ -252,6 +265,10 @@ export function UploadTabModal({ open, defaultSongId, songs, onClose, onImported
             { value: 'ascii', label: 'Paste ASCII' },
           ]}
         />
+      </div>
+
+      <div className={styles.row}>
+        <TabTuningControl value={tabTuning} onChange={setTabTuning} showLabel />
       </div>
 
       {targetMode === 'new' ? (

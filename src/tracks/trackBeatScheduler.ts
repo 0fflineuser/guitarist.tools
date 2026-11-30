@@ -20,6 +20,7 @@ export class TrackBeatScheduler {
   private startSongOffset = 0;
   private scheduledUntilElapsed = 0;
   private activeLoopRange: TrackLoopRange | null = null;
+  private maxSongEndTime: number | null = null;
   private isRunning = false;
 
   private effectiveBeats: readonly EffectiveBeat[] = [];
@@ -53,12 +54,14 @@ export class TrackBeatScheduler {
     startAtAudioTime: number,
     startSongOffset: number,
     loopRange: TrackLoopRange | null = null,
+    maxSongEndTime: number | null = null,
   ): void {
     this.stop();
     this.ctx = ctx;
     this.startAtAudioTime = startAtAudioTime;
     this.startSongOffset = startSongOffset;
     this.activeLoopRange = loopRange;
+    this.maxSongEndTime = maxSongEndTime;
     this.scheduledUntilElapsed = -0.001;
     this.isRunning = true;
 
@@ -109,6 +112,7 @@ export class TrackBeatScheduler {
 
   private scheduleWindow(): void {
     if (!this.isRunning || !this.ctx || !this.gainNode) return;
+    if (this.ctx.currentTime + SCHEDULE_AHEAD_SEC < this.startAtAudioTime) return;
 
     const nowElapsed = Math.max(0, this.ctx.currentTime - this.startAtAudioTime);
     const horizonElapsed = nowElapsed + SCHEDULE_AHEAD_SEC;
@@ -128,11 +132,14 @@ export class TrackBeatScheduler {
     );
 
     for (const slice of slices) {
+      const clampedSliceEnd =
+        this.maxSongEndTime !== null ? Math.min(slice.songEnd, this.maxSongEndTime) : slice.songEnd;
+      if (clampedSliceEnd <= slice.songStart + 1e-6) continue;
       const events = buildScheduledClickEvents(
         this.effectiveBeats,
         this.settings.subdivision,
         slice.songStart,
-        slice.songEnd,
+        clampedSliceEnd,
       );
       for (const event of events) {
         const eventElapsed = slice.audioElapsedStart + (event.time - slice.songStart);

@@ -1,24 +1,29 @@
-import { useEffect, useRef } from 'react';
-import { NUM_FRETS, STRING_MIDI_ROOTS } from '../../domain/music';
+import { useEffect, useRef, type CSSProperties } from 'react';
+import { NUM_FRETS } from '../../domain/music';
+import {
+  DEFAULT_GUITAR_TUNING_CONFIG,
+  getTuningStringLabels,
+  type GuitarTuningConfig,
+} from '../../domain/tuning';
 import type { FretNoteGetter } from '../../domain/caged';
 import styles from './Fretboard.module.css';
 
-const STRINGS = [0, 1, 2, 3, 4, 5] as const;
-const STRING_LABELS = ['e', 'B', 'G', 'D', 'A', 'E'] as const;
 const SINGLE_DOTS = new Set([3, 5, 7, 9, 15, 17, 19, 21]);
 const FRET_WIDTH_PX = 38;
 
 export interface FretboardProps {
   getNote: FretNoteGetter;
+  tuning?: GuitarTuningConfig;
   numFrets?: number;
   focusFret?: number;
   livePosition?: { stringIndex: number; fret: number } | null;
   ariaLabel?: string;
 }
 
-/** Keyboard-scrollable 22-fret guitar fretboard synchronized to Studio Precision tokens. */
+/** Keyboard-scrollable 22-fret 6-, 7-, or 8-string guitar fretboard synchronized to Studio Precision tokens. */
 export function Fretboard({
   getNote,
+  tuning = DEFAULT_GUITAR_TUNING_CONFIG,
   numFrets = NUM_FRETS,
   focusFret,
   livePosition = null,
@@ -26,6 +31,7 @@ export function Fretboard({
 }: FretboardProps) {
   const scrollerRef = useRef<HTMLDivElement | null>(null);
   const frets = Array.from({ length: numFrets + 1 }, (_, i) => i);
+  const stringLabels = getTuningStringLabels(tuning);
   const boardWidth = numFrets * FRET_WIDTH_PX + 48;
 
   useEffect(() => {
@@ -44,7 +50,10 @@ export function Fretboard({
       aria-label={ariaLabel}
     >
       <div className={styles.boardFrame} style={{ minInlineSize: `${boardWidth}px` }}>
-        <div className={styles.board}>
+        <div
+          className={styles.board}
+          style={{ '--string-count': tuning.stringCount } as CSSProperties}
+        >
           <div className={styles.fretsLayer} aria-hidden="true">
             {frets.map((fret) => (
               <div key={fret} className={`${styles.fretSlot} ${fret === 0 ? styles.nutSlot : ''}`}>
@@ -60,18 +69,18 @@ export function Fretboard({
           </div>
 
           <div className={styles.stringsLayer}>
-            {STRINGS.map((sIdx) => (
-              <div key={sIdx} className={styles.stringRow}>
-                <span className={`${styles.stringLine} ${styles[`gauge_${sIdx}`]}`} aria-hidden="true" />
+            {stringLabels.map((strLabel, sIdx) => (
+              <div key={`${sIdx}-${strLabel}`} className={styles.stringRow}>
+                <span className={`${styles.stringLine} ${styles[`gauge_${Math.min(7, sIdx)}`]}`} aria-hidden="true" />
                 {frets.map((fret) => {
-                  const midi = (STRING_MIDI_ROOTS[sIdx] ?? 40) + fret;
+                  const midi = (tuning.midiNotes[sIdx] ?? 40) + fret;
                   const note = getNote(sIdx, fret, midi);
                   const isLive = livePosition !== null && livePosition.stringIndex === sIdx && livePosition.fret === fret;
                   return (
                     <div key={fret} className={`${styles.cell} ${fret === 0 ? styles.openCell : ''}`}>
                       {fret === 0 && !note && (
                         <span className={styles.openLabel} aria-hidden="true">
-                          {STRING_LABELS[sIdx]}
+                          {strLabel}
                         </span>
                       )}
                       {note && (

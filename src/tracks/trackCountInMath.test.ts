@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import type { EffectiveBeat } from './beatMapMath';
-import { buildCountInPlan, getCountInLiveState } from './trackCountInMath';
+import {
+  buildCountInPlan,
+  getCountInLiveState,
+  resolveLoopPassDisplay,
+  type ScheduledLoopPass,
+} from './trackCountInMath';
 
 function makeBeat(time: number, localBpm: number, beatsPerBar: number, barIndex: number): EffectiveBeat {
   return {
@@ -61,5 +66,39 @@ describe('trackCountInMath', () => {
       beatsRemaining: 1,
     });
     expect(getCountInLiveState(12.01, startAt, plan)).toBeNull();
+  });
+
+  it('tracks count-in and playback cleanly across repeated loop passes', () => {
+    const plan = buildCountInPlan([], 10, 120, 4)!; // 2.0s count-in
+    // Pass 1: count-in [0..2), audio [2..6) for song [10..14)
+    // Pass 2: count-in [6..8), audio [8..12) for song [10..14)
+    const passes: ScheduledLoopPass[] = [
+      { passNumber: 1, countInStartAt: 0, songStartAt: 2, songEndAt: 6, audioStartOffset: 10 },
+      { passNumber: 2, countInStartAt: 6, songStartAt: 8, songEndAt: 12, audioStartOffset: 10 },
+    ];
+
+    // Pass 1 count-in beat 2
+    const p1Count = resolveLoopPassDisplay(0.6, passes, plan)!;
+    expect(p1Count.passNumber).toBe(1);
+    expect(p1Count.songTime).toBe(10);
+    expect(p1Count.countInState?.currentBeat).toBe(2);
+
+    // Pass 1 mid-loop audio
+    const p1Play = resolveLoopPassDisplay(3.5, passes, plan)!;
+    expect(p1Play.passNumber).toBe(1);
+    expect(p1Play.songTime).toBeCloseTo(11.5, 5);
+    expect(p1Play.countInState).toBeNull();
+
+    // Pass 2 count-in beat 3 (automatically repeats count-in before loop pass 2!)
+    const p2Count = resolveLoopPassDisplay(7.1, passes, plan)!;
+    expect(p2Count.passNumber).toBe(2);
+    expect(p2Count.songTime).toBe(10);
+    expect(p2Count.countInState?.currentBeat).toBe(3);
+
+    // Pass 2 audio playback
+    const p2Play = resolveLoopPassDisplay(9.25, passes, plan)!;
+    expect(p2Play.passNumber).toBe(2);
+    expect(p2Play.songTime).toBeCloseTo(11.25, 5);
+    expect(p2Play.countInState).toBeNull();
   });
 });

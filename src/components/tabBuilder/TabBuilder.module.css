@@ -291,7 +291,7 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    block-size: calc(6 * var(--ed-row));
+    block-size: calc(var(--string-count, 6) * var(--ed-row));
   }
 
   .clefStaff::before {
@@ -507,7 +507,7 @@
     position: relative;
     display: flex;
     flex-direction: column;
-    block-size: calc(6 * var(--ed-row));
+    block-size: calc(var(--string-count, 6) * var(--ed-row));
     padding-inline: 0.25rem;
   }
 

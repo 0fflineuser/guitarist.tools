@@ -9,6 +9,7 @@ import {
   matchPlayedMidiToShape,
 } from '../../domain/caged';
 import { useLivePitch } from '../../state/useLivePitch';
+import { usePractice } from '../../state/store';
 import { Badge, Button } from '../ui/Primitives';
 import { Fretboard, FretboardLegend } from './Fretboard';
 import styles from './CagedStepper.module.css';
@@ -21,6 +22,8 @@ export interface CagedStepperProps {
 
 /** Interactive C -> A -> G -> E -> D stepper with live synced fretboard and real-time note recognition. */
 export function CagedStepper({ config, autoListen = false, onAllShapesCompleted }: CagedStepperProps) {
+  const { data } = usePractice();
+  const guitarTuning = data.guitarTuning;
   const shapes = config.shapes.length > 0 ? config.shapes : [...SHAPES];
   const [shapeIdx, setShapeIdx] = useState(0);
   const [completed, setCompleted] = useState<Set<CagedShape>>(() => new Set());
@@ -39,8 +42,8 @@ export function CagedStepper({ config, autoListen = false, onAllShapesCompleted 
 
   const activeShape = shapes[shapeIdx] ?? shapes[0] ?? 'G';
   const targetMidiSet = useMemo(
-    () => getShapePrimaryMidiNotes(activeShape, keyIndex, scaleType),
-    [activeShape, keyIndex, scaleType],
+    () => getShapePrimaryMidiNotes(activeShape, keyIndex, scaleType, guitarTuning),
+    [activeShape, keyIndex, scaleType, guitarTuning],
   );
 
   // Lock in a played note after 35ms of steady pitch (fixes React skipping duplicate-value effects)
@@ -87,9 +90,9 @@ export function CagedStepper({ config, autoListen = false, onAllShapesCompleted 
   const livePosition = useMemo(
     () =>
       listenEnabled && pitch.midiNote !== null
-        ? findFretPositionForMidi(pitch.midiNote, activeShape, keyIndex, scaleType)
+        ? findFretPositionForMidi(pitch.midiNote, activeShape, keyIndex, scaleType, guitarTuning)
         : null,
-    [listenEnabled, pitch.midiNote, activeShape, keyIndex, scaleType],
+    [listenEnabled, pitch.midiNote, activeShape, keyIndex, scaleType, guitarTuning],
   );
 
   const getNote = useMemo(
@@ -102,6 +105,7 @@ export function CagedStepper({ config, autoListen = false, onAllShapesCompleted 
         showPentatonic,
         showChord,
         showBluesNote,
+        tuning: guitarTuning,
         playedMidiNotes: listenEnabled ? playedMidi : undefined,
         wrongMidiNote: liveIsWrong ? pitch.midiNote : null,
       }),
@@ -113,6 +117,7 @@ export function CagedStepper({ config, autoListen = false, onAllShapesCompleted 
       showPentatonic,
       showChord,
       showBluesNote,
+      guitarTuning,
       listenEnabled,
       playedMidi,
       liveIsWrong,
@@ -236,6 +241,7 @@ export function CagedStepper({ config, autoListen = false, onAllShapesCompleted 
 
       <Fretboard
         getNote={getNote}
+        tuning={guitarTuning}
         focusFret={focusFret}
         livePosition={livePosition}
         ariaLabel={`${formatScaleTitle(keyIndex, scaleType)} ${activeShape} shape fretboard`}

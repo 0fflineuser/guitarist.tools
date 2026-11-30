@@ -6,6 +6,7 @@ import {
   TIMELINE_ZOOM_PRESETS,
   type TimelineViewportWindow,
 } from '../../tracks/timelineViewportMath';
+import type { CountInLiveState } from '../../tracks/trackCountInMath';
 import {
   formatLoopBarRange,
   MIN_TRACK_LOOP_SEC,
@@ -19,6 +20,7 @@ export interface TrackLoopTimelineProps {
   readonly currentTime: number;
   readonly duration: number;
   readonly disabled: boolean;
+  readonly countInState: CountInLiveState | null;
   readonly masterPeaks: Float32Array | undefined;
   readonly loopEnabled: boolean;
   readonly loopRange: TrackLoopRange | null;
@@ -264,6 +266,7 @@ export function TrackLoopTimeline({
   currentTime,
   duration,
   disabled,
+  countInState,
   masterPeaks,
   loopEnabled,
   loopRange,
@@ -363,12 +366,12 @@ export function TrackLoopTimeline({
     );
   }, [masterPeaks, duration, progressRatio, viewWindow, effectiveBeats, downbeatRatios, viewportWidth]);
 
-  // Draw full-song overview minimap when zoomed in
+  // Always draw full-song overview minimap (even at 1x) so zooming causes zero layout shift
   useEffect(() => {
     const canvas = minimapCanvasRef.current;
-    if (!canvas || zoom <= 1.01) return;
+    if (!canvas) return;
     drawOverviewMinimap(canvas, masterPeaks, progressRatio, loopRatios, viewWindow);
-  }, [masterPeaks, progressRatio, loopRatios, viewWindow, zoom, viewportWidth]);
+  }, [masterPeaks, progressRatio, loopRatios, viewWindow, viewportWidth]);
 
   const clientXToTime = useCallback(
     (clientX: number): number => {
@@ -468,7 +471,11 @@ export function TrackLoopTimeline({
     const rect = event.currentTarget.getBoundingClientRect();
     if (rect.width <= 0) return;
     const ratio = Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width));
-    onJumpToRatio(ratio);
+    if (zoom > 1.01) {
+      onJumpToRatio(ratio);
+    } else if (duration > 0) {
+      onSeek(ratio * duration);
+    }
   };
 
   const loopStartPct = visibleLoop && duration > 0 ? (visibleLoop.startTime / duration) * 100 : 0;
@@ -489,11 +496,11 @@ export function TrackLoopTimeline({
             <span className={styles.timeDivider}> / </span>
             {formatTrackTime(duration)}
           </span>
-          {zoom > 1.01 && duration > 0 && (
-            <span className={`${styles.viewWindowBadge} mono-tabular`}>
-              Viewing {formatTrackTime(visibleStartSec)} – {formatTrackTime(visibleEndSec)} ({zoom.toFixed(zoom % 1 === 0 ? 0 : 1)}×)
-            </span>
-          )}
+          <span className={`${styles.viewWindowBadge} mono-tabular`}>
+            {zoom > 1.01 && duration > 0
+              ? `Viewing ${formatTrackTime(visibleStartSec)} – ${formatTrackTime(visibleEndSec)} (${zoom.toFixed(zoom % 1 === 0 ? 0 : 1)}×)`
+              : 'Full song (1×)'}
+          </span>
         </div>
 
         <div className={styles.zoomControls} role="group" aria-label="Timeline zoom controls">
@@ -541,62 +548,60 @@ export function TrackLoopTimeline({
             </span>
           </button>
 
-          {loopRange && (
-            <button
-              type="button"
-              className={styles.loopBtn}
-              disabled={disabled}
-              title="Zoom timeline to fit the selected loop section"
-              onClick={onZoomToLoop}
-            >
-              <span className="material-symbols-outlined" aria-hidden="true">
-                fit_screen
-              </span>
-              <span>Zoom Section</span>
-            </button>
-          )}
+          <button
+            type="button"
+            className={styles.loopBtn}
+            disabled={disabled || !loopRange}
+            title={loopRange ? 'Zoom timeline to fit the selected loop section' : 'Select a loop section first to zoom into it'}
+            onClick={onZoomToLoop}
+          >
+            <span className="material-symbols-outlined" aria-hidden="true">
+              fit_screen
+            </span>
+            <span>Zoom Section</span>
+          </button>
 
-          {zoom > 1.01 && (
-            <button
-              type="button"
-              className={`${styles.loopBtn} ${followPlayhead ? styles.loopBtnActive : ''}`}
-              aria-pressed={followPlayhead}
-              title="Auto-scroll timeline to follow playhead while zoomed in"
-              onClick={onToggleFollowPlayhead}
-            >
-              Follow
-            </button>
-          )}
+          <button
+            type="button"
+            className={`${styles.loopBtn} ${followPlayhead && zoom > 1.01 ? styles.loopBtnActive : ''}`}
+            disabled={disabled || zoom <= 1.01}
+            aria-pressed={followPlayhead}
+            title="Auto-scroll timeline to follow playhead while zoomed in"
+            onClick={onToggleFollowPlayhead}
+          >
+            Follow
+          </button>
         </div>
       </div>
 
-      {zoom > 1.01 && (
-        <div className={styles.minimapWrap} title="Click or drag to pan across the full song">
-          <canvas
-            ref={minimapCanvasRef}
-            className={styles.minimapCanvas}
-            onPointerDown={(event) => {
-              if (event.button !== 0) return;
-              isMinimapDraggingRef.current = true;
-              event.currentTarget.setPointerCapture(event.pointerId);
-              handleMinimapPointer(event);
-            }}
-            onPointerMove={(event) => {
-              if (!isMinimapDraggingRef.current) return;
-              handleMinimapPointer(event);
-            }}
-            onPointerUp={(event) => {
-              isMinimapDraggingRef.current = false;
-              if (event.currentTarget.hasPointerCapture(event.pointerId)) {
-                event.currentTarget.releasePointerCapture(event.pointerId);
-              }
-            }}
-            onPointerCancel={() => {
-              isMinimapDraggingRef.current = false;
-            }}
-          />
-        </div>
-      )}
+      <div
+        className={`${styles.minimapWrap} ${zoom <= 1.01 ? styles.minimapFull : ''}`}
+        title={zoom > 1.01 ? 'Click or drag to pan across the full song' : 'Full-song overview (zoom in to pan a section)'}
+      >
+        <canvas
+          ref={minimapCanvasRef}
+          className={styles.minimapCanvas}
+          onPointerDown={(event) => {
+            if (event.button !== 0 || disabled) return;
+            isMinimapDraggingRef.current = true;
+            event.currentTarget.setPointerCapture(event.pointerId);
+            handleMinimapPointer(event);
+          }}
+          onPointerMove={(event) => {
+            if (!isMinimapDraggingRef.current) return;
+            handleMinimapPointer(event);
+          }}
+          onPointerUp={(event) => {
+            isMinimapDraggingRef.current = false;
+            if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+              event.currentTarget.releasePointerCapture(event.pointerId);
+            }
+          }}
+          onPointerCancel={() => {
+            isMinimapDraggingRef.current = false;
+          }}
+        />
+      </div>
 
       <label htmlFor={scrubberId} className="sr-only">
         Song playback position
@@ -614,74 +619,99 @@ export function TrackLoopTimeline({
         onChange={(event) => onSeek(Number(event.target.value))}
       />
 
-      <div
-        ref={scrollViewportRef}
-        className={`${styles.waveformScroller} ${disabled ? styles.railDisabled : ''}`}
-        onScroll={onViewportScroll}
-      >
+      <div className={styles.waveformViewportFrame}>
         <div
-          ref={trackRef}
-          className={`${styles.waveformTrack} ${loopEnabled ? styles.railLoopMode : ''}`}
-          style={{ inlineSize: `${zoom * 100}%` }}
-          onPointerDown={handleTrackPointerDown}
+          ref={scrollViewportRef}
+          className={`${styles.waveformScroller} ${disabled ? styles.railDisabled : ''}`}
+          onScroll={onViewportScroll}
         >
-          <canvas
-            ref={masterCanvasRef}
-            className={styles.masterCanvas}
-            style={viewportWidth > 0 ? { inlineSize: `${viewportWidth}px` } : undefined}
-            aria-hidden="true"
-          />
+          <div
+            ref={trackRef}
+            className={`${styles.waveformTrack} ${loopEnabled ? styles.railLoopMode : ''}`}
+            style={{ inlineSize: `${zoom * 100}%` }}
+            onPointerDown={handleTrackPointerDown}
+          >
+            <canvas
+              ref={masterCanvasRef}
+              className={styles.masterCanvas}
+              style={viewportWidth > 0 ? { inlineSize: `${viewportWidth}px` } : undefined}
+              aria-hidden="true"
+            />
 
-          {visibleLoop && (
-            <>
-              <div
-                className={styles.loopRegion}
-                style={{ insetInlineStart: `${loopStartPct}%`, inlineSize: `${loopWidthPct}%` }}
-                aria-hidden="true"
-              />
-              <button
-                type="button"
-                className={styles.handle}
-                style={{ insetInlineStart: `${loopStartPct}%` }}
-                aria-label={`Adjust song loop start (${formatTrackTime(visibleLoop.startTime)})`}
-                onPointerDown={(event) => {
-                  event.stopPropagation();
-                  if (event.button !== 0) return;
-                  beginDrag('start', visibleLoop.endTime, event.clientX);
-                }}
-                onKeyDown={(event) => {
-                  if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
-                    event.preventDefault();
-                    handleNudgeBoundary('start', event.key === 'ArrowLeft' ? -1 : 1);
-                  }
-                }}
-              />
-              <button
-                type="button"
-                className={styles.handle}
-                style={{ insetInlineStart: `${loopEndPct}%` }}
-                aria-label={`Adjust song loop end (${formatTrackTime(visibleLoop.endTime)})`}
-                onPointerDown={(event) => {
-                  event.stopPropagation();
-                  if (event.button !== 0) return;
-                  beginDrag('end', visibleLoop.startTime, event.clientX);
-                }}
-                onKeyDown={(event) => {
-                  if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
-                    event.preventDefault();
-                    handleNudgeBoundary('end', event.key === 'ArrowLeft' ? -1 : 1);
-                  }
-                }}
-              />
-            </>
-          )}
+            {visibleLoop && (
+              <>
+                <div
+                  className={styles.loopRegion}
+                  style={{ insetInlineStart: `${loopStartPct}%`, inlineSize: `${loopWidthPct}%` }}
+                  aria-hidden="true"
+                />
+                <button
+                  type="button"
+                  className={styles.handle}
+                  style={{ insetInlineStart: `${loopStartPct}%` }}
+                  aria-label={`Adjust song loop start (${formatTrackTime(visibleLoop.startTime)})`}
+                  onPointerDown={(event) => {
+                    event.stopPropagation();
+                    if (event.button !== 0) return;
+                    beginDrag('start', visibleLoop.endTime, event.clientX);
+                  }}
+                  onKeyDown={(event) => {
+                    if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+                      event.preventDefault();
+                      handleNudgeBoundary('start', event.key === 'ArrowLeft' ? -1 : 1);
+                    }
+                  }}
+                />
+                <button
+                  type="button"
+                  className={styles.handle}
+                  style={{ insetInlineStart: `${loopEndPct}%` }}
+                  aria-label={`Adjust song loop end (${formatTrackTime(visibleLoop.endTime)})`}
+                  onPointerDown={(event) => {
+                    event.stopPropagation();
+                    if (event.button !== 0) return;
+                    beginDrag('end', visibleLoop.startTime, event.clientX);
+                  }}
+                  onKeyDown={(event) => {
+                    if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+                      event.preventDefault();
+                      handleNudgeBoundary('end', event.key === 'ArrowLeft' ? -1 : 1);
+                    }
+                  }}
+                />
+              </>
+            )}
 
-          <span
-            className={styles.playhead}
-            style={{ insetInlineStart: `${progressRatio * 100}%` }}
-            aria-hidden="true"
-          />
+            <span
+              className={styles.playhead}
+              style={{ insetInlineStart: `${progressRatio * 100}%` }}
+              aria-hidden="true"
+            />
+          </div>
         </div>
+
+        {countInState && (
+          <div className={styles.countInOverlay} role="status" aria-live="polite">
+            <span className={styles.countInLabel}>COUNT-IN</span>
+            <span className={`${styles.countInBeat} mono-tabular`}>{countInState.currentBeat}</span>
+            <div className={styles.countInDots} aria-hidden="true">
+              {Array.from({ length: countInState.beatsPerBar }, (_, idx) => {
+                const beatNum = idx + 1;
+                const isActive = beatNum === countInState.currentBeat;
+                const isPassed = beatNum < countInState.currentBeat;
+                return (
+                  <span
+                    key={beatNum}
+                    className={`${styles.countInDot} ${
+                      isActive ? styles.countInDotActive : isPassed ? styles.countInDotPassed : ''
+                    }`}
+                  />
+                );
+              })}
+            </div>
+            <span className={`${styles.countInMeta} mono-tabular`}>{countInState.bpm} BPM</span>
+          </div>
+        )}
       </div>
     </div>
   );

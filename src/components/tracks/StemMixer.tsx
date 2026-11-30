@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { revealDesktopDataDir } from '../../state/desktopStorage';
 import { computeMasterWaveformPeaks, formatTrackTime } from '../../tracks/audioWaveforms';
 import { findBeatStateAtTime, findNearestDownbeatTime } from '../../tracks/beatMapMath';
+import { getTrackDisplayMetadata } from '../../tracks/trackMetadata';
 import {
   clampTimelineZoom,
   computeSectionZoomTarget,
@@ -35,6 +36,8 @@ interface StemMixerProps {
   readonly apiBaseUrl: string;
   readonly job: TrackJobRecord;
   readonly onBackToLibrary?: () => void;
+  readonly onEditMetadata?: (job: TrackJobRecord) => void;
+  readonly onContextMenuTrack?: (job: TrackJobRecord, x: number, y: number) => void;
   readonly onBeatMapDetected?: (jobId: string, beatMap: BeatMap) => void;
 }
 
@@ -59,6 +62,8 @@ export function StemMixer({
   apiBaseUrl,
   job,
   onBackToLibrary,
+  onEditMetadata,
+  onContextMenuTrack,
   onBeatMapDetected,
 }: StemMixerProps) {
   const [metronomeSettings, setMetronomeSettings] = useState<SmartMetronomeSettings>(
@@ -68,6 +73,7 @@ export function StemMixer({
   const [loopRange, setLoopRange] = useState<TrackLoopRange | null>(null);
   const [draftLoop, setDraftLoop] = useState<TrackLoopRange | null>(null);
   const [snapToBars, setSnapToBars] = useState(true);
+  const [countInBars, setCountInBars] = useState(1);
 
   // Full-song zoom & horizontal scroll viewport state (shared across Master Timeline & all Stems)
   const [zoom, setZoom] = useState(1);
@@ -90,6 +96,9 @@ export function StemMixer({
     beatState.effectiveBeats,
     metronomeSettings,
     activeLoopRange,
+    countInBars,
+    beatState.beatMap?.median_bpm ?? job.median_bpm,
+    beatState.beatMap?.dominant_beats_per_bar ?? job.dominant_beats_per_bar,
   );
 
   const progressRatio = audio.duration > 0 ? audio.currentTime / audio.duration : 0;
@@ -365,9 +374,29 @@ export function StemMixer({
     return !stem.is_sub_stem;
   });
 
+  const displayMeta = getTrackDisplayMetadata(job);
+  const artistAlbumLine = [displayMeta.artist, displayMeta.album].filter(Boolean).join(' · ');
+
   return (
     <>
-      <div className={styles.mixerHeader}>
+      <div
+        className={styles.mixerHeader}
+        onContextMenu={(event) => {
+          if (!onContextMenuTrack) return;
+          event.preventDefault();
+          if (event.clientX === 0 && event.clientY === 0) {
+            const rect = event.currentTarget.getBoundingClientRect();
+            onContextMenuTrack(job, rect.left + 40, rect.bottom);
+          }
+        }}
+        onPointerUp={(event) => {
+          if (!onContextMenuTrack) return;
+          if (event.button === 2 || (event.ctrlKey && event.button === 0)) {
+            event.preventDefault();
+            onContextMenuTrack(job, event.clientX, event.clientY);
+          }
+        }}
+      >
         <div className={styles.mixerHero}>
           {onBackToLibrary && (
             <Button variant="secondary" size="sm" icon="arrow_back" onClick={onBackToLibrary}>
@@ -381,7 +410,8 @@ export function StemMixer({
             size="lg"
           />
           <div className={styles.mixerTitleBlock}>
-            <h1 className={styles.mixerTitle}>{job.original_filename}</h1>
+            <h1 className={styles.mixerTitle}>{displayMeta.title}</h1>
+            {artistAlbumLine && <p className={styles.mixerArtist}>{artistAlbumLine}</p>}
             <div className={styles.mixerMeta}>
               <Badge tone="accent">{pipelineBadge(job.mode)}</Badge>
               <Badge tone="neutral">{job.stems.length} tracks</Badge>
@@ -395,6 +425,16 @@ export function StemMixer({
         </div>
 
         <div className={styles.headerActions}>
+          {onEditMetadata && (
+            <Button
+              variant="secondary"
+              size="sm"
+              icon="edit"
+              onClick={() => onEditMetadata(job)}
+            >
+              Edit Metadata
+            </Button>
+          )}
           <Button
             variant="secondary"
             size="sm"
@@ -432,17 +472,28 @@ export function StemMixer({
               onClick={audio.togglePlay}
               aria-label={audio.isPlaying ? 'Pause all stems' : 'Play all stems'}
             >
-              {audio.isLoading ? 'Decoding…' : audio.isPlaying ? 'Pause' : 'Play'}
+              {audio.isLoading
+                ? 'Decoding…'
+                : audio.countInState
+                  ? `Count ${audio.countInState.currentBeat}/${audio.countInState.beatsPerBar}`
+                  : audio.isPlaying
+                    ? 'Pause'
+                    : 'Play'}
             </Button>
 
             <Button
               variant="secondary"
               size="sm"
-              icon="replay"
-              disabled={audio.isLoading}
-              onClick={() => handleSongSeek(loopEnabled && loopRange ? loopRange.startTime : 0)}
-              aria-label={loopEnabled && loopRange ? 'Restart from loop start' : 'Restart from beginning'}
-            />
+              icon="stop"
+              disabled={
+                audio.isLoading ||
+                (!audio.isPlaying && !audio.countInState && audio.currentTime <= 0.01)
+              }
+              onClick={() => audio.stop()}
+              aria-label="Stop playback and return to start"
+            >
+              Stop
+            </Button>
 
             <Button
               variant={loopEnabled ? 'primary' : 'secondary'}
@@ -453,6 +504,18 @@ export function StemMixer({
               onClick={handleToggleLoop}
             >
               Loop
+            </Button>
+
+            <Button
+              variant={countInBars > 0 ? 'primary' : 'secondary'}
+              size="sm"
+              icon="timer"
+              disabled={audio.isLoading || audio.duration <= 0}
+              aria-pressed={countInBars > 0}
+              title="Play a 1-bar tempo count-in before the song and each loop pass"
+              onClick={() => setCountInBars((prev) => (prev > 0 ? 0 : 1))}
+            >
+              Count-In
             </Button>
           </div>
 
@@ -473,6 +536,7 @@ export function StemMixer({
           currentTime={audio.currentTime}
           duration={audio.duration}
           disabled={audio.isLoading}
+          countInState={audio.countInState}
           masterPeaks={masterPeaks}
           loopEnabled={loopEnabled}
           loopRange={loopRange}

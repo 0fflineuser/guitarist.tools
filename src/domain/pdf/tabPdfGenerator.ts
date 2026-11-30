@@ -9,6 +9,7 @@ import {
 } from './pdfWriter';
 import { groupBarsIntoSystems } from './tabRhythmLayout';
 import { measureSystemHeight, renderTabSystem } from './tabSystemRenderer';
+import { formatTuningSummary, normalizeGuitarTuning } from '../tuning';
 import {
   DEFAULT_GUITAR_TUNING,
   EXPORT_BRAND_DOMAIN,
@@ -112,7 +113,8 @@ function renderSingleTrack(
   }
 
   if (track.bars.length > 0) {
-    const systems = groupBarsIntoSystems(track.bars, CONTENT_WIDTH);
+    const trackTuning = normalizeGuitarTuning(track.guitarTuning ?? doc.guitarTuning);
+    const systems = groupBarsIntoSystems(track.bars, CONTENT_WIDTH, trackTuning.stringCount);
     for (const system of systems) {
       const neededH = measureSystemHeight(system);
       if (cursorY + neededH > PAGE_CONTENT_BOTTOM) {
@@ -178,7 +180,10 @@ function renderTitleHeader(page: PdfPageCanvas, doc: TabPdfDocument, startY: num
   page.drawLine(MARGIN_X, y, MARGIN_X + CONTENT_WIDTH, y, { width: 0.6, color: RULE_COLOR });
   y += 12;
 
-  const tuning = doc.tuning ?? doc.tracks[0]?.tuning ?? DEFAULT_GUITAR_TUNING;
+  const tuning =
+    doc.tuning ??
+    doc.tracks[0]?.tuning ??
+    (doc.guitarTuning ? formatTuningSummary(doc.guitarTuning) : DEFAULT_GUITAR_TUNING);
   const firstBeats = doc.tracks[0]?.bars[0]?.beats ?? 4;
   page.drawText(`Tuning: ${tuning}  ·  Time: ${firstBeats}/4`, MARGIN_X, y, {
     font: 'F1',

@@ -12,6 +12,7 @@ import type {
 } from '../domain/types';
 import type { UploadedTabSong } from '../domain/tabModel';
 import type { PedalboardConfig, SavedRigPreset } from '../domain/pedalboard';
+import type { GuitarTuningConfig } from '../domain/tuning';
 
 export interface PracticeContextValue {
   data: PracticeData;
@@ -20,6 +21,7 @@ export interface PracticeContextValue {
   setActiveSong: (songId: string, part?: 'rhythm' | 'solo') => void;
   setRoutineLength: (length: RoutineLength) => void;
   setMetronomeSound: (sound: MetronomeSound) => void;
+  setGuitarTuning: (tuning: GuitarTuningConfig) => void;
   setStageBlockOverride: (exerciseId: string, patch: StageBlockOverride) => void;
   rememberExerciseBpm: (exerciseId: string, bpm: number) => void;
   logBpm: (exerciseId: string, bpm: number, subdivision: Subdivision, note?: string) => BpmLogEntry;

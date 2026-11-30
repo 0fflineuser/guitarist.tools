@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { getTuningStringLabels } from '../../domain/tuning';
 import {
   BEND_INTERVALS,
   BEND_PRECISION_TOLERANCE_CENTS,
@@ -13,6 +14,7 @@ import {
 import { playBendReference, TargetPitchDrone } from '../../audio/bendReferenceAudio';
 import { getRuntimeCapabilities } from '../../audio/runtimeCapabilities';
 import { useLivePitch } from '../../state/useLivePitch';
+import { usePractice } from '../../state/store';
 import { Badge, Card, SegmentedControl } from '../ui/Primitives';
 import { BendFretboardSvg } from './BendFretboardSvg';
 import { BendMeterCard } from './BendMeterCard';
@@ -59,6 +61,9 @@ const EMPTY_STATS: SessionStats = {
  * and Unison Bends (½, Full, 1½) with low-latency Fractal AM4 / CoreAudio pitch tracking.
  */
 export function BendingDrill() {
+  const { data } = usePractice();
+  const guitarTuning = data.guitarTuning;
+  const stringLabels = useMemo(() => getTuningStringLabels(guitarTuning), [guitarTuning]);
   const [mode, setMode] = useState<BendMode>('regular');
   const [intervalId, setIntervalId] = useState<BendIntervalId | 'mix'>('full');
   const [stringFilter, setStringFilter] = useState<StringFilter>('all');
@@ -68,7 +73,7 @@ export function BendingDrill() {
   const [droneEnabled, setDroneEnabled] = useState(false);
 
   const [prompt, setPrompt] = useState<BendPrompt>(() =>
-    createBendPrompt({ mode: 'regular', intervalId: 'full', stringFilter: 'all' }),
+    createBendPrompt({ mode: 'regular', intervalId: 'full', stringFilter: 'all', tuning: guitarTuning }),
   );
   const [evalSnap, setEvalSnap] = useState<BendEvaluationSnapshot>(INITIAL_EVAL);
   const [trace, setTrace] = useState<number[]>([]);
@@ -95,6 +100,7 @@ export function BendingDrill() {
         mode: nextMode,
         intervalId: nextInterval,
         stringFilter: nextString,
+        tuning: guitarTuning,
         previousId: prevId,
       });
       setPrompt(next);
@@ -102,7 +108,7 @@ export function BendingDrill() {
       setEvalSnap(INITIAL_EVAL);
       setTrace([]);
     },
-    [clearAutoNext, toleranceCents],
+    [clearAutoNext, guitarTuning, toleranceCents],
   );
 
   useEffect(() => {
@@ -329,17 +335,23 @@ export function BendingDrill() {
 
           <div className={styles.secondaryFilters}>
             <div className={styles.chipCluster} role="group" aria-label="Target string">
-              {visibleStrings.map((sf) => (
-                <button
-                  key={String(sf.value)}
-                  type="button"
-                  className={`${styles.chipBtn} ${stringFilter === sf.value ? styles.chipBtnActive : ''}`}
-                  aria-pressed={stringFilter === sf.value}
-                  onClick={() => handleStringChange(sf.value)}
-                >
-                  {sf.label}
-                </button>
-              ))}
+              {visibleStrings.map((sf) => {
+                const label =
+                  sf.value === 'all'
+                    ? sf.label
+                    : `${stringLabels[sf.value] ?? sf.label} (${sf.value + 1})`;
+                return (
+                  <button
+                    key={String(sf.value)}
+                    type="button"
+                    className={`${styles.chipBtn} ${stringFilter === sf.value ? styles.chipBtnActive : ''}`}
+                    aria-pressed={stringFilter === sf.value}
+                    onClick={() => handleStringChange(sf.value)}
+                  >
+                    {label}
+                  </button>
+                );
+              })}
             </div>
 
             <div className={styles.precisionWrap}>
@@ -407,7 +419,7 @@ export function BendingDrill() {
             </button>
           </div>
 
-          <BendFretboardSvg prompt={prompt} zone={evalSnap.zone} />
+          <BendFretboardSvg prompt={prompt} zone={evalSnap.zone} tuning={guitarTuning} />
 
           <p className={styles.promptTip}>
             {prompt.mode === 'unison'

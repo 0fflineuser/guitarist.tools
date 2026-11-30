@@ -1,4 +1,9 @@
-import { STRING_LABELS } from '../../domain/music';
+import type { CSSProperties } from 'react';
+import {
+  DEFAULT_GUITAR_TUNING_CONFIG,
+  getTuningStringLabels,
+  type GuitarTuningConfig,
+} from '../../domain/tuning';
 import type { LegatoStep } from '../../domain/legato';
 import styles from './LegatoDrill.module.css';
 
@@ -6,6 +11,7 @@ interface LegatoTabSheetProps {
   steps: readonly LegatoStep[];
   cursor: number;
   repickedIndices: ReadonlySet<number>;
+  tuning?: GuitarTuningConfig;
   onPreviewStep?: (step: LegatoStep) => void;
 }
 
@@ -150,12 +156,19 @@ export function LegatoTabSheet({
   steps,
   cursor,
   repickedIndices,
+  tuning = DEFAULT_GUITAR_TUNING_CONFIG,
   onPreviewStep,
 }: LegatoTabSheetProps) {
   const systems = splitIntoSystems(steps);
+  const stringLabels = getTuningStringLabels(tuning);
 
   return (
-    <div className={styles.tabSheetWrap} role="region" aria-label="Legato guitar tablature">
+    <div
+      className={styles.tabSheetWrap}
+      style={{ '--string-count': tuning.stringCount } as CSSProperties}
+      role="region"
+      aria-label={`Legato ${tuning.stringCount}-string guitar tablature`}
+    >
       {systems.map((sys, sysIdx) => {
         const colCount = sys.steps.length;
         const gridCols = { gridTemplateColumns: `repeat(${colCount}, minmax(0, 1fr))` };
@@ -167,8 +180,8 @@ export function LegatoTabSheet({
               <div className={styles.clefTopSpacer} />
               <div className={styles.clefStaff}>
                 <div className={styles.clefLinesBackdrop}>
-                  {STRING_LABELS.map((label) => (
-                    <div key={label} className={styles.clefLine} />
+                  {stringLabels.map((label, sIdx) => (
+                    <div key={`${sIdx}-${label}`} className={styles.clefLine} />
                   ))}
                 </div>
                 <div className={styles.clefInner}>
@@ -180,8 +193,8 @@ export function LegatoTabSheet({
                     </div>
                   )}
                   <div className={styles.clefStringStack}>
-                    {STRING_LABELS.map((label) => (
-                      <span key={label} className={`${styles.clefStringLabel} mono-tabular`}>
+                    {stringLabels.map((label, sIdx) => (
+                      <span key={`${sIdx}-${label}`} className={`${styles.clefStringLabel} mono-tabular`}>
                         {label}
                       </span>
                     ))}
@@ -234,9 +247,9 @@ export function LegatoTabSheet({
                   })}
                 </div>
 
-                {/* 6 Horizontal String Lines with Seated Fret Numerals */}
-                {STRING_LABELS.map((stringLabel, sIdx) => (
-                  <div key={stringLabel} className={styles.stringLineRow}>
+                {/* Horizontal String Lines with Seated Fret Numerals */}
+                {stringLabels.map((stringLabel, sIdx) => (
+                  <div key={`${sIdx}-${stringLabel}`} className={styles.stringLineRow}>
                     <div className={styles.stringCellsGrid} style={gridCols}>
                       {sys.steps.map((step, localIdx) => {
                         if (step.stringIndex !== sIdx) {

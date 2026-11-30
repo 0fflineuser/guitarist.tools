@@ -1,4 +1,9 @@
-import { NOTES, STRING_LABELS, STRING_MIDI_ROOTS } from './music';
+import { NOTES } from './music';
+import {
+  DEFAULT_GUITAR_TUNING_CONFIG,
+  getTuningStringLabels,
+  type GuitarTuningConfig,
+} from './tuning';
 
 export type BendMode = 'regular' | 'unison';
 
@@ -128,9 +133,12 @@ export function createBendPrompt(opts: {
   mode: BendMode;
   intervalId: BendIntervalId | 'mix';
   stringFilter: 'all' | 0 | 1 | 2 | 3;
+  tuning?: GuitarTuningConfig;
   previousId?: string;
   random?: () => number;
 }): BendPrompt {
+  const tuning = opts.tuning ?? DEFAULT_GUITAR_TUNING_CONFIG;
+  const stringLabels = getTuningStringLabels(tuning);
   const rand = opts.random ?? Math.random;
   const pick = <T,>(arr: readonly T[]): T => arr[Math.floor(rand() * arr.length) % arr.length]!;
 
@@ -160,12 +168,12 @@ export function createBendPrompt(opts: {
 
   for (let attempt = 0; attempt < 16; attempt++) {
     const bendStringIndex = pick(candidateBendStrings);
-    const bendStringRoot = STRING_MIDI_ROOTS[bendStringIndex] ?? 55;
+    const bendStringRoot = tuning.midiNotes[bendStringIndex] ?? 55;
 
     if (opts.mode === 'unison') {
       const anchorStringIndex = Math.max(0, bendStringIndex - 1);
-      const anchorRoot = STRING_MIDI_ROOTS[anchorStringIndex] ?? 64;
-      const stringGapSemitones = anchorRoot - bendStringRoot; // 5 for B->e / D->G, 4 for G->B
+      const anchorRoot = tuning.midiNotes[anchorStringIndex] ?? 64;
+      const stringGapSemitones = anchorRoot - bendStringRoot;
       const fretOffset = stringGapSemitones - Math.round(interval.semitones);
       const minAnchorFret = Math.max(5, interval.minFret - fretOffset);
       const maxAnchorFret = Math.min(15, interval.maxFret - fretOffset);
@@ -182,7 +190,7 @@ export function createBendPrompt(opts: {
         mode: 'unison',
         interval,
         bendStringIndex,
-        bendStringLabel: STRING_LABELS[bendStringIndex] ?? 'G',
+        bendStringLabel: stringLabels[bendStringIndex] ?? 'G',
         bendFret,
         baseMidi,
         baseNoteName: formatExactMidiNote(baseMidi),
@@ -190,7 +198,7 @@ export function createBendPrompt(opts: {
         targetNoteName: formatExactMidiNote(targetMidiExact),
         targetCents: interval.cents,
         anchorStringIndex,
-        anchorStringLabel: STRING_LABELS[anchorStringIndex] ?? 'B',
+        anchorStringLabel: stringLabels[anchorStringIndex] ?? 'B',
         anchorFret,
       };
     }
@@ -207,7 +215,7 @@ export function createBendPrompt(opts: {
       mode: 'regular',
       interval,
       bendStringIndex,
-      bendStringLabel: STRING_LABELS[bendStringIndex] ?? 'G',
+      bendStringLabel: stringLabels[bendStringIndex] ?? 'G',
       bendFret,
       baseMidi,
       baseNoteName: formatExactMidiNote(baseMidi),
@@ -217,22 +225,23 @@ export function createBendPrompt(opts: {
     };
   }
 
-  // Deterministic fallback (G-14 full bend to B4)
+  // Deterministic fallback (3rd string fret 14 full bend)
   const fallbackInterval = getBendIntervalSpec('full');
+  const fallbackBaseMidi = (tuning.midiNotes[2] ?? 55) + 14;
   return {
     id: 'regular-full-s2-f14',
     mode: opts.mode,
     interval: fallbackInterval,
     bendStringIndex: 2,
-    bendStringLabel: 'G',
+    bendStringLabel: stringLabels[2] ?? 'G',
     bendFret: 14,
-    baseMidi: 69,
-    baseNoteName: 'A4',
-    targetMidiExact: 71,
-    targetNoteName: 'B4',
+    baseMidi: fallbackBaseMidi,
+    baseNoteName: formatExactMidiNote(fallbackBaseMidi),
+    targetMidiExact: fallbackBaseMidi + 2,
+    targetNoteName: formatExactMidiNote(fallbackBaseMidi + 2),
     targetCents: 200,
     ...(opts.mode === 'unison'
-      ? { anchorStringIndex: 1, anchorStringLabel: 'B', anchorFret: 12 }
+      ? { anchorStringIndex: 1, anchorStringLabel: stringLabels[1] ?? 'B', anchorFret: 12 }
       : {}),
   };
 }

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import type { TabBar } from '../../domain/tabModel';
+import { DEFAULT_GUITAR_TUNING_CONFIG, type GuitarTuningConfig } from '../../domain/tuning';
 import {
   clearNoteAtCursor,
   clearRange,
@@ -45,6 +46,7 @@ import styles from './TabBuilder.module.css';
 export interface TabBuilderEditorProps {
   bars: TabBar[];
   bpm: number;
+  tuning?: GuitarTuningConfig;
   compact?: boolean;
   onChangeBars: (nextBars: TabBar[]) => void;
   onChangeBpm: (nextBpm: number) => void;
@@ -61,6 +63,7 @@ const DIGIT_BUFFER_MS = 480;
 export function TabBuilderEditor({
   bars,
   bpm,
+  tuning = DEFAULT_GUITAR_TUNING_CONFIG,
   onChangeBars,
   onChangeBpm,
 }: TabBuilderEditorProps) {
@@ -97,7 +100,7 @@ export function TabBuilderEditor({
   const safeBarIdx = Math.max(0, Math.min(bars.length - 1, cursor.barIndex));
   const safeBar = bars[safeBarIdx] ?? null;
   const safeStep = safeBar ? Math.max(0, Math.min(safeBar.stepsPerBar - 1, cursor.stepInBar)) : 0;
-  const safeString = Math.max(0, Math.min(5, cursor.stringIndex));
+  const safeString = Math.max(0, Math.min(tuning.stringCount - 1, cursor.stringIndex));
   const safeCursor = useMemo<TabCursor>(
     () => ({ barIndex: safeBarIdx, stepInBar: safeStep, stringIndex: safeString }),
     [safeBarIdx, safeStep, safeString],
@@ -340,14 +343,14 @@ export function TabBuilderEditor({
     (fret: number) => {
       setSelection(null);
       shiftAnchorRef.current = null;
-      const next = setFretAtCursor(bars, safeCursor, fret, activeDuration);
+      const next = setFretAtCursor(bars, safeCursor, fret, activeDuration, tuning);
       commitBars(next);
       const placed = next[safeCursor.barIndex]?.columns[safeCursor.stepInBar]?.notes.find(
         (n) => n.stringIndex === safeCursor.stringIndex,
       );
       if (placed) engineRef.current?.previewNote(placed);
     },
-    [activeDuration, bars, commitBars, safeCursor],
+    [activeDuration, bars, commitBars, safeCursor, tuning],
   );
 
   const handleSelectDuration = useCallback(
@@ -454,7 +457,7 @@ export function TabBuilderEditor({
         e.preventDefault();
         digitBufRef.current = null;
         const delta = key === 'ArrowRight' ? 1 : -1;
-        const nextCursor = moveCursor(bars, safeCursor, delta, 0);
+        const nextCursor = moveCursor(bars, safeCursor, delta, 0, tuning.stringCount);
         if (e.shiftKey) {
           const anchor = shiftAnchorRef.current ?? {
             barIndex: safeCursor.barIndex,
@@ -480,7 +483,7 @@ export function TabBuilderEditor({
         digitBufRef.current = null;
         setSelection(null);
         shiftAnchorRef.current = null;
-        setCursor((c) => moveCursor(bars, c, 0, key === 'ArrowUp' ? -1 : 1));
+        setCursor((c) => moveCursor(bars, c, 0, key === 'ArrowUp' ? -1 : 1, tuning.stringCount));
         return;
       }
 
@@ -568,6 +571,7 @@ export function TabBuilderEditor({
       handleUndo,
       safeCursor,
       safeSelection,
+      tuning.stringCount,
     ],
   );
 
@@ -644,6 +648,7 @@ export function TabBuilderEditor({
       <TabBuilderCanvas
         id={canvasId}
         bars={bars}
+        tuning={tuning}
         cursor={safeCursor}
         selection={safeSelection}
         loopEnabled={loopEnabled}

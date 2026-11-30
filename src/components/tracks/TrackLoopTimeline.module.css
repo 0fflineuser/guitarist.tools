@@ -110,14 +110,18 @@
     color: var(--text-primary);
   }
 
-  /* Compact full-song overview minimap when zoomed in (> 1x) */
+  /* Persistent full-song overview minimap (always reserved so zooming causes zero layout shift) */
   .minimapWrap {
     inline-size: 100%;
-    block-size: 1.65rem;
+    block-size: 1.75rem;
     border-radius: var(--radius-sm);
     border: 1px solid var(--border-subtle);
     background: var(--surface-sunken);
     overflow: hidden;
+  }
+
+  .minimapFull .minimapCanvas {
+    cursor: pointer;
   }
 
   .minimapCanvas {
@@ -132,6 +136,11 @@
     cursor: grabbing;
   }
 
+  .waveformViewportFrame {
+    position: relative;
+    inline-size: 100%;
+  }
+
   /* Horizontally scrollable master waveform viewport styled per modern-web-guidance */
   .waveformScroller {
     --timeline-scrollbar-thumb: var(--scrollbar-thumb, #52525e);
@@ -139,7 +148,7 @@
 
     position: relative;
     inline-size: 100%;
-    overflow-x: auto;
+    overflow-x: scroll;
     overflow-y: hidden;
     border-radius: var(--radius-md);
     border: 1px solid var(--border-strong);
@@ -318,9 +327,14 @@
     font-size: 0.95rem;
   }
 
-  .loopBtn:hover {
+  .loopBtn:hover:not(:disabled) {
     border-color: var(--border-strong);
     color: var(--text-primary);
+  }
+
+  .loopBtn:disabled {
+    opacity: 0.4;
+    cursor: default;
   }
 
   .loopBtn:focus-visible {
@@ -332,5 +346,71 @@
     border-color: var(--accent-primary);
     background: color-mix(in oklab, var(--accent-primary) 16%, var(--surface-elevated));
     color: var(--text-primary);
+  }
+
+  /* Zero-layout-shift count-in overlay HUD centered inside the waveform viewport */
+  .countInOverlay {
+    position: absolute;
+    inset-block-start: 50%;
+    inset-inline-start: 50%;
+    transform: translate(-50%, -50%);
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-3);
+    padding: 0.45rem var(--space-4);
+    border-radius: var(--radius-full);
+    border: 1px solid color-mix(in oklab, var(--accent-primary) 65%, transparent);
+    background: color-mix(in oklab, var(--surface-canvas) 88%, transparent);
+    backdrop-filter: blur(8px);
+    box-shadow: var(--shadow-md);
+    pointer-events: none;
+    z-index: 4;
+  }
+
+  .countInLabel {
+    font-family: var(--font-mono);
+    font-size: var(--text-2xs);
+    font-weight: var(--weight-semibold);
+    letter-spacing: 0.08em;
+    color: var(--accent-primary);
+  }
+
+  .countInBeat {
+    font-size: 1.5rem;
+    font-weight: var(--weight-extrabold);
+    line-height: 1;
+    color: var(--text-primary);
+    min-inline-size: 1ch;
+    text-align: center;
+  }
+
+  .countInDots {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+  }
+
+  .countInDot {
+    inline-size: 0.45rem;
+    block-size: 0.45rem;
+    border-radius: var(--radius-full);
+    background: var(--border-strong);
+    transition: transform var(--duration-fast) var(--ease-standard),
+      background-color var(--duration-fast) var(--ease-standard);
+  }
+
+  .countInDotPassed {
+    background: color-mix(in oklab, var(--accent-primary) 55%, transparent);
+  }
+
+  .countInDotActive {
+    background: var(--accent-primary);
+    transform: scale(1.35);
+    box-shadow: 0 0 8px color-mix(in oklab, var(--accent-primary) 75%, transparent);
+  }
+
+  .countInMeta {
+    font-size: var(--text-xs);
+    color: var(--text-secondary);
   }
 }

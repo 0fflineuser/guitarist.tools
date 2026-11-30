@@ -1,4 +1,5 @@
 import { useId } from 'react';
+import { getTrackDisplayMetadata } from '../../tracks/trackMetadata';
 import type { JobStatus, TrackJobRecord } from '../../tracks/types';
 import { Badge, Button, Card } from '../ui/Primitives';
 import { TrackArtwork } from './TrackArtwork';
@@ -9,6 +10,7 @@ interface TrackJobProgressProps {
   readonly job: TrackJobRecord;
   readonly onReset: () => void;
   readonly onBackToLibrary?: () => void;
+  readonly onEditMetadata?: (job: TrackJobRecord) => void;
 }
 
 const PIPELINE_STEPS: readonly { readonly status: JobStatus; readonly label: string }[] = [
@@ -43,6 +45,7 @@ export function TrackJobProgress({
   job,
   onReset,
   onBackToLibrary,
+  onEditMetadata,
 }: TrackJobProgressProps) {
   const progressId = useId();
   const isFailed = job.status === 'failed';
@@ -53,6 +56,8 @@ export function TrackJobProgress({
   });
   const currentRank = STATUS_RANK[job.status];
   const isIndeterminate = job.status === 'queued' && job.progress === 0;
+  const displayMeta = getTrackDisplayMetadata(job);
+  const artistAlbumLine = [displayMeta.artist, displayMeta.album].filter(Boolean).join(' · ');
 
   return (
     <>
@@ -70,13 +75,22 @@ export function TrackJobProgress({
             size="lg"
           />
           <div>
-            <h2 className={styles.mixerTitle}>{job.original_filename}</h2>
+            <h2 className={styles.mixerTitle}>{displayMeta.title}</h2>
+            {artistAlbumLine && <p className={styles.mixerArtist}>{artistAlbumLine}</p>}
             <div className={styles.mixerMeta}>
               <Badge tone="accent">{modeLabel(job.mode)}</Badge>
               <Badge tone="neutral">{job.output_format.toUpperCase()}</Badge>
             </div>
           </div>
         </div>
+
+        {onEditMetadata && (
+          <div className={styles.headerActions}>
+            <Button variant="secondary" size="sm" icon="edit" onClick={() => onEditMetadata(job)}>
+              Edit Metadata
+            </Button>
+          </div>
+        )}
       </div>
 
       <Card>

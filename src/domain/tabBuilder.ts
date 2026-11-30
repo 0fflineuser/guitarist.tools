@@ -1,4 +1,3 @@
-import { STRING_MIDI_ROOTS } from './music';
 import {
   barsToAsciiTab,
   structuredBarsToTabBars,
@@ -6,6 +5,11 @@ import {
   type TabColumn,
   type TabNote,
 } from './tabModel';
+import {
+  DEFAULT_GUITAR_TUNING_CONFIG,
+  normalizeGuitarTuning,
+  type GuitarTuningConfig,
+} from './tuning';
 
 export type NoteDurationId = '1/16' | '1/8' | '1/4' | '1/2' | '1/1';
 export type TabTechniqueId = NonNullable<TabNote['technique']>;
@@ -24,6 +28,7 @@ export interface CustomTabDocument {
   artist: string;
   folderId: string | null;
   bpm: number;
+  tuning?: GuitarTuningConfig;
   bars: TabBar[];
   starred?: boolean;
   createdAt: string;
@@ -132,6 +137,7 @@ export function setFretAtCursor(
   cursor: TabCursor,
   fret: number,
   durationId: NoteDurationId = '1/8',
+  tuning: GuitarTuningConfig = DEFAULT_GUITAR_TUNING_CONFIG,
 ): TabBar[] {
   const clampedFret = Math.max(0, Math.min(24, Math.round(fret)));
   const bar = bars[cursor.barIndex];
@@ -139,8 +145,9 @@ export function setFretAtCursor(
   const col = bar.columns[cursor.stepInBar];
   if (!col) return [...bars];
 
-  const strIdx = Math.max(0, Math.min(5, cursor.stringIndex));
-  const midiNote = (STRING_MIDI_ROOTS[strIdx] ?? 40) + clampedFret;
+  const maxStringIdx = Math.max(0, tuning.stringCount - 1);
+  const strIdx = Math.max(0, Math.min(maxStringIdx, cursor.stringIndex));
+  const midiNote = (tuning.midiNotes[strIdx] ?? 40) + clampedFret;
   const durationSteps = durationIdToSteps(durationId, bar);
   const existing = col.notes.find((n) => n.stringIndex === strIdx);
 
@@ -704,9 +711,11 @@ export function moveCursor(
   cursor: TabCursor,
   deltaStep: number,
   deltaString: number,
+  stringCount = 6,
 ): TabCursor {
   if (bars.length === 0) return { barIndex: 0, stepInBar: 0, stringIndex: 0 };
-  const nextString = Math.max(0, Math.min(5, cursor.stringIndex + deltaString));
+  const maxStringIdx = Math.max(0, stringCount - 1);
+  const nextString = Math.max(0, Math.min(maxStringIdx, cursor.stringIndex + deltaString));
   let barIdx = Math.max(0, Math.min(bars.length - 1, cursor.barIndex));
   let step = cursor.stepInBar + deltaStep;
 
@@ -856,6 +865,7 @@ export function createBlankTabDocument(
   title = 'Untitled Tab',
   folderId: string | null = null,
   bpm = 120,
+  tuning?: GuitarTuningConfig,
 ): CustomTabDocument {
   const now = new Date().toISOString();
   return {
@@ -864,6 +874,7 @@ export function createBlankTabDocument(
     artist: 'Original',
     folderId,
     bpm,
+    tuning: normalizeGuitarTuning(tuning),
     bars: [
       createEmptyBar(0, 4, 16, { section: 'Riff A' }),
       createEmptyBar(1, 4, 16),
@@ -982,6 +993,9 @@ export function createDefaultTabLibrary(): TabLibraryState {
 }
 
 /** Converts custom tab bars back to clean ASCII for backward-compatible WorkoutBlock serialization. */
-export function tabBarsToAsciiSnippet(bars: readonly TabBar[]): string {
-  return barsToAsciiTab([...bars]);
+export function tabBarsToAsciiSnippet(
+  bars: readonly TabBar[],
+  tuning: GuitarTuningConfig = DEFAULT_GUITAR_TUNING_CONFIG,
+): string {
+  return barsToAsciiTab([...bars], tuning);
 }

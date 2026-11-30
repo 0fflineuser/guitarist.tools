@@ -8,6 +8,7 @@ import {
   createDefaultPedalboard,
   createDefaultSavedRigs,
 } from '../domain/pedalboard';
+import { DEFAULT_GUITAR_TUNING_CONFIG, normalizeGuitarTuning } from '../domain/tuning';
 
 const STORAGE_KEY = 'guitarist_tools_v2_data';
 
@@ -73,6 +74,7 @@ export function createInitialPracticeData(): PracticeData {
     savedRigs: createDefaultSavedRigs(),
     activeRigId: 'metal-5153',
     metronomeSound: 'woodblock',
+    guitarTuning: DEFAULT_GUITAR_TUNING_CONFIG,
   };
 }
 
@@ -107,6 +109,7 @@ export function normalizePracticeData(parsed: Partial<PracticeData> | null | und
       ? parsed.dismissedFactoryRigIds
       : undefined,
     activeRigId: typeof parsed.activeRigId === 'string' ? parsed.activeRigId : defaults.activeRigId,
+    guitarTuning: normalizeGuitarTuning(parsed.guitarTuning),
     pedalboard:
       parsed.pedalboard && Array.isArray(parsed.pedalboard.pedals)
         ? {

@@ -126,6 +126,20 @@ def test_should_process_mp3_upload_and_serve_all_stems_and_zip(tmp_path: Path) -
         with zipfile.ZipFile(zip_path) as archive:
             assert set(archive.namelist()) == {f"{sid}.wav" for sid in stem_ids}
 
+        patch_resp = client.patch(
+            f"/api/jobs/{job_id}",
+            json={"song_title": "  Master of Puppets  ", "artist": "Metallica", "album": "  "},
+        )
+        assert patch_resp.status_code == 200
+        patched = patch_resp.json()
+        assert patched["song_title"] == "Master of Puppets"
+        assert patched["artist"] == "Metallica"
+        assert patched["album"] is None
+
+        fetched = client.get(f"/api/jobs/{job_id}").json()
+        assert fetched["song_title"] == "Master of Puppets"
+        assert fetched["artist"] == "Metallica"
+
         delete_resp = client.delete(f"/api/jobs/{job_id}")
         assert delete_resp.status_code == 204
         assert client.get(f"/api/jobs/{job_id}").status_code == 404

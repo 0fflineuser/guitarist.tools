@@ -16,6 +16,7 @@ import {
   type PedalboardConfig,
   type SavedRigPreset,
 } from '../domain/pedalboard';
+import { normalizeGuitarTuning, type GuitarTuningConfig } from '../domain/tuning';
 import { MASTERY_STAGES } from '../data/stages';
 import { isTauriRuntime } from '../audio/nativeRhythmBridge';
 import { readDesktopDocument, writeDesktopDocument } from './desktopStorage';
@@ -114,6 +115,10 @@ export function PracticeProvider({ children }: { children: ReactNode }) {
 
   const setMetronomeSound = useCallback((metronomeSound: MetronomeSound) => {
     setData((prev) => ({ ...prev, metronomeSound }));
+  }, []);
+
+  const setGuitarTuning = useCallback((guitarTuning: GuitarTuningConfig) => {
+    setData((prev) => ({ ...prev, guitarTuning: normalizeGuitarTuning(guitarTuning) }));
   }, []);
 
   const setStageBlockOverride = useCallback((exerciseId: string, patch: StageBlockOverride) => {
@@ -285,6 +290,7 @@ export function PracticeProvider({ children }: { children: ReactNode }) {
       setActiveSong,
       setRoutineLength,
       setMetronomeSound,
+      setGuitarTuning,
       setStageBlockOverride,
       rememberExerciseBpm,
       logBpm,
@@ -309,6 +315,7 @@ export function PracticeProvider({ children }: { children: ReactNode }) {
       setActiveSong,
       setRoutineLength,
       setMetronomeSound,
+      setGuitarTuning,
       setStageBlockOverride,
       rememberExerciseBpm,
       logBpm,

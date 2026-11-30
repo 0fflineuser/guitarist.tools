@@ -10,7 +10,6 @@ import {
 import { drawMeasureRhythmAndPalmMute, RHYTHM_ROW_HEIGHT } from './tabRhythmRenderer';
 
 const STRING_SPACING = 7.4;
-const STAFF_HEIGHT = STRING_SPACING * 5;
 const HEADER_ROW_HEIGHT = 12;
 const ARTICULATION_ROW_HEIGHT = 18;
 const PM_ROW_HEIGHT = 10;
@@ -24,15 +23,19 @@ const STAFF_LINE_COLOR: PdfColor = [0.46, 0.48, 0.52];
 const BARLINE_COLOR: PdfColor = [0.22, 0.24, 0.28];
 const WHITE: PdfColor = [1, 1, 1];
 
+function getStaffHeight(stringCount: number): number {
+  return STRING_SPACING * Math.max(1, stringCount - 1);
+}
+
 /** Calculates the exact vertical height (in PDF points) required to render `system`. */
 export function measureSystemHeight(system: LaidOutSystem): number {
   const headerH = system.hasSectionOrTempo ? HEADER_ROW_HEIGHT + 4 : HEADER_ROW_HEIGHT;
   const artH = system.hasArticulations ? ARTICULATION_ROW_HEIGHT : 0;
   const pmH = system.hasPalmMute ? PM_ROW_HEIGHT : 0;
-  return headerH + artH + STAFF_HEIGHT + RHYTHM_ROW_HEIGHT + pmH + SYSTEM_BOTTOM_GAP;
+  return headerH + artH + getStaffHeight(system.stringCount) + RHYTHM_ROW_HEIGHT + pmH + SYSTEM_BOTTOM_GAP;
 }
 
-/** Renders one complete engraved 6-string guitar TAB system onto `canvas` starting at `topY`. */
+/** Renders one complete engraved 6-, 7-, or 8-string guitar TAB system onto `canvas` starting at `topY`. */
 export function renderTabSystem(
   canvas: PdfPageCanvas,
   system: LaidOutSystem,
@@ -41,15 +44,16 @@ export function renderTabSystem(
 ): number {
   const headerH = system.hasSectionOrTempo ? HEADER_ROW_HEIGHT + 4 : HEADER_ROW_HEIGHT;
   const artH = system.hasArticulations ? ARTICULATION_ROW_HEIGHT : 0;
+  const staffH = getStaffHeight(system.stringCount);
   const staffTopY = topY + headerH + artH;
-  const staffBottomY = staffTopY + STAFF_HEIGHT;
+  const staffBottomY = staffTopY + staffH;
   const totalWidth = system.clefWidth + system.bars.reduce((sum, b) => sum + b.width, 0);
 
-  drawStaffLinesAndClef(canvas, system, leftX, staffTopY, totalWidth);
+  drawStaffLinesAndClef(canvas, system, leftX, staffTopY, staffH, totalWidth);
 
   let barX = leftX + system.clefWidth;
   for (const laidOut of system.bars) {
-    renderMeasure(canvas, laidOut, barX, topY, headerH, staffTopY, staffBottomY);
+    renderMeasure(canvas, laidOut, system.stringCount, barX, topY, headerH, staffTopY, staffBottomY);
     barX += laidOut.width;
   }
 
@@ -61,23 +65,26 @@ function drawStaffLinesAndClef(
   system: LaidOutSystem,
   leftX: number,
   staffTopY: number,
+  staffH: number,
   totalWidth: number,
 ): void {
-  const staffBottomY = staffTopY + STAFF_HEIGHT;
+  const staffBottomY = staffTopY + staffH;
 
-  for (let s = 0; s < 6; s++) {
+  for (let s = 0; s < system.stringCount; s++) {
     const y = staffTopY + s * STRING_SPACING;
     canvas.drawLine(leftX, y, leftX + totalWidth, y, { width: 0.55, color: STAFF_LINE_COLOR });
   }
 
-  // Left outer barline spanning strictly from string 1 to string 6
+  // Left outer barline spanning strictly from string 1 to the lowest string
   canvas.drawLine(leftX, staffTopY, leftX, staffBottomY, { width: 1.15, color: BARLINE_COLOR });
 
-  // Vertical T / A / B clef with crisp white knockout
+  // Vertical T / A / B clef centered across any 6/7/8-string staff
   const tabX = leftX + 9.5;
-  canvas.drawRect(tabX - 4.5, staffTopY + 2, 9, STAFF_HEIGHT - 4, { fill: WHITE });
+  const centerY = staffTopY + staffH / 2;
+  const letterGap = Math.min(13, staffH * 0.28);
+  canvas.drawRect(tabX - 4.5, staffTopY + 2, 9, staffH - 4, { fill: WHITE });
   const tabLetters = ['T', 'A', 'B'] as const;
-  const letterYs = [staffTopY + 11.5, staffTopY + 21.8, staffTopY + 32.1];
+  const letterYs = [centerY - letterGap + 3.2, centerY + 3.2, centerY + letterGap + 3.2];
   for (let i = 0; i < 3; i++) {
     canvas.drawText(tabLetters[i]!, tabX, letterYs[i]!, {
       font: 'F2',
@@ -89,19 +96,26 @@ function drawStaffLinesAndClef(
 
   if (system.systemIndex === 0) {
     const initialBeats = system.bars[0]?.bar.beats ?? 4;
-    drawTimeSignature(canvas, leftX + 24, staffTopY, initialBeats);
+    drawTimeSignature(canvas, leftX + 24, staffTopY, staffH, initialBeats);
   }
 }
 
-function drawTimeSignature(canvas: PdfPageCanvas, centerX: number, staffTopY: number, beats: number): void {
-  canvas.drawRect(centerX - 5.5, staffTopY + 3, 11, STAFF_HEIGHT - 6, { fill: WHITE });
-  canvas.drawText(String(beats), centerX, staffTopY + 17.2, {
+function drawTimeSignature(
+  canvas: PdfPageCanvas,
+  centerX: number,
+  staffTopY: number,
+  staffH: number,
+  beats: number,
+): void {
+  const midY = staffTopY + staffH / 2;
+  canvas.drawRect(centerX - 5.5, midY - 14.5, 11, 29, { fill: WHITE });
+  canvas.drawText(String(beats), centerX, midY - 1.3, {
     font: 'F5',
     size: 14,
     color: INK_DARK,
     align: 'center',
   });
-  canvas.drawText('4', centerX, staffTopY + 31.4, {
+  canvas.drawText('4', centerX, midY + 12.9, {
     font: 'F5',
     size: 14,
     color: INK_DARK,
@@ -112,6 +126,7 @@ function drawTimeSignature(canvas: PdfPageCanvas, centerX: number, staffTopY: nu
 function renderMeasure(
   canvas: PdfPageCanvas,
   laidOut: LaidOutBar,
+  stringCount: number,
   barX: number,
   topY: number,
   headerH: number,
@@ -123,7 +138,7 @@ function renderMeasure(
 
   drawMeasureHeader(canvas, bar, barX, topY + headerH - 3);
   if (showTimeSignature) {
-    drawTimeSignature(canvas, barX + 9, staffTopY, bar.beats ?? 4);
+    drawTimeSignature(canvas, barX + 9, staffTopY, staffBottomY - staffTopY, bar.beats ?? 4);
   }
 
   const contentLeft = barX + BAR_INNER_PAD_X + (showTimeSignature ? TIME_SIG_INSET : 0);
@@ -131,9 +146,9 @@ function renderMeasure(
   const stepWidth = contentWidth / Math.max(1, bar.columns.length);
   const stepX = (step: number) => contentLeft + (step + 0.5) * stepWidth;
 
-  drawTieArcs(canvas, bar, nextBarFirstCol, barX, barRightX, staffTopY, stepX);
+  drawTieArcs(canvas, bar, nextBarFirstCol, stringCount, barX, barRightX, staffTopY, stepX);
   drawArticulations(canvas, computeMeasureArticulations(bar), staffTopY, stepX, stepWidth);
-  drawFretNumbers(canvas, bar, staffTopY, stepX, stepWidth);
+  drawFretNumbers(canvas, bar, stringCount, staffTopY, stepX, stepWidth);
   drawMeasureRhythmAndPalmMute(
     canvas,
     bar,
@@ -200,6 +215,7 @@ function drawRightBarline(
 function drawFretNumbers(
   canvas: PdfPageCanvas,
   bar: TabBar,
+  stringCount: number,
   staffTopY: number,
   stepX: (step: number) => number,
   stepWidth: number,
@@ -211,6 +227,7 @@ function drawFretNumbers(
     const x = stepX(i);
 
     for (const note of col.notes) {
+      if (note.stringIndex < 0 || note.stringIndex >= stringCount) continue;
       const lineY = staffTopY + note.stringIndex * STRING_SPACING;
       const label = note.tied ? `(${note.fret})` : String(note.fret);
       const baseSize = note.tied ? (isCompactGrid ? 5.8 : 6.8) : isCompactGrid ? 6.8 : 7.6;
@@ -236,12 +253,13 @@ function drawTieArcs(
   canvas: PdfPageCanvas,
   bar: TabBar,
   nextBarFirstCol: TabBar['columns'][number] | undefined,
+  stringCount: number,
   barX: number,
   barRightX: number,
   staffTopY: number,
   stepX: (step: number) => number,
 ): void {
-  const arcs = computeTieArcs(bar, nextBarFirstCol);
+  const arcs = computeTieArcs(bar, nextBarFirstCol, stringCount);
   for (const arc of arcs) {
     const y = staffTopY + arc.stringIndex * STRING_SPACING - 2.6;
     if (arc.kind === 'incoming') {

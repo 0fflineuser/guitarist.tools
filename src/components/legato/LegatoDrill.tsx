@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
-import { STRING_LABELS } from '../../domain/music';
+import { getTuningStringLabels } from '../../domain/tuning';
 import {
   buildLegatoSteps,
   getLegatoDrillSpec,
@@ -14,6 +14,7 @@ import { getGuitarDiSampleBank } from '../../audio/guitarSampleBank';
 import { synthesizeGuitarPluckBuffer } from '../../audio/pedalboardGraph';
 import { getRuntimeCapabilities } from '../../audio/runtimeCapabilities';
 import { useLivePitch } from '../../state/useLivePitch';
+import { usePractice } from '../../state/store';
 import { Badge, Card } from '../ui/Primitives';
 import { LegatoTabSheet } from './LegatoTabSheet';
 import styles from './LegatoDrill.module.css';
@@ -133,6 +134,9 @@ async function playLegatoPreview(steps: readonly LegatoStep[], bpm: number): Pro
  * while auditing pick-discipline via sub-ms CoreAudio pick onset detection.
  */
 export function LegatoDrill() {
+  const { data } = usePractice();
+  const guitarTuning = data.guitarTuning;
+  const stringLabels = useMemo(() => getTuningStringLabels(guitarTuning), [guitarTuning]);
   const [drillId, setDrillId] = useState<LegatoDrillId>('hammer-climb');
   const [baseFret, setBaseFret] = useState<number>(7);
   const [singleStringIdx, setSingleStringIdx] = useState<number>(2); // G string
@@ -140,10 +144,11 @@ export function LegatoDrill() {
   const [progress, setProgress] = useState<LegatoProgressSnapshot>(INITIAL_PROGRESS);
   const [announcement, setAnnouncement] = useState('');
 
+  const safeStringIdx = Math.min(guitarTuning.stringCount - 1, singleStringIdx);
   const spec = getLegatoDrillSpec(drillId);
   const steps = useMemo(
-    () => buildLegatoSteps(drillId, baseFret, singleStringIdx),
-    [drillId, baseFret, singleStringIdx],
+    () => buildLegatoSteps(drillId, baseFret, safeStringIdx, guitarTuning),
+    [drillId, baseFret, safeStringIdx, guitarTuning],
   );
 
   const trackerRef = useRef<LegatoSessionTracker>(new LegatoSessionTracker(steps));
@@ -283,11 +288,11 @@ export function LegatoDrill() {
                 <select
                   id={stringSelectId}
                   className={styles.compactSelect}
-                  value={singleStringIdx}
+                  value={safeStringIdx}
                   onChange={(e) => handleChangeString(Number(e.target.value))}
                 >
-                  {STRING_LABELS.map((label, idx) => (
-                    <option key={label} value={idx}>
+                  {stringLabels.map((label, idx) => (
+                    <option key={`${idx}-${label}`} value={idx}>
                       {label} (string {idx + 1})
                     </option>
                   ))}
@@ -338,6 +343,7 @@ export function LegatoDrill() {
           steps={steps}
           cursor={progress.cursor}
           repickedIndices={repickedSet}
+          tuning={guitarTuning}
           onPreviewStep={(step) => void playLegatoStepNote(step)}
         />
 

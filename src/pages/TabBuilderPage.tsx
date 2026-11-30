@@ -9,10 +9,14 @@ import {
   moveTabInLibrary,
   type TabFolder,
 } from '../domain/tabBuilder';
+import { recomputeBarsMidiForTuning } from '../domain/tabModel';
+import { formatTuningShortName, normalizeGuitarTuning, type GuitarTuningConfig } from '../domain/tuning';
 import { exportTabDocumentToPdf } from '../domain/pdf/exportTabPdf';
 import { customTabToPdfDocument } from '../domain/pdf/types';
+import { usePractice } from '../state/store';
 import { useTabLibrary } from '../state/tabLibraryDb';
 import { Badge, Button, Card } from '../components/ui/Primitives';
+import { TabTuningControl } from '../components/tabs/TabTuningControl';
 import { FolderTreeSidebar, type DriveViewTarget } from '../components/tabBuilder/FolderTreeSidebar';
 import {
   canAcceptDrop,
@@ -38,6 +42,7 @@ function formatFolderPath(folders: readonly TabFolder[], folderId: string | null
 
 export default function TabBuilderPage() {
   const [searchParams, setSearchParams] = useSearchParams();
+  const { data } = usePractice();
   const { library, commit, upsertTab, deleteTab, upsertFolder } = useTabLibrary();
 
   const editingTabId = searchParams.get('tab');
@@ -89,7 +94,7 @@ export default function TabBuilderPage() {
   const closeEditor = () => setSearchParams({}, { replace: false });
 
   const handleCreateTab = () => {
-    const fresh = createBlankTabDocument('Untitled Riff', currentFolderId, 120);
+    const fresh = createBlankTabDocument('Untitled Riff', currentFolderId, 120, data.guitarTuning);
     upsertTab(fresh);
     openTabInEditor(fresh.id);
   };
@@ -206,6 +211,15 @@ export default function TabBuilderPage() {
 
   // Full-width Guitar-Pro-style Tab Editor view
   if (activeTab) {
+    const activeTabTuning = normalizeGuitarTuning(activeTab.tuning);
+    const handleChangeActiveTabTuning = (nextTuning: GuitarTuningConfig) => {
+      upsertTab({
+        ...activeTab,
+        tuning: nextTuning,
+        bars: recomputeBarsMidiForTuning(activeTab.bars, nextTuning),
+      });
+    };
+
     return (
       <div className={styles.page}>
         <header className={styles.editorHeader}>
@@ -231,6 +245,8 @@ export default function TabBuilderPage() {
           </div>
 
           <div className={styles.editorHeaderRight}>
+            <TabTuningControl value={activeTabTuning} onChange={handleChangeActiveTabTuning} />
+
             <label className={styles.folderPickerLabel}>
               <span>Folder</span>
               <select
@@ -271,6 +287,7 @@ export default function TabBuilderPage() {
         <TabBuilderEditor
           bars={activeTab.bars}
           bpm={activeTab.bpm}
+          tuning={activeTabTuning}
           onChangeBars={(bars) => upsertTab({ ...activeTab, bars })}
           onChangeBpm={(bpm) => upsertTab({ ...activeTab, bpm })}
         />
@@ -488,6 +505,9 @@ export default function TabBuilderPage() {
                           <div className={styles.tabCardBadges}>
                             <Badge tone="neutral">{doc.bars.length} bars</Badge>
                             <Badge tone="neutral">{doc.bpm} BPM</Badge>
+                            {doc.tuning && (doc.tuning.stringCount !== 6 || doc.tuning.presetId !== '6-standard') && (
+                              <Badge tone="accent">{formatTuningShortName(normalizeGuitarTuning(doc.tuning))}</Badge>
+                            )}
                           </div>
                           <button
                             type="button"

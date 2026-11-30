@@ -1,17 +1,24 @@
 import { useState } from 'react';
 import type { CompletionMode, ScaleType, Subdivision, WorkoutBlock } from '../../domain/types';
 import { NOTES, SCALE_DEFINITIONS, SHAPES } from '../../domain/music';
-import { parseAsciiTabToBars, type TabBar } from '../../domain/tabModel';
+import { parseAsciiTabToBars, recomputeBarsMidiForTuning, type TabBar } from '../../domain/tabModel';
+import {
+  DEFAULT_GUITAR_TUNING_CONFIG,
+  formatTuningSummary,
+  normalizeGuitarTuning,
+  type GuitarTuningConfig,
+} from '../../domain/tuning';
 import { exportTabDocumentToPdf } from '../../domain/pdf/exportTabPdf';
-import { DEFAULT_GUITAR_TUNING } from '../../domain/pdf/types';
 import {
   createEmptyBar,
   createUid,
   getFolderBreadcrumbs,
   tabBarsToAsciiSnippet,
 } from '../../domain/tabBuilder';
+import { usePractice } from '../../state/store';
 import { useTabLibrary } from '../../state/tabLibraryDb';
 import { Button, ModalDialog } from '../ui/Primitives';
+import { TabTuningControl } from '../tabs/TabTuningControl';
 import { TabBuilderEditor } from '../tabBuilder/TabBuilderEditor';
 import styles from './BlockEditorModal.module.css';
 
@@ -21,15 +28,27 @@ export interface BlockEditorModalProps {
   onSave: (updated: WorkoutBlock) => void;
 }
 
-function initializeBlockBars(block: WorkoutBlock | null): TabBar[] {
+function initializeBlockBars(block: WorkoutBlock | null, tuning: GuitarTuningConfig): TabBar[] {
   if (block?.tabBars && block.tabBars.length > 0) {
     return block.tabBars;
   }
   if (block?.tab && block.tab.trim().length > 0) {
-    const parsed = parseAsciiTabToBars(block.tab);
+    const parsed = parseAsciiTabToBars(block.tab, tuning);
     if (parsed.length > 0) return parsed;
   }
   return [createEmptyBar(0, 4, 16), createEmptyBar(1, 4, 16)];
+}
+
+function resolveInitialBlockTuning(
+  block: WorkoutBlock | null,
+  globalTuning: GuitarTuningConfig,
+): GuitarTuningConfig {
+  if (block?.tabTuning) return normalizeGuitarTuning(block.tabTuning);
+  // Existing 6-string ASCII/structured blocks without explicit tuning default to 6-string Standard E
+  if ((block?.tabBars && block.tabBars.length > 0) || (block?.tab && block.tab.trim().length > 0)) {
+    return DEFAULT_GUITAR_TUNING_CONFIG;
+  }
+  return normalizeGuitarTuning(globalTuning);
 }
 
 function hasAnyNotes(bars: readonly TabBar[]): boolean {
@@ -41,6 +60,7 @@ function hasAnyNotes(bars: readonly TabBar[]): boolean {
  * powered by the interactive Guitar-Pro-style Tab Builder + IndexedDB My Tabs library picker.
  */
 export function BlockEditorModal({ block, onClose, onSave }: BlockEditorModalProps) {
+  const { data } = usePractice();
   const { library, upsertTab } = useTabLibrary();
 
   const [title, setTitle] = useState(block?.title ?? '');
@@ -55,11 +75,22 @@ export function BlockEditorModal({ block, onClose, onSave }: BlockEditorModalPro
   const [showBluesNote, setShowBluesNote] = useState(block?.caged?.showBluesNote ?? false);
   const [cuesText, setCuesText] = useState((block?.cues ?? []).join('\n'));
 
-  const [tabBars, setTabBars] = useState<TabBar[]>(() => initializeBlockBars(block));
+  const [tabTuning, setTabTuning] = useState<GuitarTuningConfig>(() =>
+    resolveInitialBlockTuning(block, data.guitarTuning),
+  );
+  const [tabBars, setTabBars] = useState<TabBar[]>(() =>
+    initializeBlockBars(block, resolveInitialBlockTuning(block, data.guitarTuning)),
+  );
   const [linkedTabId, setLinkedTabId] = useState<string>(block?.tabId ?? '');
   const [savedToast, setSavedToast] = useState<string | null>(null);
 
   if (!block) return null;
+
+  const handleChangeTabTuning = (nextTuning: GuitarTuningConfig) => {
+    setTabTuning(nextTuning);
+    setTabBars((prev) => recomputeBarsMidiForTuning(prev, nextTuning));
+    if (savedToast) setSavedToast(null);
+  };
 
   const handleLoadFromLibrary = (tabId: string) => {
     setLinkedTabId(tabId);
@@ -67,6 +98,7 @@ export function BlockEditorModal({ block, onClose, onSave }: BlockEditorModalPro
     if (!tabId) return;
     const found = library.tabs.find((t) => t.id === tabId);
     if (!found) return;
+    setTabTuning(normalizeGuitarTuning(found.tuning));
     setTabBars(found.bars);
     setDefaultBpm(found.bpm);
     if (!title.trim() || title === 'Custom Technique Drill') {
@@ -84,6 +116,7 @@ export function BlockEditorModal({ block, onClose, onSave }: BlockEditorModalPro
       artist: existing?.artist ?? 'Routine Builder',
       folderId: existing?.folderId ?? null,
       bpm: defaultBpm,
+      tuning: tabTuning,
       bars: tabBars,
       starred: existing?.starred,
       createdAt: existing?.createdAt ?? now,
@@ -121,7 +154,8 @@ export function BlockEditorModal({ block, onClose, onSave }: BlockEditorModalPro
           : block.caged,
       cues: cues.length > 0 ? cues : ['Focus on relaxed hands and clean timing.'],
       tabBars: hasNotes ? tabBars : undefined,
-      tab: hasNotes ? tabBarsToAsciiSnippet(tabBars) : undefined,
+      tabTuning: hasNotes ? tabTuning : undefined,
+      tab: hasNotes ? tabBarsToAsciiSnippet(tabBars, tabTuning) : undefined,
       tabId: linkedTabId || undefined,
     });
   };
@@ -264,6 +298,8 @@ export function BlockEditorModal({ block, onClose, onSave }: BlockEditorModalPro
           </div>
 
           <div className={styles.tabLibraryControls}>
+            <TabTuningControl value={tabTuning} onChange={handleChangeTabTuning} />
+
             <select
               className={styles.librarySelect}
               value={linkedTabId}
@@ -301,10 +337,18 @@ export function BlockEditorModal({ block, onClose, onSave }: BlockEditorModalPro
                 void exportTabDocumentToPdf({
                   title: title.trim() || block.title || 'Exercise Tab',
                   subtitle: block.subtitle,
-                  tuning: DEFAULT_GUITAR_TUNING,
+                  tuning: formatTuningSummary(tabTuning),
+                  guitarTuning: tabTuning,
                   bpm: defaultBpm,
                   notes: cues,
-                  tracks: [{ name: title.trim() || block.title || 'Exercise Tab', bpm: defaultBpm, bars: tabBars }],
+                  tracks: [
+                    {
+                      name: title.trim() || block.title || 'Exercise Tab',
+                      bpm: defaultBpm,
+                      guitarTuning: tabTuning,
+                      bars: tabBars,
+                    },
+                  ],
                 });
               }}
             >
@@ -337,6 +381,7 @@ export function BlockEditorModal({ block, onClose, onSave }: BlockEditorModalPro
         <TabBuilderEditor
           bars={tabBars}
           bpm={defaultBpm}
+          tuning={tabTuning}
           compact
           onChangeBars={(next) => {
             setTabBars(next);

@@ -16,6 +16,7 @@ from app.errors import FileTooLargeError
 from app.models import (
     BeatMap,
     BeatMapOverridesPatch,
+    JobMetadataPatch,
     JobRecord,
     JobStatus,
     OutputFormat,
@@ -94,6 +95,11 @@ def build_jobs_router(
     def get_job(job_id: str) -> JobRecord:
         """Return the current state and stems of a single job."""
         return store.get_job(job_id)
+
+    @router.patch("/jobs/{job_id}", response_model=JobRecord)
+    def update_job_metadata(job_id: str, patch: JobMetadataPatch) -> JobRecord:
+        """Update user-editable song title, artist, and album metadata for a track."""
+        return store.update_job_metadata(job_id, patch)
 
     @router.delete("/jobs/{job_id}", status_code=status.HTTP_204_NO_CONTENT)
     def delete_job(job_id: str) -> None:

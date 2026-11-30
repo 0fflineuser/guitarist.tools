@@ -349,7 +349,7 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    block-size: calc(6 * var(--staff-row));
+    block-size: calc(var(--string-count, 6) * var(--staff-row));
   }
 
   /* Left outer vertical barline spanning strictly from string 1 center to string 6 center */
@@ -542,7 +542,7 @@
     position: relative;
     display: flex;
     flex-direction: column;
-    block-size: calc(6 * var(--staff-row));
+    block-size: calc(var(--string-count, 6) * var(--staff-row));
     padding-inline: 0.35rem;
   }
 

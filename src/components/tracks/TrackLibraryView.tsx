@@ -1,4 +1,5 @@
 import { formatTrackFileSize, formatTrackTime } from '../../tracks/audioWaveforms';
+import { getTrackDisplayMetadata } from '../../tracks/trackMetadata';
 import type { TrackJobRecord } from '../../tracks/types';
 import { Badge, Button, Card } from '../ui/Primitives';
 import { TrackArtwork } from './TrackArtwork';
@@ -10,6 +11,7 @@ interface TrackLibraryViewProps {
   readonly isEngineReady: boolean;
   readonly onAddNewTrack: () => void;
   readonly onOpenTrack: (jobId: string) => void;
+  readonly onContextMenuTrack: (job: TrackJobRecord, x: number, y: number) => void;
   readonly onRequestDeleteJob: (job: TrackJobRecord) => void;
 }
 
@@ -44,6 +46,7 @@ export function TrackLibraryView({
   isEngineReady,
   onAddNewTrack,
   onOpenTrack,
+  onContextMenuTrack,
   onRequestDeleteJob,
 }: TrackLibraryViewProps) {
   if (jobs.length === 0) {
@@ -79,7 +82,9 @@ export function TrackLibraryView({
           <h2 className={styles.listHeading}>Extracted Tracks</h2>
           <Badge tone="neutral">{jobs.length} {jobs.length === 1 ? 'song' : 'songs'}</Badge>
         </div>
-        <span className={styles.listHint}>Select any track to open its full-screen stem mixer &amp; timeline</span>
+        <span className={styles.listHint}>
+          Click any track to open full-screen · Right-click to edit song &amp; artist metadata
+        </span>
       </div>
 
       <div className={styles.columnHeader} aria-hidden="true">
@@ -95,6 +100,8 @@ export function TrackLibraryView({
           const isCompleted = job.status === 'completed';
           const isFailed = job.status === 'failed';
           const totalBytes = computeTotalBytes(job);
+          const meta = getTrackDisplayMetadata(job);
+          const artistAlbum = [meta.artist, meta.album].filter(Boolean).join(' · ');
           const bpmText =
             job.median_bpm && job.median_bpm > 0
               ? `${Math.round(job.median_bpm)} BPM${
@@ -105,7 +112,23 @@ export function TrackLibraryView({
                 : '—';
 
           return (
-            <li key={job.id} className={styles.trackRow}>
+            <li
+              key={job.id}
+              className={styles.trackRow}
+              onContextMenu={(event) => {
+                event.preventDefault();
+                if (event.clientX === 0 && event.clientY === 0) {
+                  const rect = event.currentTarget.getBoundingClientRect();
+                  onContextMenuTrack(job, rect.left + 32, rect.top + rect.height / 2);
+                }
+              }}
+              onPointerUp={(event) => {
+                if (event.button === 2 || (event.ctrlKey && event.button === 0)) {
+                  event.preventDefault();
+                  onContextMenuTrack(job, event.clientX, event.clientY);
+                }
+              }}
+            >
               <button
                 type="button"
                 className={styles.trackOpenBtn}
@@ -119,7 +142,8 @@ export function TrackLibraryView({
                     size="lg"
                   />
                   <div className={styles.trackTitleCol}>
-                    <span className={styles.trackName}>{job.original_filename}</span>
+                    <span className={styles.trackName}>{meta.title}</span>
+                    {artistAlbum && <span className={styles.trackArtist}>{artistAlbum}</span>}
                     <div className={styles.trackSubRow}>
                       {isCompleted ? (
                         <Badge tone="success">Ready</Badge>

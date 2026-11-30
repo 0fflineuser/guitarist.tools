@@ -1,4 +1,5 @@
 import type { TabLibraryState } from './tabBuilder';
+import { normalizeGuitarTuning } from './tuning';
 import type { PracticeData } from './types';
 
 export interface BackupEnvelope {
@@ -79,6 +80,7 @@ export function parseBackup(raw: string, fallback: PracticeData): BackupParseRes
       payload.metronomeSound === 'synth' || payload.metronomeSound === 'cowbell'
         ? payload.metronomeSound
         : 'woodblock',
+    guitarTuning: normalizeGuitarTuning(payload.guitarTuning ?? fallback.guitarTuning),
   };
 
   const tabLibrary = parseOptionalTabLibrary(record.tabLibrary);

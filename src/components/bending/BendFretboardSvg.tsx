@@ -1,19 +1,30 @@
-import { STRING_LABELS } from '../../domain/music';
+import {
+  DEFAULT_GUITAR_TUNING_CONFIG,
+  getTuningStringLabels,
+  type GuitarTuningConfig,
+} from '../../domain/tuning';
 import type { BendLiveZone, BendPrompt } from '../../domain/bending';
 import styles from './BendingDrill.module.css';
 
 interface BendFretboardSvgProps {
   prompt: BendPrompt;
   zone: BendLiveZone;
+  tuning?: GuitarTuningConfig;
 }
 
 const FRET_INLAYS = new Set([3, 5, 7, 9, 12, 15, 17, 19]);
 
 /**
- * Crisp 6-string fretboard window showing the exact starting fret, bend arrow,
+ * Crisp 6-, 7-, or 8-string fretboard window showing the exact starting fret, bend arrow,
  * and (in Unison mode) stationary anchor fret for the current bend prompt.
  */
-export function BendFretboardSvg({ prompt, zone }: BendFretboardSvgProps) {
+export function BendFretboardSvg({
+  prompt,
+  zone,
+  tuning = DEFAULT_GUITAR_TUNING_CONFIG,
+}: BendFretboardSvgProps) {
+  const stringLabels = getTuningStringLabels(tuning);
+  const stringCount = stringLabels.length;
   const minRelevantFret = Math.min(prompt.bendFret, prompt.anchorFret ?? prompt.bendFret);
   const maxRelevantFret = Math.max(prompt.bendFret, prompt.anchorFret ?? prompt.bendFret);
   const startFret = Math.max(1, minRelevantFret - 2);
@@ -27,7 +38,7 @@ export function BendFretboardSvg({ prompt, zone }: BendFretboardSvgProps) {
   const cellW = 54;
   const rowH = 22;
   const boardW = fretCount * cellW;
-  const boardH = 5 * rowH;
+  const boardH = (stringCount - 1) * rowH;
   const viewW = padLeft + boardW + padRight;
   const viewH = padTop + boardH + padBottom;
 
@@ -105,11 +116,11 @@ export function BendFretboardSvg({ prompt, zone }: BendFretboardSvgProps) {
         );
       })}
 
-      {/* 6 horizontal strings (high e at top -> low E at bottom) */}
-      {STRING_LABELS.map((name, sIdx) => {
+      {/* Horizontal strings (high 1st string at top -> lowest bass string at bottom) */}
+      {stringLabels.map((name, sIdx) => {
         const y = stringY(sIdx);
         return (
-          <g key={name}>
+          <g key={`${sIdx}-${name}`}>
             <text x={padLeft - 14} y={y + 4} textAnchor="middle" className={styles.stringLabel}>
               {name}
             </text>
