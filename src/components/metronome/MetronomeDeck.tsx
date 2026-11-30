@@ -200,7 +200,7 @@ export function MetronomeDeck({
       <div className={styles.actionsRow}>
         <Button
           variant="primary"
-          size="lg"
+          size="md"
           icon={isPlaying ? 'stop' : 'play_arrow'}
           className={styles.playBtn}
           onClick={togglePlay}
@@ -208,14 +208,14 @@ export function MetronomeDeck({
           {isPlaying ? 'Stop Click' : 'Start Click'}
         </Button>
 
-        <Button variant="secondary" size="lg" icon="touch_app" onClick={handleTap}>
+        <Button variant="secondary" size="md" icon="touch_app" onClick={handleTap}>
           Tap
         </Button>
 
         {onLogBpm && (
           <Button
             variant={justLogged ? 'primary' : 'secondary'}
-            size="lg"
+            size="md"
             icon={justLogged ? 'check' : 'bookmark_add'}
             onClick={handleLogClick}
           >

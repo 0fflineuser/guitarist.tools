@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  getMetronomeClicksForStep,
   resolvePlayStartPos,
   resolveSeekWithLoop,
   type TabLoopRange,
@@ -83,5 +84,44 @@ describe('resolvePlayStartPos', () => {
       bar: 0,
       step: 0,
     });
+  });
+});
+
+describe('getMetronomeClicksForStep', () => {
+  const collectBarClicks = (stepsPerBar: number, clicksPerBar: number) => {
+    const fired: Array<{ step: number; fracInStep: number; isAccent: boolean; beatNumber: number }> = [];
+    for (let s = 0; s < stepsPerBar; s++) {
+      for (const c of getMetronomeClicksForStep(s, stepsPerBar, clicksPerBar)) {
+        fired.push({ step: s, ...c });
+      }
+    }
+    return fired;
+  };
+
+  it('schedules exact configured click count per bar across 1, 2, 3, 4, 6, and 8 beats', () => {
+    const fourOn16 = collectBarClicks(16, 4);
+    expect(fourOn16.map((c) => c.step)).toEqual([0, 4, 8, 12]);
+    expect(fourOn16[0]!.isAccent).toBe(true);
+    expect(fourOn16.slice(1).every((c) => !c.isAccent)).toBe(true);
+
+    const twoOn16 = collectBarClicks(16, 2);
+    expect(twoOn16.map((c) => c.step)).toEqual([0, 8]);
+
+    const oneOn16 = collectBarClicks(16, 1);
+    expect(oneOn16.map((c) => c.step)).toEqual([0]);
+
+    const eightOn16 = collectBarClicks(16, 8);
+    expect(eightOn16.map((c) => c.step)).toEqual([0, 2, 4, 6, 8, 10, 12, 14]);
+
+    // Non-power-of-two click counts (e.g., 3 or 6 beats across a 16-step bar) schedule exact count with sub-step offsets
+    const threeOn16 = collectBarClicks(16, 3);
+    expect(threeOn16).toHaveLength(3);
+    expect(threeOn16[0]!.step).toBe(0);
+    expect(threeOn16[1]!.step).toBe(5);
+    expect(threeOn16[1]!.fracInStep).toBeCloseTo(1 / 3, 5);
+
+    // Dense clicks (e.g. 16 clicks on an 8-step bar) emit multiple sub-step clicks per step cleanly
+    const sixteenOn8 = collectBarClicks(8, 16);
+    expect(sixteenOn8).toHaveLength(16);
   });
 });

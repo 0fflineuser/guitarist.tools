@@ -6,7 +6,7 @@ import styles from './Fretboard.module.css';
 const STRINGS = [0, 1, 2, 3, 4, 5] as const;
 const STRING_LABELS = ['e', 'B', 'G', 'D', 'A', 'E'] as const;
 const SINGLE_DOTS = new Set([3, 5, 7, 9, 15, 17, 19, 21]);
-const FRET_WIDTH_PX = 50;
+const FRET_WIDTH_PX = 38;
 
 export interface FretboardProps {
   getNote: FretNoteGetter;

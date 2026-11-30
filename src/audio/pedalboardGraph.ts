@@ -279,40 +279,48 @@ function buildPedalNodes(ctx: AudioContext, pedal: PedalInstance): NodeChainPair
       const tone = (p.tone ?? 65) / 100;
       const level = (p.level ?? 70) / 100;
 
-      // Iconic TS808 low-cut + mid-focus tighten before NAM (clean tightener at low drive, warm clip at high drive)
-      const hp = ctx.createBiquadFilter();
-      hp.type = 'highpass';
-      hp.frequency.value = 210;
+      // Authentic TS808 pre-boost voicing: 85 Hz sub-rumble cut + gentle 6 dB/oct-style low-shelf tighten
+      // (preserves 82 Hz low-E & 145 Hz palm-mute chest punch) + classic 740 Hz midrange focus
+      const subHp = ctx.createBiquadFilter();
+      subHp.type = 'highpass';
+      subHp.frequency.value = 85;
+      subHp.Q.value = 0.71;
+      const lowShelf = ctx.createBiquadFilter();
+      lowShelf.type = 'lowshelf';
+      lowShelf.frequency.value = 220;
+      lowShelf.gain.value = -4.2;
       const midHump = ctx.createBiquadFilter();
       midHump.type = 'peaking';
-      midHump.frequency.value = 780;
-      midHump.Q.value = 1.1;
-      midHump.gain.value = 3.5 + drive * 3.0;
+      midHump.frequency.value = 740;
+      midHump.Q.value = 1.05;
+      midHump.gain.value = 3.2 + drive * 2.8;
       const preGain = ctx.createGain();
-      preGain.gain.value = 1.0 + drive * 2.6;
+      preGain.gain.value = 0.95 + drive * 2.4;
       const shaper = ctx.createWaveShaper();
-      shaper.curve = makeClippingCurve(0.8 + drive * 8.5, 0.08, false);
+      shaper.curve = makeClippingCurve(0.65 + drive * 8.0, 0.08, false);
       shaper.oversample = '2x';
       const toneLp = ctx.createBiquadFilter();
       toneLp.type = 'lowpass';
-      toneLp.frequency.value = 2400 + tone * 5200;
+      toneLp.frequency.value = 2800 + tone * 5200;
       const out = ctx.createGain();
-      out.gain.value = 0.55 + level * 0.72;
+      out.gain.value = 0.62 + level * 0.68;
 
-      hp.connect(midHump);
+      subHp.connect(lowShelf);
+      lowShelf.connect(midHump);
       midHump.connect(preGain);
       preGain.connect(shaper);
       shaper.connect(toneLp);
       toneLp.connect(out);
       cleanups.push(() => {
-        hp.disconnect();
+        subHp.disconnect();
+        lowShelf.disconnect();
         midHump.disconnect();
         preGain.disconnect();
         shaper.disconnect();
         toneLp.disconnect();
         out.disconnect();
       });
-      return { input: hp, output: out, dispose };
+      return { input: subHp, output: out, dispose };
     }
 
     case 'klon': {
@@ -555,6 +563,79 @@ function buildPedalNodes(ctx: AudioContext, pedal: PedalInstance): NodeChainPair
   }
 }
 
+/**
+ * Shapes the raw dry electric guitar DI with authentic passive magnetic pickup RLC inductance
+ * and calibrated output drive before hitting pedals and Neural Amp Modeler.
+ */
+function buildPickupVoicingNodes(ctx: AudioContext, pickup: GuitarPickupId): NodeChainPair {
+  const nodes: AudioNode[] = [];
+  const trim = ctx.createGain();
+
+  if (pickup === 'humbucker-bridge') {
+    const body = ctx.createBiquadFilter();
+    body.type = 'peaking';
+    body.frequency.value = 235;
+    body.Q.value = 0.9;
+    body.gain.value = 2.0;
+
+    const resonance = ctx.createBiquadFilter();
+    resonance.type = 'peaking';
+    resonance.frequency.value = 2650;
+    resonance.Q.value = 1.35;
+    resonance.gain.value = 2.2;
+
+    const coilLp = ctx.createBiquadFilter();
+    coilLp.type = 'lowpass';
+    coilLp.frequency.value = 5100;
+    coilLp.Q.value = 0.85;
+
+    trim.gain.value = 1.38; // Hotter passive bridge humbucker output (+2.8 dB)
+    nodes.push(body, resonance, coilLp, trim);
+  } else if (pickup === 'humbucker-neck') {
+    const warmth = ctx.createBiquadFilter();
+    warmth.type = 'peaking';
+    warmth.frequency.value = 310;
+    warmth.Q.value = 0.85;
+    warmth.gain.value = 2.4;
+
+    const coilLp = ctx.createBiquadFilter();
+    coilLp.type = 'lowpass';
+    coilLp.frequency.value = 2250;
+    coilLp.Q.value = 1.15;
+
+    trim.gain.value = 1.24;
+    nodes.push(warmth, coilLp, trim);
+  } else {
+    // Crisp bridge/middle single-coil sparkle
+    const chime = ctx.createBiquadFilter();
+    chime.type = 'peaking';
+    chime.frequency.value = 4100;
+    chime.Q.value = 1.1;
+    chime.gain.value = 1.6;
+
+    trim.gain.value = 1.0;
+    nodes.push(chime, trim);
+  }
+
+  for (let i = 0; i < nodes.length - 1; i++) {
+    nodes[i]!.connect(nodes[i + 1]!);
+  }
+
+  return {
+    input: nodes[0]!,
+    output: nodes[nodes.length - 1]!,
+    dispose: () => {
+      for (const n of nodes) {
+        try {
+          n.disconnect();
+        } catch {
+          // Ignore
+        }
+      }
+    },
+  };
+}
+
 function buildNamPostEqAndCabNodes(
   ctx: AudioContext,
   nam: NamConfig,
@@ -587,27 +668,27 @@ function buildNamPostEqAndCabNodes(
     conv.normalize = true;
     conv.buffer = decodedIrBuffer;
 
-    // Studio cab-mic cleanup: remove sub-85 Hz rumble & 260 Hz cab boxiness, lift 2.9 kHz pick definition
+    // Subtle studio cab-mic polish: tighten sub-82 Hz rumble & 250 Hz boxiness, lift 3.0 kHz clarity
     const cabHp = ctx.createBiquadFilter();
     cabHp.type = 'highpass';
-    cabHp.frequency.value = 85;
+    cabHp.frequency.value = 82;
     cabHp.Q.value = 0.71;
 
     const mudCut = ctx.createBiquadFilter();
     mudCut.type = 'peaking';
-    mudCut.frequency.value = 260;
-    mudCut.Q.value = 1.1;
-    mudCut.gain.value = -2.6;
+    mudCut.frequency.value = 250;
+    mudCut.Q.value = 1.05;
+    mudCut.gain.value = -1.6;
 
     const presence = ctx.createBiquadFilter();
     presence.type = 'peaking';
-    presence.frequency.value = 2900;
+    presence.frequency.value = 3000;
     presence.Q.value = 0.85;
-    presence.gain.value = 2.0;
+    presence.gain.value = 1.2;
 
     const cabLp = ctx.createBiquadFilter();
     cabLp.type = 'lowpass';
-    cabLp.frequency.value = 8400;
+    cabLp.frequency.value = 8600;
     cabLp.Q.value = 0.71;
 
     nodes.push(conv, cabHp, mudCut, presence, cabLp);
@@ -662,6 +743,8 @@ export class PedalboardAudioChain {
   constructor(ctx: AudioContext) {
     this.ctx = ctx;
     this.input = ctx.createGain();
+    this.input.channelCount = 2;
+    this.input.channelCountMode = 'explicit';
     this.namController = new NamNodeController(ctx);
     this.limiter = ctx.createDynamicsCompressor();
     this.limiter.threshold.value = -3;
@@ -696,6 +779,9 @@ export class PedalboardAudioChain {
     this.teardownChain();
 
     const stages: NodeChainPair[] = [];
+
+    // 0. Passive Magnetic Pickup RLC Voicing & DI Calibration
+    stages.push(buildPickupVoicingNodes(this.ctx, board.pickup));
 
     // 1. Pre-Amp Pedals (in exact signal-chain order)
     for (const pedal of board.pedals) {

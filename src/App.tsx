@@ -9,6 +9,7 @@ const TabsPage = lazy(() => import('./pages/TabsPage'));
 const SessionPage = lazy(() => import('./pages/SessionPage'));
 const CurriculumPage = lazy(() => import('./pages/CurriculumPage'));
 const WorkoutsPage = lazy(() => import('./pages/WorkoutsPage'));
+const TabBuilderPage = lazy(() => import('./pages/TabBuilderPage'));
 const ToolsPage = lazy(() => import('./pages/ToolsPage'));
 const SettingsPage = lazy(() => import('./pages/SettingsPage'));
 
@@ -26,6 +27,7 @@ export function App() {
             <Route path="/session/:workoutId" element={<SessionPage />} />
             <Route path="/curriculum" element={<CurriculumPage />} />
             <Route path="/workouts" element={<WorkoutsPage />} />
+            <Route path="/tab-builder" element={<TabBuilderPage />} />
             <Route path="/tools" element={<ToolsPage />} />
             <Route path="/settings" element={<SettingsPage />} />
             <Route path="*" element={<Navigate to="/" replace />} />

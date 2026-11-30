@@ -16,9 +16,8 @@
   .kicker {
     font-size: var(--text-xs);
     font-family: var(--font-mono);
-    text-transform: uppercase;
-    letter-spacing: 0.06em;
-    color: var(--text-secondary);
+    font-weight: var(--weight-medium);
+    color: var(--text-muted);
   }
 
   .scaleHeading {
@@ -41,20 +40,22 @@
     align-items: center;
     justify-content: center;
     gap: var(--space-1);
-    min-inline-size: 2.75rem;
-    padding-inline: var(--space-3);
+    min-inline-size: 2.1rem;
+    min-block-size: 1.65rem;
+    padding-inline: 0.5rem;
     border-radius: var(--radius-sm);
-    border: 1px solid var(--border-strong);
+    border: 1px solid var(--border-subtle);
     background: var(--surface-elevated);
     font-family: var(--font-mono);
-    font-weight: var(--weight-bold);
+    font-size: var(--text-xs);
+    font-weight: var(--weight-medium);
     color: var(--text-secondary);
   }
 
   .shapeCurrent {
-    background: var(--accent-primary);
-    border-color: var(--accent-primary);
-    color: var(--accent-contrast);
+    background: var(--btn-primary-bg);
+    border-color: transparent;
+    color: var(--btn-primary-text);
   }
 
   .shapeDone:not(.shapeCurrent) {

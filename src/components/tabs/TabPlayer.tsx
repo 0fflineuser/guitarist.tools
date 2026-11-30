@@ -9,16 +9,20 @@ import {
 } from '../../domain/tabMatcher';
 import { formatChainSummary } from '../../domain/pedalboard';
 import {
+  DEFAULT_TAB_METRONOME,
   isPosInLoopRange,
   resolvePlayStartPos,
   resolveSeekWithLoop,
   TabPlaybackEngine,
   type TabLoopRange,
+  type TabMetronomeConfig,
   type TabPos,
 } from '../../audio/guitarSynth';
+import { getRuntimeCapabilities } from '../../audio/runtimeCapabilities';
 import { useLivePitch } from '../../state/useLivePitch';
 import { usePractice } from '../../state/store';
 import { Badge, Button, Card } from '../ui/Primitives';
+import { MetronomePopoverControl } from './MetronomePopoverControl';
 import { PedalboardModal } from './PedalboardModal';
 import { TabSheetView } from './TabSheetView';
 import styles from './TabPlayer.module.css';
@@ -33,6 +37,7 @@ interface TabPlayerProps {
 /** Interactive guitar tab player with configurable Pedalboard/Amp rig, bar looping, speed %, and live matching. */
 export function TabPlayer({ track, onUpdateTrack }: TabPlayerProps) {
   const { data, setPedalboard } = usePractice();
+  const { inputShortLabel } = getRuntimeCapabilities();
   const engineRef = useRef<TabPlaybackEngine | null>(null);
 
   const [isPlaying, setIsPlaying] = useState(false);
@@ -45,6 +50,8 @@ export function TabPlayer({ track, onUpdateTrack }: TabPlayerProps) {
 
   const [loopEnabled, setLoopEnabled] = useState(false);
   const [loopRange, setLoopRange] = useState<TabLoopRange | null>(null);
+  const [metronome, setMetronome] = useState<TabMetronomeConfig>({ ...DEFAULT_TAB_METRONOME });
+  const [countInStatus, setCountInStatus] = useState<{ beat: number; total: number } | null>(null);
 
   const [activeCursor, setActiveCursor] = useState<{ bar: number; step: number } | null>(null);
 
@@ -104,9 +111,13 @@ export function TabPlayer({ track, onUpdateTrack }: TabPlayerProps) {
         }
       }
     };
+    engine.onCountInBeat = (beat, total) => {
+      setCountInStatus(beat !== null ? { beat, total } : null);
+    };
     engine.onEnded = () => {
       setIsPlaying(false);
       setActiveCursor(null);
+      setCountInStatus(null);
     };
     engine.onNamStatus = (status) => {
       setNamStatus(status);
@@ -125,7 +136,7 @@ export function TabPlayer({ track, onUpdateTrack }: TabPlayerProps) {
       speedRatio,
       pedalboard: data.pedalboard,
       volume,
-      clickEnabled: false,
+      metronome,
       loopEnabled,
       loopRange,
     });
@@ -135,6 +146,7 @@ export function TabPlayer({ track, onUpdateTrack }: TabPlayerProps) {
     speedRatio,
     data.pedalboard,
     volume,
+    metronome,
     loopEnabled,
     loopRange,
   ]);
@@ -263,7 +275,13 @@ export function TabPlayer({ track, onUpdateTrack }: TabPlayerProps) {
               <span className="material-symbols-outlined" aria-hidden="true">
                 {matchEnabled ? 'mic' : 'mic_off'}
               </span>
-              <span>{pitch.isConnecting ? 'Connecting AM4…' : matchEnabled ? 'Matching AM4' : 'Match Guitar'}</span>
+              <span>
+                {pitch.isConnecting
+                  ? `Connecting ${inputShortLabel}…`
+                  : matchEnabled
+                    ? `Matching ${inputShortLabel}`
+                    : 'Match Guitar'}
+              </span>
             </button>
 
             <button
@@ -277,6 +295,12 @@ export function TabPlayer({ track, onUpdateTrack }: TabPlayerProps) {
               </span>
               <span>{loopEnabled ? 'Loop On' : 'Loop'}</span>
             </button>
+
+            <MetronomePopoverControl
+              value={metronome}
+              countInStatus={countInStatus}
+              onChange={setMetronome}
+            />
 
             <button
               type="button"

@@ -1,37 +1,48 @@
 @layer tokens {
   :root {
-    /* Tier 1 — Color Primitives: Warm Obsidian (Dark) & Studio Paper (Light) */
-    --palette-obsidian-950: #0a0b0e;
-    --palette-obsidian-900: #0d0e11;
-    --palette-obsidian-850: #121419;
-    --palette-obsidian-800: #16181f;
-    --palette-obsidian-750: #1c1f28;
-    --palette-obsidian-700: #232733;
-    --palette-obsidian-600: #303647;
-    --palette-obsidian-500: #454d61;
+    /* Progressive enhancement tokens for OKLab gradient interpolation (modern-web-guidance) */
+    --in-oklab: ;
+    --in-oklch: ;
+
+    /* Tier 1 — Color Primitives: Linear / Vercel Geist True Neutral Carbon (Dark) & Crisp Alabaster (Light) */
+    --palette-obsidian-975: #060608;
+    --palette-obsidian-950: #09090b;
+    --palette-obsidian-900: #0d0d10;
+    --palette-obsidian-850: #111114;
+    --palette-obsidian-800: #16161a;
+    --palette-obsidian-750: #1d1d22;
+    --palette-obsidian-700: #26262c;
+    --palette-obsidian-600: #36363f;
+    --palette-obsidian-500: #52525e;
 
     --palette-paper-50: #ffffff;
-    --palette-paper-100: #f6f5f0;
-    --palette-paper-150: #efece4;
-    --palette-paper-200: #e5e0d5;
-    --palette-paper-300: #d5cfc1;
-    --palette-paper-400: #b3aba0;
+    --palette-paper-100: #fafafa;
+    --palette-paper-150: #f4f4f5;
+    --palette-paper-200: #e4e4e7;
+    --palette-paper-300: #d4d4d8;
+    --palette-paper-400: #a1a1aa;
 
-    --palette-ink-50: #f4f3ef;
-    --palette-ink-200: #c6c9d2;
-    --palette-ink-400: #9096a6;
-    --palette-ink-600: #575d6b;
-    --palette-ink-800: #262a33;
-    --palette-ink-950: #13151b;
+    --palette-ink-50: #f4f4f5;
+    --palette-ink-200: #d4d4d8;
+    --palette-ink-400: #a1a1aa;
+    --palette-ink-500: #71717a;
+    --palette-ink-600: #52525b;
+    --palette-ink-800: #27272a;
+    --palette-ink-950: #09090b;
 
-    /* Tactile Studio Amber / Tube-Amp Gold */
+    /* Linear Signature Indigo Accent (used sparingly as a system signal) */
+    --palette-indigo-300: #939cff;
+    --palette-indigo-400: #7a85ff;
+    --palette-indigo-500: #5e6ad2;
+    --palette-indigo-600: #4f46e5;
+    --palette-indigo-700: #4338ca;
+
+    /* Warm Studio Amber (retained strictly for warning & telemetry highlights) */
     --palette-amber-300: #fbbf24;
-    --palette-amber-400: #f0a500;
-    --palette-amber-500: #d98800;
-    --palette-amber-600: #b46900;
-    --palette-amber-700: #8f5000;
+    --palette-amber-400: #f59e0b;
+    --palette-amber-600: #b45309;
 
-    /* Status Hues */
+    /* Calibrated Studio Status Hues */
     --palette-emerald-400: #34d399;
     --palette-emerald-500: #10b981;
     --palette-emerald-600: #047857;
@@ -43,31 +54,32 @@
     --palette-sky-400: #38bdf8;
     --palette-sky-600: #0284c7;
 
-    /* Typography Primitives */
-    --font-sans: 'Plus Jakarta Sans', system-ui, -apple-system, 'Segoe UI', sans-serif;
-    --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    /* Typography Primitives (Apple HIG SF Pro + Linear Inter + JetBrains Mono telemetry) */
+    --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, 'Segoe UI', sans-serif;
+    --font-mono: 'JetBrains Mono', ui-monospace, 'SF Mono', Menlo, Monaco, Consolas, monospace;
 
-    /* Fluid Type Scale (max <= 2.5x min for WCAG 1.4.4 zoom) */
-    --text-xs: 0.75rem;
-    --text-sm: 0.875rem;
-    --text-base: 0.9375rem;
-    --text-md: 1.0625rem;
-    --text-lg: clamp(1.125rem, 1rem + 0.5vw, 1.375rem);
-    --text-xl: clamp(1.375rem, 1.15rem + 1vw, 1.875rem);
-    --text-2xl: clamp(1.75rem, 1.35rem + 1.6vw, 2.5rem);
-    --text-display: clamp(2.25rem, 1.8rem + 2.4vw, 3.5rem);
+    /* Disciplined Linear / Geist Desktop Type Scale (max <= 2.5x min for WCAG 1.4.4 200% zoom) */
+    --text-2xs: 0.6875rem;   /* 11px */
+    --text-xs: 0.75rem;      /* 12px */
+    --text-sm: 0.8125rem;    /* 13px */
+    --text-base: 0.875rem;   /* 14px */
+    --text-md: 0.9375rem;    /* 15px */
+    --text-lg: clamp(1rem, 0.96rem + 0.2vw, 1.125rem);
+    --text-xl: clamp(1.125rem, 1.05rem + 0.35vw, 1.3125rem);
+    --text-2xl: clamp(1.25rem, 1.15rem + 0.45vw, 1.5rem);
+    --text-display: clamp(1.75rem, 1.5rem + 1.2vw, 2.5rem);
 
-    --leading-tight: 1.15;
-    --leading-snug: 1.3;
+    --leading-tight: 1.2;
+    --leading-snug: 1.35;
     --leading-normal: 1.5;
 
     --weight-regular: 400;
     --weight-medium: 500;
     --weight-semibold: 600;
-    --weight-bold: 700;
-    --weight-extrabold: 800;
+    --weight-bold: 600;
+    --weight-extrabold: 700;
 
-    /* Spacing Scale (4px grid) */
+    /* Strict 4px Spacing Scale (Linear / Geist grid) */
     --space-1: 0.25rem;
     --space-2: 0.5rem;
     --space-3: 0.75rem;
@@ -78,32 +90,39 @@
     --space-10: 2.5rem;
     --space-12: 3rem;
 
-    /* Radii */
-    --radius-xs: 0.25rem;
-    --radius-sm: 0.5rem;
-    --radius-md: 0.75rem;
-    --radius-lg: 1rem;
-    --radius-xl: 1.25rem;
+    /* Crisp Geist / Linear Corner Radius Scale */
+    --radius-xs: 0.25rem;    /* 4px */
+    --radius-sm: 0.375rem;   /* 6px — standard desktop controls */
+    --radius-md: 0.5rem;     /* 8px — panels & cards */
+    --radius-lg: 0.625rem;   /* 10px — dialogs & popovers */
+    --radius-xl: 0.75rem;    /* 12px */
     --radius-full: 9999px;
 
     /* Motion */
     --ease-standard: cubic-bezier(0.2, 0, 0, 1);
-    --duration-fast: 120ms;
-    --duration-normal: 220ms;
+    --duration-fast: 110ms;
+    --duration-normal: 180ms;
 
     /* Layout Constants */
-    --sidebar-width: 15.5rem;
-    --nav-mobile-height: 4.25rem;
+    --sidebar-width: 13.75rem;
+    --nav-mobile-height: 4rem;
     --content-max-width: 72rem;
 
-    /* Elevation */
+    /* Shadows reserved strictly for floating overlays (modals, popovers, context menus) */
     --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.24);
-    --shadow-md: 0 8px 24px rgba(0, 0, 0, 0.28);
-    --shadow-lg: 0 18px 48px rgba(0, 0, 0, 0.42);
+    --shadow-md: 0 4px 14px rgba(0, 0, 0, 0.32), 0 1px 3px rgba(0, 0, 0, 0.22);
+    --shadow-lg: 0 12px 36px rgba(0, 0, 0, 0.52), 0 2px 8px rgba(0, 0, 0, 0.28);
 
     /* Z-Index */
     --z-sticky: 20;
     --z-nav: 40;
     --z-overlay: 80;
+  }
+
+  @supports (background: linear-gradient(in oklab, white, black)) {
+    :root {
+      --in-oklab: in oklab;
+      --in-oklch: in oklch;
+    }
   }
 }

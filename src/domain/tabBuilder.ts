@@ -1,0 +1,955 @@
+import { STRING_MIDI_ROOTS } from './music';
+import {
+  barsToAsciiTab,
+  structuredBarsToTabBars,
+  type TabBar,
+  type TabColumn,
+  type TabNote,
+} from './tabModel';
+
+export type NoteDurationId = '1/16' | '1/8' | '1/4' | '1/2' | '1/1';
+export type TabTechniqueId = NonNullable<TabNote['technique']>;
+
+export interface TabFolder {
+  id: string;
+  name: string;
+  parentId: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CustomTabDocument {
+  id: string;
+  title: string;
+  artist: string;
+  folderId: string | null;
+  bpm: number;
+  bars: TabBar[];
+  starred?: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface TabLibraryState {
+  version: 1;
+  folders: TabFolder[];
+  tabs: CustomTabDocument[];
+}
+
+export interface TabCursor {
+  barIndex: number;
+  stepInBar: number;
+  stringIndex: number; // 0 = high e ... 5 = low E
+}
+
+export interface TabStepPos {
+  barIndex: number;
+  stepInBar: number;
+}
+
+export interface TabSelectionRange {
+  startBar: number;
+  startStep: number;
+  endBar: number;
+  endStep: number;
+}
+
+export const DURATION_OPTIONS: readonly {
+  id: NoteDurationId;
+  label: string;
+  shortLabel: string;
+  sixteenths: number;
+}[] = [
+  { id: '1/16', label: '16th note', shortLabel: '1/16', sixteenths: 1 },
+  { id: '1/8', label: '8th note', shortLabel: '1/8', sixteenths: 2 },
+  { id: '1/4', label: 'Quarter note', shortLabel: '1/4', sixteenths: 4 },
+  { id: '1/2', label: 'Half note', shortLabel: '1/2', sixteenths: 8 },
+  { id: '1/1', label: 'Whole note', shortLabel: '1/1', sixteenths: 16 },
+];
+
+export function createUid(prefix: string): string {
+  return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+}
+
+/** Converts a musical duration (e.g. `1/8`) into exact grid steps for a bar's beats/stepsPerBar. */
+export function durationIdToSteps(durationId: NoteDurationId, bar: Pick<TabBar, 'beats' | 'stepsPerBar'>): number {
+  const beats = bar.beats ?? 4;
+  const sixteenthsPerBar = Math.max(4, beats * 4);
+  const stepsPerSixteenth = bar.stepsPerBar / sixteenthsPerBar;
+  const opt = DURATION_OPTIONS.find((d) => d.id === durationId) ?? DURATION_OPTIONS[1]!;
+  return Math.max(1, Math.min(bar.stepsPerBar, Math.round(opt.sixteenths * stepsPerSixteenth)));
+}
+
+/** Creates an empty playable guitar measure with cleanly indexed columns. */
+export function createEmptyBar(
+  barIndex: number,
+  beats = 4,
+  stepsPerBar = 16,
+  opts?: { section?: string; bpm?: number },
+): TabBar {
+  const safeBeats = Math.max(2, Math.min(7, Math.round(beats)));
+  const safeSteps = Math.max(4, Math.min(32, Math.round(stepsPerBar)));
+  const columns: TabColumn[] = [];
+  for (let s = 0; s < safeSteps; s++) {
+    columns.push({
+      id: `b${barIndex}-s${s}`,
+      barIndex,
+      stepInBar: s,
+      notes: [],
+      isPalmMuted: false,
+    });
+  }
+  return {
+    index: barIndex,
+    barNumber: barIndex + 1,
+    beats: safeBeats,
+    stepsPerBar: safeSteps,
+    columns,
+    ...(opts?.section ? { section: opts.section } : {}),
+    ...(opts?.bpm ? { bpm: opts.bpm } : {}),
+  };
+}
+
+/** Re-indexes bars and column IDs immutably after insertions, deletions, or duplicates. */
+export function reindexBars(bars: readonly TabBar[]): TabBar[] {
+  return bars.map((bar, barIndex) => ({
+    ...bar,
+    index: barIndex,
+    barNumber: barIndex + 1,
+    columns: bar.columns.map((col, stepInBar) => ({
+      ...col,
+      id: `b${barIndex}-s${stepInBar}`,
+      barIndex,
+      stepInBar,
+      isPalmMuted: col.notes.some((n) => n.technique === 'pm') || col.isPalmMuted,
+    })),
+  }));
+}
+
+/** Sets or updates a fret note at `cursor`, preserving polyphonic notes on other strings. */
+export function setFretAtCursor(
+  bars: readonly TabBar[],
+  cursor: TabCursor,
+  fret: number,
+  durationId: NoteDurationId = '1/8',
+): TabBar[] {
+  const clampedFret = Math.max(0, Math.min(24, Math.round(fret)));
+  const bar = bars[cursor.barIndex];
+  if (!bar) return [...bars];
+  const col = bar.columns[cursor.stepInBar];
+  if (!col) return [...bars];
+
+  const strIdx = Math.max(0, Math.min(5, cursor.stringIndex));
+  const midiNote = (STRING_MIDI_ROOTS[strIdx] ?? 40) + clampedFret;
+  const durationSteps = durationIdToSteps(durationId, bar);
+  const existing = col.notes.find((n) => n.stringIndex === strIdx);
+
+  const nextNote: TabNote = {
+    stringIndex: strIdx,
+    fret: clampedFret,
+    midiNote,
+    durationSteps,
+    ...(existing?.technique ? { technique: existing.technique } : col.isPalmMuted ? { technique: 'pm' } : {}),
+    ...(existing?.tied ? { tied: existing.tied } : {}),
+  };
+
+  const nextNotes = [
+    ...col.notes.filter((n) => n.stringIndex !== strIdx),
+    nextNote,
+  ].sort((a, b) => a.stringIndex - b.stringIndex);
+
+  return bars.map((b, bIdx) =>
+    bIdx !== cursor.barIndex
+      ? b
+      : {
+          ...b,
+          columns: b.columns.map((c, sIdx) =>
+            sIdx !== cursor.stepInBar
+              ? c
+              : { ...c, notes: nextNotes, isPalmMuted: nextNotes.some((n) => n.technique === 'pm') },
+          ),
+        },
+  );
+}
+
+/** Removes the note at `cursor.stringIndex` inside the cursor column. */
+export function clearNoteAtCursor(bars: readonly TabBar[], cursor: TabCursor): TabBar[] {
+  const bar = bars[cursor.barIndex];
+  const col = bar?.columns[cursor.stepInBar];
+  if (!bar || !col) return [...bars];
+  if (!col.notes.some((n) => n.stringIndex === cursor.stringIndex)) return [...bars];
+
+  return bars.map((b, bIdx) =>
+    bIdx !== cursor.barIndex
+      ? b
+      : {
+          ...b,
+          columns: b.columns.map((c, sIdx) => {
+            if (sIdx !== cursor.stepInBar) return c;
+            const nextNotes = c.notes.filter((n) => n.stringIndex !== cursor.stringIndex);
+            return {
+              ...c,
+              notes: nextNotes,
+              isPalmMuted: nextNotes.some((n) => n.technique === 'pm'),
+            };
+          }),
+        },
+  );
+}
+
+/** Toggles a playing technique (`h`, `p`, `b`, `s`, `v`, `pm`) on the active note at `cursor`. */
+export function toggleTechniqueAtCursor(
+  bars: readonly TabBar[],
+  cursor: TabCursor,
+  technique: TabTechniqueId,
+): TabBar[] {
+  const bar = bars[cursor.barIndex];
+  const col = bar?.columns[cursor.stepInBar];
+  if (!bar || !col) return [...bars];
+
+  const targetNote = col.notes.find((n) => n.stringIndex === cursor.stringIndex);
+  if (!targetNote && technique !== 'pm') return [...bars];
+
+  return bars.map((b, bIdx) =>
+    bIdx !== cursor.barIndex
+      ? b
+      : {
+          ...b,
+          columns: b.columns.map((c, sIdx) => {
+            if (sIdx !== cursor.stepInBar) return c;
+            if (technique === 'pm') {
+              const turnOn = targetNote ? targetNote.technique !== 'pm' : !c.isPalmMuted;
+              const nextNotes = c.notes.map((n) => {
+                if (targetNote && n.stringIndex !== cursor.stringIndex && c.notes.length > 1) {
+                  // For chords, apply palm mute across the entire struck chord column
+                  return turnOn ? { ...n, technique: 'pm' as const } : { ...n, technique: n.technique === 'pm' ? undefined : n.technique };
+                }
+                return turnOn
+                  ? { ...n, technique: 'pm' as const }
+                  : { ...n, technique: n.technique === 'pm' ? undefined : n.technique };
+              });
+              return { ...c, notes: nextNotes, isPalmMuted: turnOn };
+            }
+
+            const nextNotes = c.notes.map((n) => {
+              if (n.stringIndex !== cursor.stringIndex) return n;
+              const nextTech = n.technique === technique ? undefined : technique;
+              return { ...n, technique: nextTech };
+            });
+            return {
+              ...c,
+              notes: nextNotes,
+              isPalmMuted: nextNotes.some((n) => n.technique === 'pm'),
+            };
+          }),
+        },
+  );
+}
+
+/** Toggles tied sustain (`(7)`) on the note at `cursor`. */
+export function toggleTieAtCursor(bars: readonly TabBar[], cursor: TabCursor): TabBar[] {
+  const bar = bars[cursor.barIndex];
+  const col = bar?.columns[cursor.stepInBar];
+  if (!bar || !col || !col.notes.some((n) => n.stringIndex === cursor.stringIndex)) {
+    return [...bars];
+  }
+  return bars.map((b, bIdx) =>
+    bIdx !== cursor.barIndex
+      ? b
+      : {
+          ...b,
+          columns: b.columns.map((c, sIdx) =>
+            sIdx !== cursor.stepInBar
+              ? c
+              : {
+                  ...c,
+                  notes: c.notes.map((n) =>
+                    n.stringIndex === cursor.stringIndex ? { ...n, tied: !n.tied } : n,
+                  ),
+                },
+          ),
+        },
+  );
+}
+
+/** Sets duration of the active note (or entire chord at cursor step) cleanly. */
+export function setDurationAtCursor(
+  bars: readonly TabBar[],
+  cursor: TabCursor,
+  durationId: NoteDurationId,
+): TabBar[] {
+  const bar = bars[cursor.barIndex];
+  const col = bar?.columns[cursor.stepInBar];
+  if (!bar || !col || col.notes.length === 0) return [...bars];
+  const durationSteps = durationIdToSteps(durationId, bar);
+  return bars.map((b, bIdx) =>
+    bIdx !== cursor.barIndex
+      ? b
+      : {
+          ...b,
+          columns: b.columns.map((c, sIdx) =>
+            sIdx !== cursor.stepInBar
+              ? c
+              : { ...c, notes: c.notes.map((n) => ({ ...n, durationSteps })) },
+          ),
+        },
+  );
+}
+
+/** Inserts a blank measure after `afterIndex` (or appends at end), preserving time signature & grid. */
+export function insertMeasureAfter(bars: readonly TabBar[], afterIndex?: number): TabBar[] {
+  const refIdx = afterIndex !== undefined ? Math.max(0, Math.min(bars.length - 1, afterIndex)) : bars.length - 1;
+  const ref = bars[refIdx];
+  const fresh = createEmptyBar(refIdx + 1, ref?.beats ?? 4, ref?.stepsPerBar ?? 16);
+  const next = [...bars];
+  next.splice(refIdx + 1, 0, fresh);
+  return reindexBars(next);
+}
+
+/** Deep-clones a measure right after itself. */
+export function duplicateMeasure(bars: readonly TabBar[], barIndex: number): TabBar[] {
+  const source = bars[barIndex];
+  if (!source) return [...bars];
+  const clone: TabBar = {
+    ...source,
+    section: undefined,
+    columns: source.columns.map((c) => ({
+      ...c,
+      notes: c.notes.map((n) => ({ ...n })),
+    })),
+  };
+  const next = [...bars];
+  next.splice(barIndex + 1, 0, clone);
+  return reindexBars(next);
+}
+
+/** Deletes a measure (always preserving at least 1 measure). */
+export function deleteMeasure(bars: readonly TabBar[], barIndex: number): TabBar[] {
+  if (bars.length <= 1) return [createEmptyBar(0, bars[0]?.beats ?? 4, bars[0]?.stepsPerBar ?? 16)];
+  return reindexBars(bars.filter((_, idx) => idx !== barIndex));
+}
+
+/** Updates a bar's time signature, grid subdivision (8th vs 16th), section label, or tempo mark. */
+export function updateMeasureMeta(
+  bars: readonly TabBar[],
+  barIndex: number,
+  patch: { beats?: number; stepsPerBeat?: 2 | 4; section?: string; bpm?: number | undefined },
+): TabBar[] {
+  const target = bars[barIndex];
+  if (!target) return [...bars];
+
+  const nextBeats = patch.beats ?? target.beats ?? 4;
+  const curStepsPerBeat = Math.max(2, Math.round(target.stepsPerBar / (target.beats ?? 4)));
+  const nextStepsPerBeat = patch.stepsPerBeat ?? (curStepsPerBeat >= 4 ? 4 : 2);
+  const nextStepsPerBar = nextBeats * nextStepsPerBeat;
+
+  let nextColumns = target.columns;
+  if (nextStepsPerBar !== target.stepsPerBar) {
+    const scale = nextStepsPerBar / target.stepsPerBar;
+    const rebuilt: TabColumn[] = Array.from({ length: nextStepsPerBar }, (_, s) => ({
+      id: `b${barIndex}-s${s}`,
+      barIndex,
+      stepInBar: s,
+      notes: [],
+      isPalmMuted: false,
+    }));
+    for (const col of target.columns) {
+      if (col.notes.length === 0) continue;
+      const mappedStep = Math.min(nextStepsPerBar - 1, Math.round(col.stepInBar * scale));
+      const dest = rebuilt[mappedStep]!;
+      const merged = [...dest.notes];
+      for (const note of col.notes) {
+        if (!merged.some((m) => m.stringIndex === note.stringIndex)) {
+          merged.push({
+            ...note,
+            durationSteps: Math.max(1, Math.round((note.durationSteps ?? 1) * scale)),
+          });
+        }
+      }
+      dest.notes = merged;
+      dest.isPalmMuted = dest.notes.some((n) => n.technique === 'pm');
+    }
+    nextColumns = rebuilt;
+  }
+
+  return reindexBars(
+    bars.map((b, idx) =>
+      idx !== barIndex
+        ? b
+        : {
+            ...b,
+            beats: nextBeats,
+            stepsPerBar: nextStepsPerBar,
+            columns: nextColumns,
+            section: patch.section !== undefined ? (patch.section.trim() || undefined) : b.section,
+            bpm: 'bpm' in patch ? patch.bpm : b.bpm,
+          },
+    ),
+  );
+}
+
+/** Compares two `(barIndex, stepInBar)` positions chronologically. */
+export function compareStepPos(a: TabStepPos, b: TabStepPos): number {
+  if (a.barIndex !== b.barIndex) return a.barIndex - b.barIndex;
+  return a.stepInBar - b.stepInBar;
+}
+
+/** Normalizes any drag anchor + head into an ascending `TabSelectionRange`. */
+export function normalizeSelectionRange(a: TabStepPos, b: TabStepPos): TabSelectionRange {
+  if (compareStepPos(a, b) <= 0) {
+    return {
+      startBar: a.barIndex,
+      startStep: a.stepInBar,
+      endBar: b.barIndex,
+      endStep: b.stepInBar,
+    };
+  }
+  return {
+    startBar: b.barIndex,
+    startStep: b.stepInBar,
+    endBar: a.barIndex,
+    endStep: a.stepInBar,
+  };
+}
+
+/** Returns true if `(barIndex, stepInBar)` lies inclusively inside `range`. */
+export function isStepInSelection(
+  barIndex: number,
+  stepInBar: number,
+  range: TabSelectionRange | null,
+): boolean {
+  if (!range) return false;
+  if (barIndex < range.startBar || barIndex > range.endBar) return false;
+  if (barIndex === range.startBar && stepInBar < range.startStep) return false;
+  if (barIndex === range.endBar && stepInBar > range.endStep) return false;
+  return true;
+}
+
+/** Counts how many notes currently exist inside a sequential selection range. */
+export function countNotesInRange(bars: readonly TabBar[], range: TabSelectionRange): number {
+  return summarizeSelection(bars, range).noteCount;
+}
+
+export interface SelectionSummary {
+  noteCount: number;
+  uniformDuration: NoteDurationId | null;
+  allPalmMuted: boolean;
+  uniformTechnique: TabTechniqueId | null;
+  allTied: boolean;
+}
+
+/** Summarizes uniform duration, palm-mute, technique, and tie states across a selection range. */
+export function summarizeSelection(
+  bars: readonly TabBar[],
+  range: TabSelectionRange,
+): SelectionSummary {
+  let noteCount = 0;
+  let uniformDuration: NoteDurationId | null = null;
+  let durationMismatch = false;
+  let uniformTechnique: TabTechniqueId | null = null;
+  let techMismatch = false;
+  let nonEmptyCols = 0;
+  let pmCols = 0;
+  let tiedCount = 0;
+
+  for (let bIdx = range.startBar; bIdx <= range.endBar; bIdx++) {
+    const bar = bars[bIdx];
+    if (!bar) continue;
+    const sStart = bIdx === range.startBar ? range.startStep : 0;
+    const sEnd = bIdx === range.endBar ? range.endStep : bar.stepsPerBar - 1;
+    for (let s = sStart; s <= sEnd; s++) {
+      const col = bar.columns[s];
+      if (!col || col.notes.length === 0) continue;
+      nonEmptyCols++;
+      if (col.isPalmMuted || col.notes.every((n) => n.technique === 'pm')) pmCols++;
+
+      for (const n of col.notes) {
+        noteCount++;
+        if (n.tied) tiedCount++;
+
+        const matchedDur =
+          DURATION_OPTIONS.find((opt) => durationIdToSteps(opt.id, bar) === (n.durationSteps ?? 1))
+            ?.id ?? null;
+        if (!durationMismatch) {
+          if (noteCount === 1) uniformDuration = matchedDur;
+          else if (uniformDuration !== matchedDur) {
+            uniformDuration = null;
+            durationMismatch = true;
+          }
+        }
+
+        const tech = n.technique ?? null;
+        if (!techMismatch) {
+          if (noteCount === 1) uniformTechnique = tech;
+          else if (uniformTechnique !== tech) {
+            uniformTechnique = null;
+            techMismatch = true;
+          }
+        }
+      }
+    }
+  }
+
+  return {
+    noteCount,
+    uniformDuration,
+    allPalmMuted: nonEmptyCols > 0 && pmCols === nonEmptyCols,
+    uniformTechnique,
+    allTied: noteCount > 0 && tiedCount === noteCount,
+  };
+}
+
+/** Applies a musical duration (`1/16`, `1/8`, `1/4`, `1/2`, `1/1`) to every note in `range`. */
+export function setDurationForRange(
+  bars: readonly TabBar[],
+  range: TabSelectionRange,
+  durationId: NoteDurationId,
+): TabBar[] {
+  return bars.map((bar, bIdx) => {
+    if (bIdx < range.startBar || bIdx > range.endBar) return bar;
+    const durationSteps = durationIdToSteps(durationId, bar);
+    const sStart = bIdx === range.startBar ? range.startStep : 0;
+    const sEnd = bIdx === range.endBar ? range.endStep : bar.stepsPerBar - 1;
+    return {
+      ...bar,
+      columns: bar.columns.map((col, sIdx) => {
+        if (sIdx < sStart || sIdx > sEnd || col.notes.length === 0) return col;
+        return {
+          ...col,
+          notes: col.notes.map((n) => ({ ...n, durationSteps })),
+        };
+      }),
+    };
+  });
+}
+
+/**
+ * Toggles a technique (`pm`, `h`, `p`, `b`, `s`, `v`) across an entire sequential selection range.
+ * If every targeted note/column already has `technique`, it clears it; otherwise it applies it to all.
+ */
+export function toggleTechniqueForRange(
+  bars: readonly TabBar[],
+  range: TabSelectionRange,
+  technique: TabTechniqueId,
+): TabBar[] {
+  let targetCount = 0;
+  let alreadyActiveCount = 0;
+
+  for (let bIdx = range.startBar; bIdx <= range.endBar; bIdx++) {
+    const bar = bars[bIdx];
+    if (!bar) continue;
+    const sStart = bIdx === range.startBar ? range.startStep : 0;
+    const sEnd = bIdx === range.endBar ? range.endStep : bar.stepsPerBar - 1;
+    for (let s = sStart; s <= sEnd; s++) {
+      const col = bar.columns[s];
+      if (!col) continue;
+      if (technique === 'pm') {
+        if (col.notes.length > 0) {
+          targetCount++;
+          if (col.isPalmMuted || col.notes.every((n) => n.technique === 'pm')) {
+            alreadyActiveCount++;
+          }
+        }
+      } else {
+        for (const n of col.notes) {
+          targetCount++;
+          if (n.technique === technique) alreadyActiveCount++;
+        }
+      }
+    }
+  }
+
+  // Allow palm-muting empty selected columns too if no notes exist yet in the range
+  const pmAllColumns = technique === 'pm' && targetCount === 0;
+  if (pmAllColumns) {
+    for (let bIdx = range.startBar; bIdx <= range.endBar; bIdx++) {
+      const bar = bars[bIdx];
+      if (!bar) continue;
+      const sStart = bIdx === range.startBar ? range.startStep : 0;
+      const sEnd = bIdx === range.endBar ? range.endStep : bar.stepsPerBar - 1;
+      for (let s = sStart; s <= sEnd; s++) {
+        const col = bar.columns[s];
+        if (!col) continue;
+        targetCount++;
+        if (col.isPalmMuted) alreadyActiveCount++;
+      }
+    }
+  }
+
+  if (targetCount === 0) return [...bars];
+  const turnOn = alreadyActiveCount < targetCount;
+
+  return bars.map((bar, bIdx) => {
+    if (bIdx < range.startBar || bIdx > range.endBar) return bar;
+    const sStart = bIdx === range.startBar ? range.startStep : 0;
+    const sEnd = bIdx === range.endBar ? range.endStep : bar.stepsPerBar - 1;
+    return {
+      ...bar,
+      columns: bar.columns.map((col, sIdx) => {
+        if (sIdx < sStart || sIdx > sEnd) return col;
+        if (technique === 'pm') {
+          if (!pmAllColumns && col.notes.length === 0) return col;
+          const nextNotes = col.notes.map((n) => ({
+            ...n,
+            technique: turnOn
+              ? ('pm' as const)
+              : n.technique === 'pm'
+                ? undefined
+                : n.technique,
+          }));
+          return { ...col, notes: nextNotes, isPalmMuted: turnOn };
+        }
+        if (col.notes.length === 0) return col;
+        const nextNotes = col.notes.map((n) => ({
+          ...n,
+          technique: turnOn
+            ? technique
+            : n.technique === technique
+              ? undefined
+              : n.technique,
+        }));
+        return {
+          ...col,
+          notes: nextNotes,
+          isPalmMuted: nextNotes.some((n) => n.technique === 'pm'),
+        };
+      }),
+    };
+  });
+}
+
+/** Toggles tied sustain across all notes inside `range`. */
+export function toggleTieForRange(bars: readonly TabBar[], range: TabSelectionRange): TabBar[] {
+  let total = 0;
+  let tiedCount = 0;
+  for (let bIdx = range.startBar; bIdx <= range.endBar; bIdx++) {
+    const bar = bars[bIdx];
+    if (!bar) continue;
+    const sStart = bIdx === range.startBar ? range.startStep : 0;
+    const sEnd = bIdx === range.endBar ? range.endStep : bar.stepsPerBar - 1;
+    for (let s = sStart; s <= sEnd; s++) {
+      for (const n of bar.columns[s]?.notes ?? []) {
+        total++;
+        if (n.tied) tiedCount++;
+      }
+    }
+  }
+  if (total === 0) return [...bars];
+  const turnOn = tiedCount < total;
+
+  return bars.map((bar, bIdx) => {
+    if (bIdx < range.startBar || bIdx > range.endBar) return bar;
+    const sStart = bIdx === range.startBar ? range.startStep : 0;
+    const sEnd = bIdx === range.endBar ? range.endStep : bar.stepsPerBar - 1;
+    return {
+      ...bar,
+      columns: bar.columns.map((col, sIdx) => {
+        if (sIdx < sStart || sIdx > sEnd || col.notes.length === 0) return col;
+        return { ...col, notes: col.notes.map((n) => ({ ...n, tied: turnOn })) };
+      }),
+    };
+  });
+}
+
+/** Clears all notes and palm-mute flags across the selected sequential range. */
+export function clearRange(bars: readonly TabBar[], range: TabSelectionRange): TabBar[] {
+  return bars.map((bar, bIdx) => {
+    if (bIdx < range.startBar || bIdx > range.endBar) return bar;
+    const sStart = bIdx === range.startBar ? range.startStep : 0;
+    const sEnd = bIdx === range.endBar ? range.endStep : bar.stepsPerBar - 1;
+    return {
+      ...bar,
+      columns: bar.columns.map((col, sIdx) =>
+        sIdx < sStart || sIdx > sEnd ? col : { ...col, notes: [], isPalmMuted: false },
+      ),
+    };
+  });
+}
+
+/** Moves the active editor cursor cleanly across strings, steps, and measure boundaries. */
+export function moveCursor(
+  bars: readonly TabBar[],
+  cursor: TabCursor,
+  deltaStep: number,
+  deltaString: number,
+): TabCursor {
+  if (bars.length === 0) return { barIndex: 0, stepInBar: 0, stringIndex: 0 };
+  const nextString = Math.max(0, Math.min(5, cursor.stringIndex + deltaString));
+  let barIdx = Math.max(0, Math.min(bars.length - 1, cursor.barIndex));
+  let step = cursor.stepInBar + deltaStep;
+
+  while (step < 0 && barIdx > 0) {
+    barIdx--;
+    step += bars[barIdx]!.stepsPerBar;
+  }
+  while (step >= bars[barIdx]!.stepsPerBar && barIdx < bars.length - 1) {
+    step -= bars[barIdx]!.stepsPerBar;
+    barIdx++;
+  }
+  const maxStep = Math.max(0, bars[barIdx]!.stepsPerBar - 1);
+  return {
+    barIndex: barIdx,
+    stepInBar: Math.max(0, Math.min(maxStep, step)),
+    stringIndex: nextString,
+  };
+}
+
+/** Builds breadcrumb trail from root down to `folderId`. */
+export function getFolderBreadcrumbs(
+  folders: readonly TabFolder[],
+  folderId: string | null,
+): TabFolder[] {
+  if (!folderId) return [];
+  const byId = new Map(folders.map((f) => [f.id, f]));
+  const trail: TabFolder[] = [];
+  const seen = new Set<string>();
+  let cur: string | null = folderId;
+  while (cur && !seen.has(cur)) {
+    seen.add(cur);
+    const f = byId.get(cur);
+    if (!f) break;
+    trail.unshift(f);
+    cur = f.parentId;
+  }
+  return trail;
+}
+
+/** Returns true if `candidateParentId` equals `folderId` or is nested inside `folderId` (cycle guard). */
+export function isFolderDescendant(
+  folders: readonly TabFolder[],
+  candidateParentId: string | null,
+  folderId: string,
+): boolean {
+  if (!candidateParentId) return false;
+  if (candidateParentId === folderId) return true;
+  const byId = new Map(folders.map((f) => [f.id, f]));
+  const seen = new Set<string>();
+  let cur: string | null = candidateParentId;
+  while (cur && !seen.has(cur)) {
+    seen.add(cur);
+    if (cur === folderId) return true;
+    cur = byId.get(cur)?.parentId ?? null;
+  }
+  return false;
+}
+
+/** Counts all nested subfolders and tabs inside `folderId` (for delete confirmation warnings). */
+export function countFolderContents(
+  state: TabLibraryState,
+  folderId: string,
+): { subfolderCount: number; tabCount: number } {
+  const scopeIds = new Set<string>([folderId]);
+  let expanded = true;
+  while (expanded) {
+    expanded = false;
+    for (const f of state.folders) {
+      if (f.parentId && scopeIds.has(f.parentId) && !scopeIds.has(f.id)) {
+        scopeIds.add(f.id);
+        expanded = true;
+      }
+    }
+  }
+  const subfolderCount = scopeIds.size - 1;
+  const tabCount = state.tabs.filter((t) => t.folderId !== null && scopeIds.has(t.folderId)).length;
+  return { subfolderCount, tabCount };
+}
+
+/** Returns true if dragging `folderId` into `targetParentId` is a valid non-cyclic move. */
+export function canMoveFolder(
+  folders: readonly TabFolder[],
+  folderId: string,
+  targetParentId: string | null,
+): boolean {
+  const folder = folders.find((f) => f.id === folderId);
+  if (!folder) return false;
+  if (folder.parentId === targetParentId) return false;
+  return !isFolderDescendant(folders, targetParentId, folderId);
+}
+
+/** Moves a folder to `targetParentId` (`null` for root) immutably, rejecting cycles and no-ops. */
+export function moveFolderInLibrary(
+  state: TabLibraryState,
+  folderId: string,
+  targetParentId: string | null,
+): TabLibraryState {
+  if (!canMoveFolder(state.folders, folderId, targetParentId)) return state;
+  const now = new Date().toISOString();
+  return {
+    ...state,
+    folders: state.folders.map((f) =>
+      f.id === folderId ? { ...f, parentId: targetParentId, updatedAt: now } : f,
+    ),
+  };
+}
+
+/** Moves a tab document to `targetFolderId` (`null` for root) immutably. */
+export function moveTabInLibrary(
+  state: TabLibraryState,
+  tabId: string,
+  targetFolderId: string | null,
+): TabLibraryState {
+  const existing = state.tabs.find((t) => t.id === tabId);
+  if (!existing || existing.folderId === targetFolderId) return state;
+  const now = new Date().toISOString();
+  return {
+    ...state,
+    tabs: state.tabs.map((t) =>
+      t.id === tabId ? { ...t, folderId: targetFolderId, updatedAt: now } : t,
+    ),
+  };
+}
+
+/** Deletes a folder, all nested subfolders, and tabs inside them. */
+export function deleteFolderCascade(state: TabLibraryState, folderId: string): TabLibraryState {
+  const removedIds = new Set<string>([folderId]);
+  let expanded = true;
+  while (expanded) {
+    expanded = false;
+    for (const f of state.folders) {
+      if (f.parentId && removedIds.has(f.parentId) && !removedIds.has(f.id)) {
+        removedIds.add(f.id);
+        expanded = true;
+      }
+    }
+  }
+  return {
+    ...state,
+    folders: state.folders.filter((f) => !removedIds.has(f.id)),
+    tabs: state.tabs.filter((t) => !t.folderId || !removedIds.has(t.folderId)),
+  };
+}
+
+/** Creates a blank 4-measure tab document ready for Guitar-Pro-style composition. */
+export function createBlankTabDocument(
+  title = 'Untitled Tab',
+  folderId: string | null = null,
+  bpm = 120,
+): CustomTabDocument {
+  const now = new Date().toISOString();
+  return {
+    id: createUid('tabdoc'),
+    title,
+    artist: 'Original',
+    folderId,
+    bpm,
+    bars: [
+      createEmptyBar(0, 4, 16, { section: 'Riff A' }),
+      createEmptyBar(1, 4, 16),
+      createEmptyBar(2, 4, 16),
+      createEmptyBar(3, 4, 16),
+    ],
+    createdAt: now,
+    updatedAt: now,
+  };
+}
+
+/** Seeds a starter Google-Drive-style folder collection with playable metal & blues etudes. */
+export function createDefaultTabLibrary(): TabLibraryState {
+  const now = new Date().toISOString();
+  const fRiffs = 'folder-riffs';
+  const fMetal = 'folder-metal-sub';
+  const fLeads = 'folder-leads';
+
+  const gallopBars = structuredBarsToTabBars([
+    {
+      barNumber: 1,
+      section: 'Gallop Riff',
+      steps: 16,
+      notes: [
+        { s: 6, f: 0, t: 0, d: 2, k: 'pm' },
+        { s: 6, f: 0, t: 2, d: 1, k: 'pm' },
+        { s: 6, f: 0, t: 3, d: 1, k: 'pm' },
+        { s: 6, f: 0, t: 4, d: 2, k: 'pm' },
+        { s: 6, f: 0, t: 6, d: 1, k: 'pm' },
+        { s: 6, f: 0, t: 7, d: 1, k: 'pm' },
+        { s: 5, f: 7, t: 8, d: 2 },
+        { s: 4, f: 9, t: 8, d: 2 },
+        { s: 6, f: 0, t: 10, d: 2, k: 'pm' },
+        { s: 5, f: 5, t: 12, d: 2 },
+        { s: 4, f: 7, t: 12, d: 2 },
+        { s: 5, f: 7, t: 14, d: 2 },
+        { s: 4, f: 9, t: 14, d: 2 },
+      ],
+    },
+    {
+      barNumber: 2,
+      steps: 16,
+      notes: [
+        { s: 6, f: 0, t: 0, d: 2, k: 'pm' },
+        { s: 6, f: 0, t: 2, d: 1, k: 'pm' },
+        { s: 6, f: 0, t: 3, d: 1, k: 'pm' },
+        { s: 5, f: 3, t: 4, d: 4 },
+        { s: 4, f: 5, t: 4, d: 4 },
+        { s: 5, f: 5, t: 8, d: 4 },
+        { s: 4, f: 7, t: 8, d: 4 },
+        { s: 6, f: 0, t: 12, d: 4 },
+        { s: 5, f: 2, t: 12, d: 4 },
+      ],
+    },
+  ]);
+
+  const bluesBendBars = structuredBarsToTabBars([
+    {
+      barNumber: 1,
+      section: 'E Minor Blues',
+      steps: 8,
+      notes: [
+        { s: 3, f: 12, t: 0, d: 1 },
+        { s: 3, f: 14, t: 1, d: 2, k: 'b' },
+        { s: 2, f: 12, t: 3, d: 1 },
+        { s: 1, f: 12, t: 4, d: 1 },
+        { s: 2, f: 15, t: 5, d: 1, k: 'p' },
+        { s: 2, f: 12, t: 6, d: 2, k: 'v' },
+      ],
+    },
+    {
+      barNumber: 2,
+      steps: 8,
+      notes: [
+        { s: 3, f: 14, t: 0, d: 1, k: 'p' },
+        { s: 3, f: 12, t: 1, d: 1 },
+        { s: 4, f: 14, t: 2, d: 2 },
+        { s: 3, f: 12, t: 4, d: 1, k: 'h' },
+        { s: 3, f: 14, t: 5, d: 1 },
+        { s: 4, f: 14, t: 6, d: 2, k: 'v' },
+      ],
+    },
+  ]);
+
+  return {
+    version: 1,
+    folders: [
+      { id: fRiffs, name: 'Riffs & Drills', parentId: null, createdAt: now, updatedAt: now },
+      { id: fMetal, name: 'Metal Gallops', parentId: fRiffs, createdAt: now, updatedAt: now },
+      { id: fLeads, name: 'Blues & Leads', parentId: null, createdAt: now, updatedAt: now },
+    ],
+    tabs: [
+      {
+        id: 'starter-tab-gallop',
+        title: 'Thrash Gallop & Power Chord Etude',
+        artist: 'Practice Studio',
+        folderId: fMetal,
+        bpm: 150,
+        bars: gallopBars,
+        starred: true,
+        createdAt: now,
+        updatedAt: now,
+      },
+      {
+        id: 'starter-tab-blues',
+        title: 'E Minor Pentatonic Bend & Legato Phrase',
+        artist: 'Practice Studio',
+        folderId: fLeads,
+        bpm: 96,
+        bars: bluesBendBars,
+        createdAt: now,
+        updatedAt: now,
+      },
+    ],
+  };
+}
+
+/** Converts custom tab bars back to clean ASCII for backward-compatible WorkoutBlock serialization. */
+export function tabBarsToAsciiSnippet(bars: readonly TabBar[]): string {
+  return barsToAsciiTab([...bars]);
+}

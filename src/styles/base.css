@@ -1,6 +1,7 @@
 @layer base {
   :root {
-    --target-size: 36px;
+    /* Apple macOS HIG / Linear desktop control baseline; coarse touch pointers expand to 44px */
+    --target-size: 28px;
   }
 
   @media (pointer: coarse) {
@@ -11,6 +12,7 @@
 
   html {
     font-family: var(--font-sans);
+    font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
     background-color: var(--surface-canvas);
     color: var(--text-primary);
     scroll-behavior: smooth;
@@ -28,12 +30,18 @@
     line-height: var(--leading-normal);
     overflow-wrap: break-word;
     -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  ::selection {
+    background: color-mix(in oklab, var(--accent-primary) 28%, transparent);
+    color: var(--text-primary);
   }
 
   :where(h1, h2, h3, h4) {
-    font-weight: var(--weight-bold);
+    font-weight: var(--weight-semibold);
     line-height: var(--leading-tight);
-    letter-spacing: -0.02em;
+    letter-spacing: -0.024em;
     text-wrap: balance;
   }
 
@@ -56,7 +64,64 @@
 
   :where(select) {
     padding-block: var(--space-1);
+    padding-inline: var(--space-2);
     line-height: 1.25;
+    border-radius: var(--control-radius);
+    background-color: var(--control-bg);
+    border: 1px solid var(--border-subtle);
+    color: var(--text-primary);
+  }
+
+  :where(select:hover) {
+    border-color: var(--border-strong);
+  }
+
+  /* Tactile studio range sliders (browser-ui-theming) */
+  :where(input[type='range']) {
+    -webkit-appearance: none;
+    appearance: none;
+    background: transparent;
+    cursor: pointer;
+  }
+
+  :where(input[type='range'])::-webkit-slider-runnable-track {
+    block-size: 4px;
+    border-radius: var(--radius-full);
+    background: var(--border-strong);
+  }
+
+  :where(input[type='range'])::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    appearance: none;
+    inline-size: 14px;
+    block-size: 14px;
+    margin-block-start: -5px;
+    border-radius: var(--radius-full);
+    background: var(--text-primary);
+    border: 2px solid var(--surface-panel);
+    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
+    transition: transform var(--duration-fast) var(--ease-standard),
+      background-color var(--duration-fast) var(--ease-standard);
+  }
+
+  :where(input[type='range']:hover)::-webkit-slider-thumb {
+    background: var(--accent-primary);
+    transform: scale(1.1);
+  }
+
+  :where(input[type='range'])::-moz-range-track {
+    block-size: 4px;
+    border-radius: var(--radius-full);
+    background: var(--border-strong);
+  }
+
+  :where(input[type='range'])::-moz-range-thumb {
+    inline-size: 14px;
+    block-size: 14px;
+    border-radius: var(--radius-full);
+    background: var(--text-primary);
+    border: 2px solid var(--surface-panel);
+    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
   }
 
   :where(button) {
@@ -67,7 +132,7 @@
 
   :where(button:disabled) {
     cursor: not-allowed;
-    opacity: 0.48;
+    opacity: 0.42;
   }
 
   :focus-visible {
@@ -86,25 +151,25 @@
     max-inline-size: min(38rem, calc(100vi - var(--space-8)));
     max-block-size: min(86dvb, 48rem);
     inline-size: 100%;
-    box-shadow: var(--shadow-lg);
+    box-shadow: var(--surface-highlight), var(--shadow-lg);
   }
 
   dialog::backdrop {
-    background: rgba(8, 9, 12, 0.72);
-    backdrop-filter: blur(4px);
+    background: rgba(5, 6, 9, 0.74);
+    backdrop-filter: blur(8px);
     overflow: hidden;
     overscroll-behavior: contain;
   }
 
-  /* Material Symbols font readiness */
+  /* Material Symbols font readiness — crisp desktop stroke & compact size */
   .material-symbols-outlined {
-    font-variation-settings: 'FILL' 0, 'wght' 450, 'GRAD' 0, 'opsz' 24;
+    font-variation-settings: 'FILL' 0, 'wght' 350, 'GRAD' 0, 'opsz' 20;
     display: inline-flex;
     align-items: center;
     justify-content: center;
     inline-size: 1em;
     block-size: 1em;
-    font-size: 1.25rem;
+    font-size: 0.96rem;
     line-height: 1;
     user-select: none;
     flex-shrink: 0;
@@ -144,6 +209,39 @@
     border: 0;
   }
 
+  /* Refined, accessible thin scrollbars on genuinely scrollable interior containers */
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+  }
+
+  @media (prefers-contrast: more) {
+    :root {
+      --scrollbar-thumb: var(--text-primary);
+      --scrollbar-track: var(--surface-canvas);
+    }
+  }
+
+  @supports not (scrollbar-color: auto) {
+    * {
+      scrollbar-width: auto;
+    }
+
+    *::-webkit-scrollbar {
+      width: 8px;
+      height: 8px;
+    }
+
+    *::-webkit-scrollbar-thumb {
+      background: var(--scrollbar-thumb);
+      border-radius: var(--radius-full);
+    }
+
+    *::-webkit-scrollbar-track {
+      background: var(--scrollbar-track);
+    }
+  }
+
   html,
   body {
     scrollbar-width: none;
@@ -168,4 +266,9 @@
       transition-duration: 0.01ms !important;
     }
   }
+}
+
+/* Unlayered override so Google Fonts Material Symbols' unlayered `font-size: 24px` does not inflate desktop buttons */
+.material-symbols-outlined {
+  font-size: 1.18em;
 }

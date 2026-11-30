@@ -17,6 +17,8 @@ export interface NamConfig {
   cabEnabled: boolean;
   activeIrId: string | null;
   activeIrName: string | null;
+  /** Runs two independent L/R round-robin takes through dual-mono NAM instances for wide studio guitars. */
+  doubleTrack?: boolean;
 }
 
 export type PedalTypeId =
@@ -241,6 +243,7 @@ export function createDefaultNamConfig(overrides?: Partial<NamConfig>): NamConfi
     cabEnabled: true,
     activeIrId: defaultIr?.id ?? 'ir-mesa',
     activeIrName: defaultIr?.name ?? 'Mesa 4×12 Rectifier Cab (IR)',
+    doubleTrack: true,
     ...overrides,
   };
 }
@@ -291,6 +294,7 @@ export const RIG_PRESETS: readonly RigPreset[] = [
       nam: makeNamConfigForBundled('nam-deluxe', 'ir-eminence', {
         inputDb: -2,
         gateThresholdDb: -80,
+        doubleTrack: false,
       }),
       pedals: [
         createPedalInstance('comp', { id: 'preset-comp', params: { sustain: 38, level: 65 } }),
@@ -307,6 +311,7 @@ export const RIG_PRESETS: readonly RigPreset[] = [
       nam: makeNamConfigForBundled('nam-jc120', 'ir-eminence', {
         inputDb: 0,
         gateThresholdDb: -80,
+        doubleTrack: false,
       }),
       pedals: [
         createPedalInstance('chorus', { id: 'preset-ch', params: { rate: 30, depth: 55, mix: 42 } }),
@@ -323,6 +328,7 @@ export const RIG_PRESETS: readonly RigPreset[] = [
       nam: makeNamConfigForBundled('nam-dumble', 'ir-celestion', {
         inputDb: 0,
         gateThresholdDb: -76,
+        doubleTrack: false,
       }),
       pedals: [
         createPedalInstance('klon', { id: 'preset-klon', params: { gain: 28, treble: 60, output: 68 } }),
@@ -339,6 +345,7 @@ export const RIG_PRESETS: readonly RigPreset[] = [
       nam: makeNamConfigForBundled('nam-ac10', 'ir-celestion', {
         inputDb: 1,
         gateThresholdDb: -76,
+        doubleTrack: false,
       }),
       pedals: [
         createPedalInstance('klon', { id: 'preset-klon', params: { gain: 34, treble: 62, output: 70 } }),

@@ -38,10 +38,17 @@ const IDLE_STATE: LivePitchState = {
   error: null,
 };
 
+function formatWebDriverLabel(deviceLabel: string | null): string {
+  if (!deviceLabel) return 'Web Audio Mic (getUserMedia)';
+  const compact = deviceLabel.replace(/\s*\([0-9a-f]{4}:[0-9a-f]{4}\)\s*/gi, '').trim();
+  return `Web Audio · ${compact.length > 26 ? `${compact.slice(0, 25)}…` : compact}`;
+}
+
 /**
  * Unified real-time guitar pitch & onset hook: connects directly at the CoreAudio driver
  * level to your Fractal AM4 (32-frame buffer, Ch 3-4 Dry DI, HAL latency telemetry) inside
- * the desktop app, and falls back to Pitchy Web Audio in the browser.
+ * the desktop app, and falls back seamlessly to browser `getUserMedia` (`tunerEngine`) on web
+ * or if the native driver fails to initialize.
  */
 export function useLivePitch(enabled: boolean, callbacks?: LivePitchCallbacks): LivePitchState {
   const [state, setState] = useState<LivePitchState>(IDLE_STATE);
@@ -57,6 +64,47 @@ export function useLivePitch(enabled: boolean, callbacks?: LivePitchCallbacks): 
     }
 
     let cancelled = false;
+    let releaseWebFallback: (() => void) | null = null;
+
+    const startWebAudioFallback = () => {
+      if (cancelled || releaseWebFallback) return;
+
+      const syncFromTuner = () => {
+        if (cancelled) return;
+        const snap = tunerEngine.getSnapshot();
+        const pitch = snap.pitch;
+        if (pitch) {
+          cbRef.current?.onPitchSample?.(pitch.midiNote, performance.now() - 28, pitch.frequency);
+        }
+        const name = pitch
+          ? `${NOTES[((pitch.midiNote % 12) + 12) % 12] ?? ''}${Math.floor(pitch.midiNote / 12) - 1}`
+          : null;
+        setState({
+          isConnecting: snap.status === 'connecting',
+          isListening: snap.status === 'connected',
+          midiNote: pitch?.midiNote ?? null,
+          noteName: name,
+          frequency: pitch ? Math.round(pitch.frequency * 10) / 10 : 0,
+          cents: pitch ? Math.round(pitch.cents * 10) / 10 : 0,
+          driverLabel: formatWebDriverLabel(snap.activeDeviceLabel),
+          inputLatencyMs: 22,
+          error: snap.error,
+        });
+      };
+
+      const unsubPitch = tunerEngine.subscribe(syncFromTuner);
+      const unsubOnset = tunerEngine.subscribeOnset((atMs, strength) => {
+        if (!cancelled) cbRef.current?.onPickOnset?.(atMs, strength);
+      });
+      const releaseLease = tunerEngine.acquire();
+      syncFromTuner();
+
+      releaseWebFallback = () => {
+        unsubPitch();
+        unsubOnset();
+        releaseLease();
+      };
+    };
 
     if (isTauriRuntime()) {
       let unsubEvents: (() => void) | null = null;
@@ -102,7 +150,6 @@ export function useLivePitch(enabled: boolean, callbacks?: LivePitchCallbacks): 
           unsubEvents = await subscribeNativeAudioEvents({
             onAttack: (attack) => {
               if (cancelled) return;
-              // Hardware-compensated CoreAudio pick transient from Rust DSP
               cbRef.current?.onPickOnset?.(performance.now() - inputLatencyMs, attack.strength);
             },
             onPitch: (pitch) => {
@@ -142,12 +189,10 @@ export function useLivePitch(enabled: boolean, callbacks?: LivePitchCallbacks): 
             driverLabel,
             inputLatencyMs,
           }));
-        } catch (err) {
+        } catch {
           if (cancelled) return;
-          setState({
-            ...IDLE_STATE,
-            error: err instanceof Error ? err.message : String(err),
-          });
+          // Seamless fallback to browser getUserMedia if the native Rust CoreAudio engine fails
+          startWebAudioFallback();
         }
       };
 
@@ -159,42 +204,15 @@ export function useLivePitch(enabled: boolean, callbacks?: LivePitchCallbacks): 
         if (startedByUs) {
           void stopNativeAudioEngine();
         }
+        releaseWebFallback?.();
       };
     }
 
-    // Browser fallback via Pitchy tunerEngine
-    const syncFromTuner = () => {
-      const snap = tunerEngine.getSnapshot();
-      const pitch = snap.pitch;
-      if (pitch) {
-        cbRef.current?.onPitchSample?.(pitch.midiNote, performance.now() - 28, pitch.frequency);
-      }
-      const name = pitch
-        ? `${NOTES[((pitch.midiNote % 12) + 12) % 12] ?? ''}${Math.floor(pitch.midiNote / 12) - 1}`
-        : null;
-      setState({
-        isConnecting: snap.status === 'connecting',
-        isListening: snap.status === 'connected',
-        midiNote: pitch?.midiNote ?? null,
-        noteName: name,
-        frequency: pitch ? Math.round(pitch.frequency * 10) / 10 : 0,
-        cents: pitch ? Math.round(pitch.cents * 10) / 10 : 0,
-        driverLabel: 'Web Audio Mic',
-        inputLatencyMs: 22,
-        error: snap.error,
-      });
-    };
-
-    const unsub = tunerEngine.subscribe(syncFromTuner);
-    if (tunerEngine.getSnapshot().status !== 'connected') {
-      void tunerEngine.connect();
-    } else {
-      syncFromTuner();
-    }
+    startWebAudioFallback();
 
     return () => {
       cancelled = true;
-      unsub();
+      releaseWebFallback?.();
     };
   }, [enabled]);
 

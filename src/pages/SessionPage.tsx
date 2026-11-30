@@ -12,6 +12,8 @@ import { Badge, Button, Card, ProgressBar } from '../components/ui/Primitives';
 import { BpmSparkline } from '../components/ui/BpmSparkline';
 import { CagedStepper } from '../components/fretboard/CagedStepper';
 import { MetronomeDeck } from '../components/metronome/MetronomeDeck';
+import { TabPlayer } from '../components/tabs/TabPlayer';
+import { parseAsciiTabToBars, type TabTrack } from '../domain/tabModel';
 import styles from './SessionPage.module.css';
 
 function formatClock(totalSeconds: number): string {
@@ -36,6 +38,24 @@ function ActiveBlockRunner({ block, isLastStep, onComplete }: BlockRunnerProps) 
   const [timerRunning, setTimerRunning] = useState(false);
   const [isEditingTab, setIsEditingTab] = useState(false);
   const [tabDraft, setTabDraft] = useState(block.tab ?? '');
+
+  const playableBlockTrack: TabTrack | null = useMemo(() => {
+    const bars =
+      block.tabBars && block.tabBars.length > 0
+        ? block.tabBars
+        : block.tab
+          ? parseAsciiTabToBars(block.tab)
+          : [];
+    if (bars.length === 0) return null;
+    return {
+      id: `session-track-${block.id}`,
+      name: block.title,
+      role: 'custom',
+      bpm,
+      rawAscii: block.tab ?? '',
+      bars,
+    };
+  }, [block.id, block.tab, block.tabBars, block.title, bpm]);
 
   useEffect(() => {
     if (!timerRunning) return;
@@ -196,6 +216,14 @@ function ActiveBlockRunner({ block, isLastStep, onComplete }: BlockRunnerProps) 
                 </Button>
               </div>
             </div>
+          ) : playableBlockTrack ? (
+            <TabPlayer
+              key={playableBlockTrack.id}
+              track={playableBlockTrack}
+              onUpdateTrack={() => {
+                // Read-only inside active session runner; edit via Routine Builder or Tab Builder
+              }}
+            />
           ) : block.tab ? (
             <pre className={`${styles.tabBlock} mono-tabular`} tabIndex={0}>
               {block.tab}
@@ -321,10 +349,10 @@ export default function SessionPage() {
           min). Keep showing up daily!
         </p>
         <div className={styles.summaryActions}>
-          <Button variant="primary" size="lg" icon="home" onClick={() => navigate('/')}>
+          <Button variant="primary" size="md" icon="home" onClick={() => navigate('/')}>
             Back to Today
           </Button>
-          <Button variant="secondary" size="lg" icon="school" onClick={() => navigate('/curriculum')}>
+          <Button variant="secondary" size="md" icon="school" onClick={() => navigate('/curriculum')}>
             Check Stage Progress
           </Button>
         </div>

@@ -1,0 +1,539 @@
+import { useMemo, useState, type DragEvent, type MouseEvent, type PointerEvent as ReactPointerEvent } from 'react';
+import { useSearchParams } from 'react-router-dom';
+import {
+  createBlankTabDocument,
+  createUid,
+  deleteFolderCascade,
+  getFolderBreadcrumbs,
+  moveFolderInLibrary,
+  moveTabInLibrary,
+  type TabFolder,
+} from '../domain/tabBuilder';
+import { useTabLibrary } from '../state/tabLibraryDb';
+import { Badge, Button, Card } from '../components/ui/Primitives';
+import { FolderTreeSidebar, type DriveViewTarget } from '../components/tabBuilder/FolderTreeSidebar';
+import {
+  canAcceptDrop,
+  DRIVE_DRAG_MIME,
+  parseDragPayload,
+  serializeDragPayload,
+  type DriveDragPayload,
+} from '../components/tabBuilder/driveDrag';
+import {
+  DriveContextMenu,
+  type DriveContextMenuState,
+  type DriveContextTarget,
+} from '../components/tabBuilder/DriveContextMenu';
+import { DriveModals, type DriveNameModalState } from '../components/tabBuilder/DriveModals';
+import { TabBuilderEditor } from '../components/tabBuilder/TabBuilderEditor';
+import styles from './TabBuilderPage.module.css';
+
+function formatFolderPath(folders: readonly TabFolder[], folderId: string | null): string {
+  if (!folderId) return 'My Tabs';
+  const trail = getFolderBreadcrumbs(folders, folderId);
+  return ['My Tabs', ...trail.map((f) => f.name)].join(' / ');
+}
+
+export default function TabBuilderPage() {
+  const [searchParams, setSearchParams] = useSearchParams();
+  const { library, commit, upsertTab, deleteTab, upsertFolder } = useTabLibrary();
+
+  const editingTabId = searchParams.get('tab');
+  const activeTab = editingTabId ? library.tabs.find((t) => t.id === editingTabId) ?? null : null;
+
+  const [activeView, setActiveView] = useState<DriveViewTarget>({ kind: 'folder', folderId: null });
+  const [searchQuery, setSearchQuery] = useState('');
+
+  // Drag-and-drop state for nesting folders and moving tabs between directories
+  const [draggingItem, setDraggingItem] = useState<DriveDragPayload | null>(null);
+  const [dropZoneKey, setDropZoneKey] = useState<string | null>(null);
+
+  // Right-click contextual menu & modal state (rename + delete confirmation)
+  const [contextMenu, setContextMenu] = useState<DriveContextMenuState | null>(null);
+  const [nameModal, setNameModal] = useState<DriveNameModalState | null>(null);
+  const [nameDraft, setNameDraft] = useState('');
+  const [deleteTarget, setDeleteTarget] = useState<DriveContextTarget | null>(null);
+
+  const currentFolderId = activeView.kind === 'folder' ? activeView.folderId : null;
+  const breadcrumbs = useMemo(
+    () => getFolderBreadcrumbs(library.folders, currentFolderId),
+    [library.folders, currentFolderId],
+  );
+  const normalizedQuery = searchQuery.trim().toLowerCase();
+
+  const visibleFolders = useMemo(() => {
+    if (activeView.kind === 'starred') return [];
+    const list = normalizedQuery
+      ? library.folders.filter((f) => f.name.toLowerCase().includes(normalizedQuery))
+      : library.folders.filter((f) => f.parentId === currentFolderId);
+    return [...list].sort((a, b) => a.name.localeCompare(b.name));
+  }, [activeView.kind, currentFolderId, library.folders, normalizedQuery]);
+
+  const visibleTabs = useMemo(() => {
+    if (normalizedQuery) {
+      return library.tabs.filter(
+        (t) =>
+          t.title.toLowerCase().includes(normalizedQuery) ||
+          t.artist.toLowerCase().includes(normalizedQuery),
+      );
+    }
+    if (activeView.kind === 'starred') {
+      return library.tabs.filter((t) => t.starred);
+    }
+    return library.tabs.filter((t) => t.folderId === currentFolderId);
+  }, [activeView.kind, currentFolderId, library.tabs, normalizedQuery]);
+
+  const openTabInEditor = (tabId: string) => setSearchParams({ tab: tabId }, { replace: false });
+  const closeEditor = () => setSearchParams({}, { replace: false });
+
+  const handleCreateTab = () => {
+    const fresh = createBlankTabDocument('Untitled Riff', currentFolderId, 120);
+    upsertTab(fresh);
+    openTabInEditor(fresh.id);
+  };
+
+  const openCreateFolderModal = (parentId: string | null) => {
+    setNameDraft('');
+    setNameModal({ mode: 'create-folder', parentId });
+  };
+
+  const openContextMenuAtCoords = (target: DriveContextTarget, x: number, y: number) => {
+    setContextMenu((prev) => ({ target, x, y, seq: (prev?.seq ?? 0) + 1 }));
+  };
+
+  const handleItemContextMenu = (target: DriveContextTarget, e: MouseEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    // Keyboard ContextMenu / Shift+F10 fires contextmenu at (0, 0) without pointerup
+    if (e.clientX === 0 && e.clientY === 0) {
+      const rect = e.currentTarget.getBoundingClientRect();
+      openContextMenuAtCoords(target, rect.left + rect.width / 2, rect.top + rect.height / 2);
+    }
+  };
+
+  // Open native popover="auto" on pointerup (button 2 / Ctrl+click) so pointer release never light-dismisses it
+  const handleItemPointerUp = (target: DriveContextTarget, e: ReactPointerEvent) => {
+    if (!(e.button === 2 || (e.button === 0 && e.ctrlKey))) return;
+    e.preventDefault();
+    e.stopPropagation();
+    openContextMenuAtCoords(target, e.clientX, e.clientY);
+  };
+
+  const handleContextRename = (target: DriveContextTarget) => {
+    if (target.kind === 'folder') {
+      setNameDraft(target.item.name);
+      setNameModal({ mode: 'rename-folder', folderId: target.item.id, currentName: target.item.name });
+      return;
+    }
+    setNameDraft(target.item.title);
+    setNameModal({ mode: 'rename-tab', tabId: target.item.id, currentName: target.item.title });
+  };
+
+  const handleSaveNameModal = () => {
+    const trimmed = nameDraft.trim();
+    if (!trimmed || !nameModal) return;
+    const now = new Date().toISOString();
+    if (nameModal.mode === 'create-folder') {
+      upsertFolder({
+        id: createUid('folder'),
+        name: trimmed,
+        parentId: nameModal.parentId,
+        createdAt: now,
+        updatedAt: now,
+      });
+    } else if (nameModal.mode === 'rename-folder') {
+      const existing = library.folders.find((f) => f.id === nameModal.folderId);
+      if (existing) upsertFolder({ ...existing, name: trimmed });
+    } else {
+      const existing = library.tabs.find((t) => t.id === nameModal.tabId);
+      if (existing) upsertTab({ ...existing, title: trimmed });
+    }
+    setNameModal(null);
+  };
+
+  const handleConfirmDelete = () => {
+    if (!deleteTarget) return;
+    if (deleteTarget.kind === 'folder') {
+      const folder = deleteTarget.item;
+      commit((prev) => deleteFolderCascade(prev, folder.id));
+      if (currentFolderId === folder.id) {
+        setActiveView({ kind: 'folder', folderId: folder.parentId });
+      }
+    } else {
+      deleteTab(deleteTarget.item.id);
+    }
+    setDeleteTarget(null);
+  };
+
+  const handleDragStartItem = (item: DriveDragPayload, e: DragEvent) => {
+    e.stopPropagation();
+    const raw = serializeDragPayload(item);
+    e.dataTransfer.setData(DRIVE_DRAG_MIME, raw);
+    e.dataTransfer.setData('text/plain', raw);
+    e.dataTransfer.effectAllowed = 'move';
+    setDraggingItem(item);
+  };
+
+  const handleDragEndItem = () => {
+    setDraggingItem(null);
+    setDropZoneKey(null);
+  };
+
+  const handleDropOnFolder = (targetFolderId: string | null, e: DragEvent) => {
+    e.preventDefault();
+    const payload = draggingItem ?? parseDragPayload(e.dataTransfer);
+    setDraggingItem(null);
+    setDropZoneKey(null);
+    if (!payload) return;
+
+    if (payload.kind === 'folder') {
+      commit((prev) => moveFolderInLibrary(prev, payload.id, targetFolderId));
+      return;
+    }
+    commit((prev) => moveTabInLibrary(prev, payload.id, targetFolderId));
+  };
+
+  const handleCardDragOver = (key: string, targetFolderId: string | null, e: DragEvent) => {
+    if (draggingItem && !canAcceptDrop(draggingItem, targetFolderId, library.folders, library.tabs)) {
+      return;
+    }
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'move';
+    setDropZoneKey(key);
+  };
+
+  // Full-width Guitar-Pro-style Tab Editor view
+  if (activeTab) {
+    return (
+      <div className={styles.page}>
+        <header className={styles.editorHeader}>
+          <div className={styles.editorHeaderLeft}>
+            <Button variant="secondary" size="sm" icon="arrow_back" onClick={closeEditor}>
+              My Tabs
+            </Button>
+            <input
+              type="text"
+              className={styles.docTitleInput}
+              value={activeTab.title}
+              onChange={(e) => upsertTab({ ...activeTab, title: e.target.value })}
+              aria-label="Tab title"
+            />
+            <input
+              type="text"
+              className={styles.docArtistInput}
+              value={activeTab.artist}
+              onChange={(e) => upsertTab({ ...activeTab, artist: e.target.value })}
+              placeholder="Artist / Notes"
+              aria-label="Tab artist"
+            />
+          </div>
+
+          <div className={styles.editorHeaderRight}>
+            <label className={styles.folderPickerLabel}>
+              <span>Folder</span>
+              <select
+                value={activeTab.folderId ?? ''}
+                onChange={(e) => upsertTab({ ...activeTab, folderId: e.target.value || null })}
+                aria-label="Assign tab to folder"
+              >
+                <option value="">My Tabs (Root)</option>
+                {library.folders.map((f) => (
+                  <option key={f.id} value={f.id}>
+                    {formatFolderPath(library.folders, f.id)}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <Button
+              variant="ghost"
+              size="sm"
+              icon={activeTab.starred ? 'star' : 'star_outline'}
+              onClick={() => upsertTab({ ...activeTab, starred: !activeTab.starred })}
+              aria-label={activeTab.starred ? 'Remove star' : 'Star tab'}
+            />
+
+            <Badge tone="success">Saved locally</Badge>
+          </div>
+        </header>
+
+        <TabBuilderEditor
+          bars={activeTab.bars}
+          bpm={activeTab.bpm}
+          onChangeBars={(bars) => upsertTab({ ...activeTab, bars })}
+          onChangeBpm={(bpm) => upsertTab({ ...activeTab, bpm })}
+        />
+      </div>
+    );
+  }
+
+  return (
+    <div className={styles.page}>
+      <header className={styles.header}>
+        <div>
+          <span className={styles.kicker}>Studio Composer · IndexedDB Local Library</span>
+          <h1 className={styles.title}>Tab Builder</h1>
+          <p className={styles.subtitle}>
+            Compose multi-measure guitar tablature with hammer-ons, pull-offs, bends, palm mutes, and real NAM playback.
+            Drag folders or tabs to nest and organize; right-click any item to rename or delete.
+          </p>
+        </div>
+
+        <div className={styles.headerActions}>
+          <Button variant="secondary" size="sm" icon="create_new_folder" onClick={() => openCreateFolderModal(currentFolderId)}>
+            New Folder
+          </Button>
+          <Button variant="primary" size="sm" icon="add" onClick={handleCreateTab}>
+            New Tab
+          </Button>
+        </div>
+      </header>
+
+      <div className={styles.driveLayout}>
+        <FolderTreeSidebar
+          folders={library.folders}
+          tabs={library.tabs}
+          activeView={activeView}
+          draggingItem={draggingItem}
+          onSelectView={(v) => {
+            setActiveView(v);
+            setSearchQuery('');
+          }}
+          onCreateFolder={openCreateFolderModal}
+          onDragStartItem={handleDragStartItem}
+          onDragEndItem={handleDragEndItem}
+          onDropOnFolder={handleDropOnFolder}
+          onOpenContextMenuFolder={(folder, x, y) =>
+            openContextMenuAtCoords({ kind: 'folder', item: folder }, x, y)
+          }
+        />
+
+        <div className={styles.driveMain}>
+          <div className={styles.driveTopBar}>
+            <nav className={styles.breadcrumbs} aria-label="Folder path">
+              <button
+                type="button"
+                className={[
+                  styles.crumbBtn,
+                  activeView.kind === 'folder' && currentFolderId === null ? styles.crumbCurrent : '',
+                  dropZoneKey === 'crumb-root' ? styles.dropTargetActive : '',
+                ]
+                  .filter(Boolean)
+                  .join(' ')}
+                onClick={() => setActiveView({ kind: 'folder', folderId: null })}
+                onDragOver={(e) => handleCardDragOver('crumb-root', null, e)}
+                onDragLeave={() => setDropZoneKey((prev) => (prev === 'crumb-root' ? null : prev))}
+                onDrop={(e) => handleDropOnFolder(null, e)}
+              >
+                My Tabs
+              </button>
+              {activeView.kind === 'starred' ? (
+                <>
+                  <span className={styles.crumbSep} aria-hidden="true">/</span>
+                  <span className={`${styles.crumbBtn} ${styles.crumbCurrent}`}>Starred</span>
+                </>
+              ) : (
+                breadcrumbs.map((crumb, idx) => {
+                  const key = `crumb-${crumb.id}`;
+                  return (
+                    <span key={crumb.id} className={styles.crumbPair}>
+                      <span className={styles.crumbSep} aria-hidden="true">/</span>
+                      <button
+                        type="button"
+                        className={[
+                          styles.crumbBtn,
+                          idx === breadcrumbs.length - 1 ? styles.crumbCurrent : '',
+                          dropZoneKey === key ? styles.dropTargetActive : '',
+                        ]
+                          .filter(Boolean)
+                          .join(' ')}
+                        onClick={() => setActiveView({ kind: 'folder', folderId: crumb.id })}
+                        onDragOver={(e) => handleCardDragOver(key, crumb.id, e)}
+                        onDragLeave={() => setDropZoneKey((prev) => (prev === key ? null : prev))}
+                        onDrop={(e) => handleDropOnFolder(crumb.id, e)}
+                      >
+                        {crumb.name}
+                      </button>
+                    </span>
+                  );
+                })
+              )}
+            </nav>
+
+            <div className={styles.searchWrap}>
+              <span className="material-symbols-outlined" aria-hidden="true">
+                search
+              </span>
+              <input
+                type="search"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search tabs & folders…"
+                aria-label="Search tabs and folders"
+              />
+            </div>
+          </div>
+
+          {visibleFolders.length > 0 && (
+            <section className={styles.sectionBlock} aria-label="Subfolders">
+              <h2 className={styles.blockLabel}>Folders</h2>
+              <div className={styles.folderGrid}>
+                {visibleFolders.map((folder) => {
+                  const nestedTabCount = library.tabs.filter((t) => t.folderId === folder.id).length;
+                  const nestedSubCount = library.folders.filter((f) => f.parentId === folder.id).length;
+                  const cardKey = `folder-${folder.id}`;
+                  const isDraggingSelf = draggingItem?.kind === 'folder' && draggingItem.id === folder.id;
+
+                  return (
+                    <div
+                      key={folder.id}
+                      draggable
+                      className={[
+                        styles.folderCard,
+                        isDraggingSelf ? styles.draggingItem : '',
+                        dropZoneKey === cardKey ? styles.dropTargetActive : '',
+                      ]
+                        .filter(Boolean)
+                        .join(' ')}
+                      onDragStart={(e) => handleDragStartItem({ kind: 'folder', id: folder.id }, e)}
+                      onDragEnd={handleDragEndItem}
+                      onDragOver={(e) => handleCardDragOver(cardKey, folder.id, e)}
+                      onDragLeave={() => setDropZoneKey((prev) => (prev === cardKey ? null : prev))}
+                      onDrop={(e) => handleDropOnFolder(folder.id, e)}
+                      onContextMenu={(e) => handleItemContextMenu({ kind: 'folder', item: folder }, e)}
+                      onPointerUp={(e) => handleItemPointerUp({ kind: 'folder', item: folder }, e)}
+                    >
+                      <button
+                        type="button"
+                        className={styles.folderOpenBtn}
+                        onClick={() => setActiveView({ kind: 'folder', folderId: folder.id })}
+                      >
+                        <span className={`material-symbols-outlined ${styles.folderIcon}`} aria-hidden="true">
+                          folder
+                        </span>
+                        <div className={styles.folderMeta}>
+                          <span className={styles.folderName}>{folder.name}</span>
+                          <span className={`${styles.folderSub} mono-tabular`}>
+                            {nestedSubCount > 0
+                              ? `${nestedSubCount} ${nestedSubCount === 1 ? 'folder' : 'folders'} · `
+                              : ''}
+                            {nestedTabCount} {nestedTabCount === 1 ? 'tab' : 'tabs'}
+                          </span>
+                        </div>
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          )}
+
+          <section className={styles.sectionBlock} aria-label="Tabs">
+            <h2 className={styles.blockLabel}>
+              {normalizedQuery ? 'Matching Tabs' : activeView.kind === 'starred' ? 'Starred Tabs' : 'Tabs'}
+            </h2>
+            {visibleTabs.length === 0 ? (
+              <Card className={styles.emptyFolderCard}>
+                <span className="material-symbols-outlined" aria-hidden="true">
+                  queue_music
+                </span>
+                <p>
+                  {normalizedQuery
+                    ? 'No tabs match that search.'
+                    : 'This folder is empty. Create a new tab or drag one into this folder.'}
+                </p>
+                {!normalizedQuery && (
+                  <div className={styles.emptyActions}>
+                    <Button variant="primary" size="sm" icon="add" onClick={handleCreateTab}>
+                      New Tab Here
+                    </Button>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      icon="create_new_folder"
+                      onClick={() => openCreateFolderModal(currentFolderId)}
+                    >
+                      New Subfolder
+                    </Button>
+                  </div>
+                )}
+              </Card>
+            ) : (
+              <div className={styles.tabGrid}>
+                {visibleTabs.map((doc) => {
+                  const isDraggingSelf = draggingItem?.kind === 'tab' && draggingItem.id === doc.id;
+                  return (
+                    <div
+                      key={doc.id}
+                      draggable
+                      className={isDraggingSelf ? styles.draggingItem : undefined}
+                      onDragStart={(e) => handleDragStartItem({ kind: 'tab', id: doc.id }, e)}
+                      onDragEnd={handleDragEndItem}
+                      onContextMenu={(e) => handleItemContextMenu({ kind: 'tab', item: doc }, e)}
+                      onPointerUp={(e) => handleItemPointerUp({ kind: 'tab', item: doc }, e)}
+                    >
+                      <Card className={styles.tabCard}>
+                        <div className={styles.tabCardTop}>
+                          <div className={styles.tabCardBadges}>
+                            <Badge tone="neutral">{doc.bars.length} bars</Badge>
+                            <Badge tone="neutral">{doc.bpm} BPM</Badge>
+                          </div>
+                          <button
+                            type="button"
+                            className={`${styles.iconBtn} ${doc.starred ? styles.starredIcon : ''}`}
+                            aria-label={doc.starred ? `Unstar ${doc.title}` : `Star ${doc.title}`}
+                            onClick={() => upsertTab({ ...doc, starred: !doc.starred })}
+                          >
+                            <span className="material-symbols-outlined" aria-hidden="true">
+                              {doc.starred ? 'star' : 'star_outline'}
+                            </span>
+                          </button>
+                        </div>
+
+                        <div>
+                          <h3 className={styles.tabCardTitle}>{doc.title}</h3>
+                          <p className={styles.tabCardSub}>
+                            {doc.artist || 'Original'}
+                            {normalizedQuery || activeView.kind === 'starred'
+                              ? ` · ${formatFolderPath(library.folders, doc.folderId)}`
+                              : ''}
+                          </p>
+                        </div>
+
+                        <div className={styles.tabCardFooter}>
+                          <Button variant="primary" size="sm" icon="edit_note" onClick={() => openTabInEditor(doc.id)}>
+                            Open Builder
+                          </Button>
+                          <span className={styles.dragHintTag}>Drag to move</span>
+                        </div>
+                      </Card>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        </div>
+      </div>
+
+      <DriveContextMenu
+        menuState={contextMenu}
+        onClose={() => setContextMenu(null)}
+        onRename={handleContextRename}
+        onDelete={(target) => setDeleteTarget(target)}
+      />
+
+      <DriveModals
+        library={library}
+        nameModal={nameModal}
+        nameDraft={nameDraft}
+        onChangeNameDraft={setNameDraft}
+        onCloseNameModal={() => setNameModal(null)}
+        onSaveNameModal={handleSaveNameModal}
+        deleteTarget={deleteTarget}
+        onCancelDelete={() => setDeleteTarget(null)}
+        onConfirmDelete={handleConfirmDelete}
+      />
+    </div>
+  );
+}

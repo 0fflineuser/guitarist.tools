@@ -67,20 +67,20 @@ export default function TodayPage() {
       </header>
 
       <div className={styles.statsStrip}>
-        <Card className={styles.statCard}>
+        <div className={styles.statCell}>
           <span className={styles.statLabel}>Practice Streak</span>
           <span className={`${styles.statValue} mono-tabular`}>{streak} {streak === 1 ? 'day' : 'days'}</span>
-        </Card>
-        <Card className={styles.statCard}>
+        </div>
+        <div className={styles.statCell}>
           <span className={styles.statLabel}>Last 7 Days</span>
           <span className={`${styles.statValue} mono-tabular`}>{weeklyMin} min</span>
-        </Card>
-        <Card className={styles.statCard}>
+        </div>
+        <div className={styles.statCell}>
           <span className={styles.statLabel}>Stage Graduation</span>
           <span className={`${styles.statValue} mono-tabular`}>
             {stageProgress.completedCount}/{stageProgress.techniques.length} ready
           </span>
-        </Card>
+        </div>
       </div>
 
       <Card className={styles.heroCard}>
@@ -94,7 +94,7 @@ export default function TodayPage() {
           </div>
 
           <div className={styles.heroActions}>
-            <Button variant="primary" size="lg" icon="play_arrow" onClick={() => navigate('/session/daily')}>
+            <Button variant="primary" size="md" icon="play_arrow" onClick={() => navigate('/session/daily')}>
               Start Session
             </Button>
             <Button variant="secondary" size="md" icon="tune" onClick={handleCloneToBuilder}>

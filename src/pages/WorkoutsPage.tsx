@@ -151,9 +151,14 @@ export default function WorkoutsPage() {
           </p>
         </div>
 
-        <Button variant="primary" icon="add" onClick={handleCreateNew}>
-          New Routine
-        </Button>
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 'var(--space-2)' }}>
+          <Button variant="secondary" icon="queue_music" onClick={() => navigate('/tab-builder')}>
+            Tab Builder
+          </Button>
+          <Button variant="primary" icon="add" onClick={handleCreateNew}>
+            New Routine
+          </Button>
+        </div>
       </header>
 
       <div className={styles.savedStrip}>

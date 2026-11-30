@@ -1,28 +1,28 @@
 @layer tokens {
   :root {
-    /* Tier 3 — Component Tokens */
+    /* Tier 3 — Component Tokens (Linear / Geist tight precision) */
     --card-bg: var(--surface-panel);
     --card-border: var(--border-subtle);
-    --card-radius: var(--radius-lg);
-    --card-padding: var(--space-5);
+    --card-radius: var(--radius-md);
+    --card-padding: var(--space-4);
 
     --control-bg: var(--surface-elevated);
-    --control-border: var(--border-strong);
+    --control-border: var(--border-subtle);
     --control-radius: var(--radius-sm);
 
     /* Fretboard Instrument Surface */
-    --fretboard-wood-light: #efebe0;
-    --fretboard-wood-dark: #111318;
-    --fretboard-wire-light: #b9b2a2;
-    --fretboard-wire-dark: #343a49;
-    --fretboard-nut-light: #47423a;
-    --fretboard-nut-dark: #cbd1de;
-    --fretboard-inlay-light: #d7d1c3;
-    --fretboard-inlay-dark: #252a36;
-    --fretboard-string-light: #6d6860;
-    --fretboard-string-dark: #8c93a3;
-    --fretboard-scale-bg-light: #d9d4c7;
-    --fretboard-scale-bg-dark: #2c3140;
+    --fretboard-wood-light: #f4f4f5;
+    --fretboard-wood-dark: #0f0f12;
+    --fretboard-wire-light: #c4c4cc;
+    --fretboard-wire-dark: #2c2c34;
+    --fretboard-nut-light: #3f3f46;
+    --fretboard-nut-dark: #d4d4d8;
+    --fretboard-inlay-light: #d4d4d8;
+    --fretboard-inlay-dark: #23232a;
+    --fretboard-string-light: #71717a;
+    --fretboard-string-dark: #848494;
+    --fretboard-scale-bg-light: #e4e4e7;
+    --fretboard-scale-bg-dark: #25252d;
 
     --fretboard-wood: var(--fretboard-wood-light);
     --fretboard-wire: var(--fretboard-wire-light);
@@ -50,15 +50,15 @@
     }
 
     --fretboard-root-bg: var(--accent-primary);
-    --fretboard-root-text: var(--accent-contrast);
+    --fretboard-root-text: #ffffff;
     --fretboard-blue-bg: var(--status-info);
-    --fretboard-blue-text: var(--accent-contrast);
+    --fretboard-blue-text: #09090b;
     --fretboard-chord-ring: var(--text-primary);
 
     /* Metronome Telemetry LEDs */
     --led-idle: var(--border-subtle);
     --led-beat: var(--accent-primary);
-    --led-accent: var(--status-danger);
+    --led-accent: var(--status-warning);
     --led-sub: var(--status-info);
   }
 }

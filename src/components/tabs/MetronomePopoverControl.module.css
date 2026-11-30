@@ -1,0 +1,256 @@
+@layer components {
+  .wrap {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+  }
+
+  .splitGroup {
+    display: inline-flex;
+    align-items: stretch;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-subtle);
+    background: var(--surface-elevated);
+    overflow: hidden;
+  }
+
+  .splitGroupActive {
+    border-color: color-mix(in oklab, var(--accent-primary) 55%, var(--border-subtle));
+    background: var(--accent-soft);
+  }
+
+  .toggleBtn,
+  .configBtn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.26rem;
+    min-block-size: 1.75rem;
+    padding: 0.18rem 0.5rem;
+    color: var(--text-secondary);
+    font-size: var(--text-xs);
+    font-weight: var(--weight-medium);
+    line-height: 1.15;
+    white-space: nowrap;
+  }
+
+  .toggleBtn :global(.material-symbols-outlined),
+  .configBtn :global(.material-symbols-outlined) {
+    font-size: 0.92rem;
+  }
+
+  .configBtn {
+    padding-inline: 0.42rem 0.35rem;
+    border-inline-start: 1px solid var(--border-subtle);
+    color: var(--text-muted);
+    font-size: 0.72rem;
+  }
+
+  .splitGroupActive .toggleBtn {
+    color: var(--accent-primary);
+    font-weight: var(--weight-semibold);
+  }
+
+  .splitGroupActive .configBtn {
+    border-inline-start-color: color-mix(in oklab, var(--accent-primary) 34%, var(--border-subtle));
+    color: var(--text-primary);
+  }
+
+  @media (hover: hover) {
+    .toggleBtn:hover,
+    .configBtn:hover {
+      background: color-mix(in oklab, var(--text-primary) 6%, transparent);
+      color: var(--text-primary);
+    }
+  }
+
+  .countInTag {
+    font-size: 0.64rem;
+    padding: 0.04rem 0.28rem;
+    border-radius: var(--radius-xs);
+    background: color-mix(in oklab, var(--accent-primary) 20%, transparent);
+    color: var(--accent-primary);
+    font-weight: var(--weight-semibold);
+  }
+
+  /* Tethered native popover using CSS Anchor Positioning gated with @supports */
+  .popoverPanel {
+    box-sizing: border-box;
+    inline-size: 17.5rem;
+    padding: var(--space-3);
+    overflow: hidden;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--border-strong);
+    background: var(--surface-panel);
+    color: var(--text-primary);
+    box-shadow: var(--surface-highlight), var(--shadow-lg);
+  }
+
+  @supports (position-area: block-end) {
+    .popoverPanel {
+      inset: auto;
+      margin: 0;
+      margin-block-start: 0.35rem;
+      position-area: block-end span-inline-end;
+      position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
+    }
+  }
+
+  .panelHeader {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-2);
+    margin-block-end: var(--space-3);
+  }
+
+  .panelTitle {
+    font-size: var(--text-xs);
+    font-weight: var(--weight-semibold);
+    color: var(--text-primary);
+  }
+
+  .statusChip {
+    min-block-size: 1.5rem;
+    padding: 0.14rem 0.52rem;
+    border-radius: var(--radius-full);
+    border: 1px solid var(--border-subtle);
+    background: var(--surface-sunken);
+    color: var(--text-muted);
+    font-size: 0.68rem;
+    font-weight: var(--weight-semibold);
+  }
+
+  .statusChipOn {
+    background: color-mix(in oklab, var(--accent-primary) 18%, var(--surface-elevated));
+    border-color: color-mix(in oklab, var(--accent-primary) 55%, var(--border-subtle));
+    color: var(--accent-primary);
+  }
+
+  .section {
+    display: flex;
+    flex-direction: column;
+    gap: 0.45rem;
+  }
+
+  .sectionHead {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-2);
+  }
+
+  .sectionLabel {
+    font-size: 0.7rem;
+    font-weight: var(--weight-medium);
+    color: var(--text-secondary);
+  }
+
+  .sectionVal {
+    font-size: 0.7rem;
+    font-weight: var(--weight-semibold);
+    color: var(--accent-primary);
+  }
+
+  .presetGrid {
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 0.25rem;
+  }
+
+  .countInGrid {
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 0.25rem;
+  }
+
+  .presetBtn {
+    min-block-size: 1.75rem;
+    padding: 0.18rem 0.3rem;
+    border-radius: var(--radius-xs);
+    border: 1px solid var(--border-subtle);
+    background: var(--surface-sunken);
+    color: var(--text-secondary);
+    font-size: 0.72rem;
+    font-weight: var(--weight-medium);
+  }
+
+  .presetBtn[aria-pressed='true'] {
+    background: color-mix(in oklab, var(--accent-primary) 18%, var(--surface-elevated));
+    border-color: color-mix(in oklab, var(--accent-primary) 60%, var(--border-subtle));
+    color: var(--accent-primary);
+    font-weight: var(--weight-semibold);
+  }
+
+  @media (hover: hover) {
+    .presetBtn:hover:not([aria-pressed='true']) {
+      border-color: var(--border-strong);
+      color: var(--text-primary);
+    }
+  }
+
+  .customStepper {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-2);
+    margin-block-start: 0.15rem;
+  }
+
+  .stepperLabel {
+    font-size: 0.68rem;
+    color: var(--text-muted);
+  }
+
+  .stepperControls {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.2rem;
+  }
+
+  .stepBtn {
+    inline-size: 1.65rem;
+    block-size: 1.65rem;
+    min-block-size: 1.65rem;
+    border-radius: var(--radius-xs);
+    border: 1px solid var(--border-subtle);
+    background: var(--surface-elevated);
+    color: var(--text-primary);
+    font-size: 0.85rem;
+    line-height: 1;
+  }
+
+  .stepperControls input {
+    inline-size: 2.6rem;
+    min-block-size: 1.65rem;
+    padding: 0.1rem 0.2rem;
+    text-align: center;
+    font-size: 0.72rem;
+    border-radius: var(--radius-xs);
+    border: 1px solid var(--border-subtle);
+    background: var(--surface-sunken);
+    color: var(--text-primary);
+  }
+
+  .helperText {
+    font-size: 0.66rem;
+    line-height: 1.35;
+    color: var(--text-muted);
+  }
+
+  .divider {
+    block-size: 1px;
+    background: var(--border-subtle);
+    margin-block: var(--space-3);
+  }
+
+  .liveCountIn {
+    padding: 0.18rem 0.5rem;
+    border-radius: var(--radius-sm);
+    background: color-mix(in oklab, var(--accent-primary) 18%, var(--surface-elevated));
+    border: 1px solid color-mix(in oklab, var(--accent-primary) 48%, var(--border-subtle));
+    color: var(--accent-primary);
+    font-size: 0.7rem;
+    font-weight: var(--weight-semibold);
+  }
+}

@@ -152,8 +152,8 @@ export function NamAmpPanel({ board, engineStatus, onChangeBoard }: NamAmpPanelP
       </div>
 
       <p className={styles.namHint}>
-        All amp tones run exclusively through Steven Atkinson&apos;s <code>NeuralAmpModelerCore</code> WASM
-        with real trained TONE3000 A2 captures &amp; <code>.wav</code> speaker IRs. Import more captures anytime from{' '}
+        Real 48 kHz dry electric guitar DI multi-samples (round-robin + dual-mono stereo double-tracking)
+        feeding Steven Atkinson&apos;s <code>NeuralAmpModelerCore</code> WASM &amp; <code>.wav</code> speaker IRs. Import more captures from{' '}
         <a href="https://www.tone3000.com/" target="_blank" rel="noreferrer" className={styles.namLink}>
           TONE3000
         </a>{' '}

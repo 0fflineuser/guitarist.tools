@@ -10,9 +10,12 @@ import {
   type LegatoStep,
 } from '../../domain/legato';
 import { getSharedAudioContext } from '../../audio/audioContext';
+import { getGuitarDiSampleBank } from '../../audio/guitarSampleBank';
 import { synthesizeGuitarPluckBuffer } from '../../audio/pedalboardGraph';
+import { getRuntimeCapabilities } from '../../audio/runtimeCapabilities';
 import { useLivePitch } from '../../state/useLivePitch';
 import { Badge, Card } from '../ui/Primitives';
+import { LegatoTabSheet } from './LegatoTabSheet';
 import styles from './LegatoDrill.module.css';
 
 const FRET_POSITIONS = [5, 7, 9, 12] as const;
@@ -29,16 +32,57 @@ const INITIAL_PROGRESS: LegatoProgressSnapshot = {
   repickedStepIndices: [],
 };
 
+/** Plays a single legato note preview using real 48 kHz dry DI guitar samples (with synth fallback). */
+async function playLegatoStepNote(step: LegatoStep): Promise<void> {
+  const ctx = getSharedAudioContext();
+  if (ctx.state === 'suspended') await ctx.resume();
+  const bank = getGuitarDiSampleBank(ctx);
+  await bank.preload();
+
+  const isLegato = step.articulation !== 'pick';
+  const real = bank.getNoteSample(step.midiNote, step.index, false);
+  const buf =
+    real?.buffer ??
+    synthesizeGuitarPluckBuffer(ctx, step.midiNote, 'humbucker-bridge', {
+      durationSec: 0.75,
+      legato: isLegato,
+    });
+
+  const t0 = ctx.currentTime + 0.01;
+  const lp = ctx.createBiquadFilter();
+  lp.type = 'lowpass';
+  lp.frequency.value = 4200;
+  lp.connect(ctx.destination);
+
+  const src = ctx.createBufferSource();
+  src.buffer = buf;
+  if (real) src.playbackRate.setValueAtTime(real.playbackRate, t0);
+
+  const env = ctx.createGain();
+  const gain = real ? (isLegato ? 0.36 : 0.44) : isLegato ? 0.62 : 0.76;
+  env.gain.setValueAtTime(0.0008, t0);
+  env.gain.linearRampToValueAtTime(gain, t0 + (isLegato ? 0.008 : 0.002));
+  env.gain.setValueAtTime(gain, t0 + 0.45);
+  env.gain.exponentialRampToValueAtTime(0.0008, t0 + 0.68);
+
+  src.connect(env);
+  env.connect(lp);
+  src.start(t0, real && isLegato ? 0.028 : 0);
+  src.stop(t0 + 0.72);
+}
+
 /** Plays a crisp preview of the active legato pattern (picked starts + smooth legato h/p transitions). */
 async function playLegatoPreview(steps: readonly LegatoStep[], bpm: number): Promise<void> {
   const ctx = getSharedAudioContext();
   if (ctx.state === 'suspended') await ctx.resume();
+  const bank = getGuitarDiSampleBank(ctx);
+  await bank.preload();
 
   const stepSec = 60 / Math.max(50, bpm) / 4; // 16th-note pace
   const t0 = ctx.currentTime + 0.03;
   const lp = ctx.createBiquadFilter();
   lp.type = 'lowpass';
-  lp.frequency.value = 3800;
+  lp.frequency.value = 4200;
   lp.connect(ctx.destination);
 
   let activePrev: { env: GainNode; src: AudioBufferSourceNode } | null = null;
@@ -46,10 +90,13 @@ async function playLegatoPreview(steps: readonly LegatoStep[], bpm: number): Pro
   steps.forEach((step, idx) => {
     const startAt = t0 + idx * stepSec;
     const isLegato = step.articulation !== 'pick';
-    const buf = synthesizeGuitarPluckBuffer(ctx, step.midiNote, 'humbucker-bridge', {
-      durationSec: Math.max(0.28, stepSec * 2.2),
-      legato: isLegato,
-    });
+    const real = bank.getNoteSample(step.midiNote, idx, false);
+    const buf =
+      real?.buffer ??
+      synthesizeGuitarPluckBuffer(ctx, step.midiNote, 'humbucker-bridge', {
+        durationSec: Math.max(0.28, stepSec * 2.2),
+        legato: isLegato,
+      });
 
     if (activePrev) {
       activePrev.env.gain.cancelScheduledValues(startAt);
@@ -63,16 +110,18 @@ async function playLegatoPreview(steps: readonly LegatoStep[], bpm: number): Pro
 
     const src = ctx.createBufferSource();
     src.buffer = buf;
+    if (real) src.playbackRate.setValueAtTime(real.playbackRate, startAt);
+
     const env = ctx.createGain();
-    const peakGain = isLegato ? 0.62 : 0.76;
+    const peakGain = real ? (isLegato ? 0.36 : 0.44) : isLegato ? 0.62 : 0.76;
     env.gain.setValueAtTime(0.0008, startAt);
-    env.gain.linearRampToValueAtTime(peakGain, startAt + (isLegato ? 0.006 : 0.002));
+    env.gain.linearRampToValueAtTime(peakGain, startAt + (isLegato ? 0.008 : 0.002));
     env.gain.setValueAtTime(peakGain, startAt + stepSec * 0.9);
     env.gain.exponentialRampToValueAtTime(0.0008, startAt + stepSec * 1.45);
 
     src.connect(env);
     env.connect(lp);
-    src.start(startAt);
+    src.start(startAt, real && isLegato ? 0.028 : 0);
     src.stop(startAt + stepSec * 1.55);
     activePrev = { env, src };
   });
@@ -142,6 +191,7 @@ export function LegatoDrill() {
     },
   });
 
+  const { inputShortLabel } = getRuntimeCapabilities();
   const activeStep = steps[progress.cursor] ?? steps[0];
   const repickedSet = new Set(progress.repickedStepIndices);
 
@@ -177,7 +227,11 @@ export function LegatoDrill() {
                 {listenEnabled ? 'mic' : 'mic_off'}
               </span>
               <span>
-                {pitch.isConnecting ? 'Connecting AM4…' : listenEnabled ? 'Listening (AM4)' : 'Start Listening'}
+                {pitch.isConnecting
+                  ? `Connecting ${inputShortLabel}…`
+                  : listenEnabled
+                    ? `Listening (${inputShortLabel})`
+                    : 'Start Listening'}
               </span>
             </button>
 
@@ -280,45 +334,12 @@ export function LegatoDrill() {
           )}
         </div>
 
-        <div className={styles.sequenceGrid} role="list" aria-label="Legato note sequence">
-          {steps.map((step, idx) => {
-            const isDone = idx < progress.cursor;
-            const isCurrent = idx === progress.cursor;
-            const wasRepicked = repickedSet.has(idx);
-            const artLabel =
-              step.articulation === 'pick' ? 'PICK' : step.articulation === 'h' ? 'H' : 'P';
-
-            return (
-              <div
-                key={step.index}
-                role="listitem"
-                className={[
-                  styles.stepTile,
-                  isDone ? styles.stepTileDone : '',
-                  isCurrent ? styles.stepTileCurrent : '',
-                  wasRepicked ? styles.stepTileRepicked : '',
-                ]
-                  .filter(Boolean)
-                  .join(' ')}
-              >
-                <span
-                  className={[
-                    styles.artBadge,
-                    step.articulation === 'pick' ? styles.artPick : styles.artLegato,
-                  ].join(' ')}
-                >
-                  {artLabel}
-                </span>
-                <span className={`${styles.stepFret} mono-tabular`}>
-                  <span className={styles.stepString}>{step.stringLabel}</span>
-                  {step.fret}
-                </span>
-                <span className={`${styles.stepNote} mono-tabular`}>{step.noteName}</span>
-                <span className={styles.stepFinger}>F{step.finger}</span>
-              </div>
-            );
-          })}
-        </div>
+        <LegatoTabSheet
+          steps={steps}
+          cursor={progress.cursor}
+          repickedIndices={repickedSet}
+          onPreviewStep={(step) => void playLegatoStepNote(step)}
+        />
 
         <p className={styles.tipText}>{spec.tip}</p>
 

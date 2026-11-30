@@ -180,7 +180,7 @@ export function PedalboardModal({
     >
       <div className={styles.topToolbar}>
         <div className={styles.toolbarGroup}>
-          <span className={styles.sectionLabel}>Guitar Pickup</span>
+          <span className={styles.sectionLabel}>Guitar DI Pickup</span>
           <SegmentedControl<GuitarPickupId>
             ariaLabel="Guitar pickup selection"
             value={board.pickup}
@@ -191,14 +191,25 @@ export function PedalboardModal({
               { value: 'single-coil', label: 'Single Coil' },
             ]}
           />
+          <SegmentedControl<'single' | 'double'>
+            ariaLabel="Stereo tracking mode"
+            value={board.nam.doubleTrack ? 'double' : 'single'}
+            onChange={(mode) =>
+              onChange({ ...board, nam: { ...board.nam, doubleTrack: mode === 'double' } })
+            }
+            options={[
+              { value: 'single', label: 'Single Track' },
+              { value: 'double', label: 'Double-Track L/R' },
+            ]}
+          />
         </div>
 
         <div className={styles.toolbarGroup}>
           <Button variant="secondary" size="sm" icon="music_note" onClick={onAuditionClean}>
-            Audition Clean Chord
+            Clean Chord
           </Button>
           <Button variant="secondary" size="sm" icon="bolt" onClick={onAuditionRiff}>
-            Audition Riff
+            Metal Riff
           </Button>
         </div>
       </div>

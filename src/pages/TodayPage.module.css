@@ -8,61 +8,78 @@
   .header {
     display: flex;
     flex-wrap: wrap;
-    align-items: flex-start;
+    align-items: flex-end;
     justify-content: space-between;
     gap: var(--space-4);
+    padding-block-end: var(--space-4);
+    border-block-end: 1px solid var(--border-subtle);
   }
 
   .kicker {
     display: inline-block;
     font-family: var(--font-mono);
-    font-size: var(--text-xs);
-    text-transform: uppercase;
-    letter-spacing: 0.08em;
-    color: var(--accent-primary);
-    margin-block-end: var(--space-1);
+    font-size: var(--text-2xs);
+    font-weight: var(--weight-medium);
+    color: var(--text-muted);
+    margin-block-end: 0.2rem;
   }
 
   .title {
     font-size: var(--text-2xl);
+    letter-spacing: -0.025em;
   }
 
   .subtitle {
     color: var(--text-secondary);
-    max-inline-size: 46rem;
-    margin-block-start: var(--space-2);
+    font-size: var(--text-sm);
+    max-inline-size: 60ch;
+    margin-block-start: var(--space-1);
   }
 
+  /* Unified Linear-style 3-column hairline KPI strip */
   .statsStrip {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr));
-    gap: var(--space-3);
+    background: var(--surface-panel);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--card-radius);
+    overflow: hidden;
   }
 
-  .statCard {
+  .statCell {
     display: flex;
     flex-direction: column;
-    gap: var(--space-1);
-    padding: var(--space-4);
+    gap: 0.2rem;
+    padding: var(--space-4) var(--space-5);
+    border-inline-end: 1px solid var(--border-subtle);
+  }
+
+  .statCell:last-child {
+    border-inline-end: 0;
   }
 
   .statLabel {
     font-size: var(--text-xs);
-    color: var(--text-secondary);
-    text-transform: uppercase;
-    letter-spacing: 0.05em;
-    font-weight: var(--weight-semibold);
+    color: var(--text-muted);
+    font-weight: var(--weight-medium);
   }
 
   .statValue {
     font-size: var(--text-xl);
-    font-weight: var(--weight-extrabold);
+    font-weight: var(--weight-semibold);
+    letter-spacing: -0.02em;
+    color: var(--text-primary);
   }
 
   .heroCard {
     display: flex;
     flex-direction: column;
     gap: var(--space-4);
+    background: linear-gradient(
+      to bottom var(--in-oklab),
+      color-mix(in oklab, var(--accent-primary) 4.5%, var(--surface-panel)),
+      var(--surface-panel) 48%
+    );
   }
 
   .heroTop {
@@ -82,6 +99,7 @@
 
   .heroTitle {
     font-size: var(--text-lg);
+    letter-spacing: -0.02em;
   }
 
   .heroActions {
@@ -94,6 +112,7 @@
     display: flex;
     flex-direction: column;
     border-block-start: 1px solid var(--border-subtle);
+    margin-inline: calc(var(--card-padding) * -1);
   }
 
   .blockRow {
@@ -101,6 +120,12 @@
     align-items: center;
     gap: var(--space-3);
     padding-block: var(--space-3);
+    padding-inline: var(--card-padding);
+    transition: background-color var(--duration-fast) var(--ease-standard);
+  }
+
+  .blockRow:hover {
+    background: color-mix(in oklab, var(--text-primary) 2.5%, transparent);
   }
 
   .blockRow:not(:last-child) {
@@ -111,13 +136,14 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    inline-size: 1.85rem;
-    block-size: 1.85rem;
-    border-radius: var(--radius-full);
+    inline-size: 1.7rem;
+    block-size: 1.7rem;
+    border-radius: var(--radius-sm);
     background: var(--surface-elevated);
-    border: 1px solid var(--border-strong);
+    border: 1px solid var(--border-subtle);
     font-size: var(--text-xs);
-    font-weight: var(--weight-bold);
+    font-weight: var(--weight-semibold);
+    color: var(--text-secondary);
     flex-shrink: 0;
   }
 
@@ -127,13 +153,15 @@
   }
 
   .blockTitle {
-    font-weight: var(--weight-semibold);
-    font-size: var(--text-base);
+    font-weight: var(--weight-medium);
+    font-size: var(--text-sm);
+    color: var(--text-primary);
   }
 
   .blockMeta {
     font-size: var(--text-xs);
-    color: var(--text-secondary);
+    color: var(--text-muted);
+    margin-block-start: 0.1rem;
   }
 
   .twoCol {
@@ -157,13 +185,14 @@
   }
 
   .cardTitle {
-    font-size: var(--text-lg);
+    font-size: var(--text-md);
+    font-weight: var(--weight-semibold);
   }
 
   .cardSub {
     font-size: var(--text-xs);
-    color: var(--text-secondary);
-    margin-block-start: var(--space-1);
+    color: var(--text-muted);
+    margin-block-start: 0.2rem;
   }
 
   .techList {
@@ -175,7 +204,7 @@
   .techItem {
     display: flex;
     flex-direction: column;
-    gap: var(--space-2);
+    gap: 0.45rem;
   }
 
   .techHead {
@@ -187,12 +216,12 @@
 
   .techName {
     font-size: var(--text-sm);
-    font-weight: var(--weight-semibold);
+    font-weight: var(--weight-medium);
   }
 
   .techBpm {
     font-size: var(--text-xs);
-    color: var(--text-secondary);
+    color: var(--text-muted);
     white-space: nowrap;
   }
 
@@ -202,8 +231,8 @@
   }
 
   .inlineLink {
-    font-size: var(--text-sm);
-    font-weight: var(--weight-semibold);
+    font-size: var(--text-xs);
+    font-weight: var(--weight-medium);
     color: var(--accent-primary);
   }
 
@@ -216,20 +245,22 @@
     align-items: center;
     justify-content: space-between;
     gap: var(--space-3);
-    padding: var(--space-4);
+    padding: var(--space-3) var(--space-4);
     border-radius: var(--radius-md);
     background: var(--surface-elevated);
     border: 1px solid var(--border-subtle);
   }
 
   .songName {
-    font-weight: var(--weight-bold);
+    font-weight: var(--weight-semibold);
+    font-size: var(--text-sm);
     margin-block-start: var(--space-2);
   }
 
   .songMeta {
     font-size: var(--text-xs);
-    color: var(--text-secondary);
+    color: var(--text-muted);
+    margin-block-start: 0.1rem;
   }
 
   .pinnedList {
@@ -246,15 +277,22 @@
     padding: var(--space-3);
     border-radius: var(--radius-sm);
     border: 1px solid var(--border-subtle);
+    transition: background-color var(--duration-fast) var(--ease-standard),
+      border-color var(--duration-fast) var(--ease-standard);
+  }
+
+  .pinnedRow:hover {
+    background: var(--surface-elevated);
+    border-color: var(--border-strong);
   }
 
   .pinnedName {
-    font-weight: var(--weight-semibold);
+    font-weight: var(--weight-medium);
     font-size: var(--text-sm);
   }
 
   .pinnedMeta {
     font-size: var(--text-xs);
-    color: var(--text-secondary);
+    color: var(--text-muted);
   }
 }

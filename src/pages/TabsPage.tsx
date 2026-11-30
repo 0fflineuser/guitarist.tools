@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import type { TabTrack, UploadedTabSong } from '../domain/tabModel';
+import { getRuntimeCapabilities } from '../audio/runtimeCapabilities';
 import { usePractice } from '../state/store';
 import { Badge, Button, Card } from '../components/ui/Primitives';
 import { TabPlayer } from '../components/tabs/TabPlayer';
@@ -8,6 +9,7 @@ import styles from './TabsPage.module.css';
 
 export default function TabsPage() {
   const { data, upsertTabSong, deleteTabSong } = usePractice();
+  const { isTabUploadAvailable } = getRuntimeCapabilities();
   const songs = data.tabSongs;
 
   const [selectedSongId, setSelectedSongId] = useState<string | null>(null);
@@ -44,6 +46,7 @@ export default function TabsPage() {
   };
 
   const handleOpenUpload = (forSongId: string | null) => {
+    if (!isTabUploadAvailable) return;
     setUploadTargetSongId(forSongId);
     setUploadModalOpen(true);
   };
@@ -52,12 +55,18 @@ export default function TabsPage() {
     <div className={styles.page}>
       <header className={styles.header}>
         <div>
-          <span className={styles.kicker}>Interactive Tab Studio · PDF / AI + Live Matching</span>
+          <span className={styles.kicker}>
+            {isTabUploadAvailable
+              ? 'Interactive Tab Studio · PDF / AI + Live Matching'
+              : 'Interactive Tab Studio · Web Playback + Live Matching'}
+          </span>
           <h1 className={styles.title}>{activeSong ? activeSong.title : 'Tabs Library'}</h1>
           <p className={styles.subtitle}>
             {activeSong
-              ? 'Play synthesized guitar audio, customize tone & speed, loop tricky bars, and match your live playing.'
-              : 'Upload guitar tab PDFs (parsed with Gemini AI or locally), organize Lead & Rhythm tracks per song, and play along.'}
+              ? 'Play real 48 kHz dry DI guitar audio through NAM, customize tone & speed, loop tricky bars, and match your live playing.'
+              : isTabUploadAvailable
+                ? 'Upload guitar tab PDFs (parsed with Gemini AI), organize Lead & Rhythm tracks per song, and play along.'
+                : 'Browse, play, edit, loop, and match tabs directly in your browser. PDF tab upload is available in the Desktop app.'}
           </p>
         </div>
 
@@ -67,20 +76,57 @@ export default function TabsPage() {
               All Songs
             </Button>
           )}
-          <Button variant="primary" icon="upload_file" onClick={() => handleOpenUpload(activeSong?.id ?? null)}>
-            {activeSong ? 'Add Track (PDF)' : 'Upload Tab PDF'}
+          <Button
+            variant={isTabUploadAvailable ? 'primary' : 'secondary'}
+            size="sm"
+            icon="upload_file"
+            disabled={!isTabUploadAvailable}
+            title={
+              isTabUploadAvailable
+                ? undefined
+                : 'Tab upload is unavailable in the web app because Gemini PDF parsing requires the Desktop app.'
+            }
+            onClick={() => handleOpenUpload(activeSong?.id ?? null)}
+          >
+            {isTabUploadAvailable
+              ? activeSong
+                ? 'Add Track (PDF)'
+                : 'Upload Tab PDF'
+              : 'Upload Unavailable (Web)'}
           </Button>
         </div>
       </header>
+
+      {!isTabUploadAvailable && (
+        <div className={styles.webModeNotice} role="status">
+          <span className="material-symbols-outlined" aria-hidden="true">
+            info
+          </span>
+          <span>
+            <strong>Web Mode:</strong> Tab PDF upload is unavailable without the Desktop app (Gemini PDF parsing is
+            disabled in web mode). Playback, NAM tone modeling, looping, and microphone matching via{' '}
+            <code>getUserMedia</code> remain fully available.
+          </span>
+        </div>
+      )}
 
       {!activeSong ? (
         <div className={styles.libraryGrid}>
           {songs.length === 0 ? (
             <Card className={styles.emptyCard}>
-              <h2>No songs uploaded yet</h2>
-              <p>Upload your first guitar tab PDF to parse it into an interactive playable tab.</p>
-              <Button variant="primary" icon="upload_file" onClick={() => handleOpenUpload(null)}>
-                Upload Tab PDF
+              <h2>No songs in library</h2>
+              <p>
+                {isTabUploadAvailable
+                  ? 'Upload your first guitar tab PDF to parse it into an interactive playable tab.'
+                  : 'Tab PDF upload is only available in the Desktop app. Import a JSON backup in Settings to load saved tabs on the web.'}
+              </p>
+              <Button
+                variant="primary"
+                icon="upload_file"
+                disabled={!isTabUploadAvailable}
+                onClick={() => handleOpenUpload(null)}
+              >
+                {isTabUploadAvailable ? 'Upload Tab PDF' : 'Upload Unavailable (Web)'}
               </Button>
             </Card>
           ) : (
@@ -122,9 +168,11 @@ export default function TabsPage() {
                   <Button variant="primary" size="sm" icon="play_arrow" onClick={() => openSong(song)}>
                     Open Player
                   </Button>
-                  <Button variant="secondary" size="sm" icon="add" onClick={() => handleOpenUpload(song.id)}>
-                    Add Track
-                  </Button>
+                  {isTabUploadAvailable && (
+                    <Button variant="secondary" size="sm" icon="add" onClick={() => handleOpenUpload(song.id)}>
+                      Add Track
+                    </Button>
+                  )}
                 </div>
               </Card>
             ))
@@ -187,14 +235,16 @@ export default function TabsPage() {
         </div>
       )}
 
-      <UploadTabModal
-        key={`${uploadModalOpen}-${uploadTargetSongId ?? 'new'}`}
-        open={uploadModalOpen}
-        defaultSongId={uploadTargetSongId}
-        songs={songs}
-        onClose={() => setUploadModalOpen(false)}
-        onImported={(song, trackId) => openSong(song, trackId)}
-      />
+      {isTabUploadAvailable && (
+        <UploadTabModal
+          key={`${uploadModalOpen}-${uploadTargetSongId ?? 'new'}`}
+          open={uploadModalOpen}
+          defaultSongId={uploadTargetSongId}
+          songs={songs}
+          onClose={() => setUploadModalOpen(false)}
+          onImported={(song, trackId) => openSong(song, trackId)}
+        />
+      )}
     </div>
   );
 }

@@ -549,7 +549,7 @@ export function RhythmSyncMonitor({ initialPatternId = 'gallop' }: RhythmSyncMon
           <div className={styles.transportRow}>
             <Button
               variant="primary"
-              size="lg"
+              size="md"
               icon={isPlaying ? 'stop' : 'play_arrow'}
               className={styles.startBtn}
               onClick={togglePlay}
@@ -558,7 +558,7 @@ export function RhythmSyncMonitor({ initialPatternId = 'gallop' }: RhythmSyncMon
             </Button>
             <Button
               variant={justLogged ? 'primary' : 'secondary'}
-              size="lg"
+              size="md"
               icon={justLogged ? 'check' : 'bookmark_add'}
               onClick={handleLogBpm}
             >

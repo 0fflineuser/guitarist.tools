@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react';
 import { NavLink } from 'react-router-dom';
+import { getRuntimeCapabilities } from '../../audio/runtimeCapabilities';
 import styles from './AppShell.module.css';
 
 interface NavItem {
@@ -9,19 +10,45 @@ interface NavItem {
   end?: boolean;
 }
 
-const DESKTOP_NAV: readonly NavItem[] = [
-  { to: '/', label: 'Today', icon: 'play_circle', end: true },
-  { to: '/exercises', label: 'Exercises', icon: 'graphic_eq' },
-  { to: '/tabs', label: 'Tabs', icon: 'library_music' },
-  { to: '/curriculum', label: 'Curriculum', icon: 'school' },
-  { to: '/workouts', label: 'Builder', icon: 'tune' },
-  { to: '/tools', label: 'Tools', icon: 'straighten' },
-  { to: '/settings', label: 'Settings', icon: 'settings' },
+interface NavGroup {
+  label: string;
+  items: readonly NavItem[];
+}
+
+const NAV_GROUPS: readonly NavGroup[] = [
+  {
+    label: 'Practice',
+    items: [
+      { to: '/', label: 'Today', icon: 'play_circle', end: true },
+      { to: '/exercises', label: 'Exercises', icon: 'graphic_eq' },
+      { to: '/tabs', label: 'Tabs', icon: 'library_music' },
+    ],
+  },
+  {
+    label: 'Training',
+    items: [
+      { to: '/curriculum', label: 'Curriculum', icon: 'school' },
+      { to: '/workouts', label: 'Builder', icon: 'tune' },
+    ],
+  },
+  {
+    label: 'Studio',
+    items: [
+      { to: '/tab-builder', label: 'Tab Builder', icon: 'queue_music' },
+      { to: '/tools', label: 'Tools', icon: 'straighten' },
+      { to: '/settings', label: 'Settings', icon: 'settings' },
+    ],
+  },
 ];
 
-const MOBILE_TABS: readonly NavItem[] = DESKTOP_NAV.slice(0, 5);
+const MOBILE_TABS: readonly NavItem[] = [
+  ...NAV_GROUPS[0]!.items,
+  ...NAV_GROUPS[1]!.items,
+];
 
 export function AppShell({ children }: { children: ReactNode }) {
+  const { engineBadgeLabel } = getRuntimeCapabilities();
+
   return (
     <div className={styles.shell}>
       <a href="#main-content" className="skip-link">
@@ -33,27 +60,41 @@ export function AppShell({ children }: { children: ReactNode }) {
           <span className={styles.brandMark} aria-hidden="true">
             <span className="material-symbols-outlined">graphic_eq</span>
           </span>
-          <div>
+          <div className={styles.brandCopy}>
             <div className={styles.brandName}>guitarist.tools</div>
-            <div className={styles.brandSub}>Studio Precision · Std E</div>
+            <div className={styles.brandSub}>Std E · 440 Hz</div>
           </div>
         </div>
 
         <nav className={styles.sideNav}>
-          {DESKTOP_NAV.map((item) => (
-            <NavLink
-              key={item.to}
-              to={item.to}
-              end={item.end}
-              className={({ isActive }) => `${styles.sideLink} ${isActive ? styles.sideLinkActive : ''}`}
-            >
-              <span className="material-symbols-outlined" aria-hidden="true">
-                {item.icon}
-              </span>
-              <span>{item.label}</span>
-            </NavLink>
+          {NAV_GROUPS.map((group) => (
+            <div key={group.label} className={styles.navGroup}>
+              <div className={styles.navGroupLabel}>{group.label}</div>
+              <div className={styles.navGroupList}>
+                {group.items.map((item) => (
+                  <NavLink
+                    key={item.to}
+                    to={item.to}
+                    end={item.end}
+                    className={({ isActive }) =>
+                      `${styles.sideLink} ${isActive ? styles.sideLinkActive : ''}`
+                    }
+                  >
+                    <span className="material-symbols-outlined" aria-hidden="true">
+                      {item.icon}
+                    </span>
+                    <span>{item.label}</span>
+                  </NavLink>
+                ))}
+              </div>
+            </div>
           ))}
         </nav>
+
+        <div className={styles.sidebarFooter}>
+          <span className={styles.statusDot} aria-hidden="true" />
+          <span className="mono-tabular">{engineBadgeLabel}</span>
+        </div>
       </aside>
 
       <div className={styles.contentColumn}>
@@ -67,7 +108,9 @@ export function AppShell({ children }: { children: ReactNode }) {
           <div style={{ display: 'flex', gap: 'var(--space-1)' }}>
             <NavLink
               to="/tools"
-              className={({ isActive }) => `${styles.mobileSettingsBtn} ${isActive ? styles.mobileLinkActive : ''}`}
+              className={({ isActive }) =>
+                `${styles.mobileSettingsBtn} ${isActive ? styles.mobileLinkActive : ''}`
+              }
               aria-label="Studio tools"
             >
               <span className="material-symbols-outlined" aria-hidden="true">
@@ -76,7 +119,9 @@ export function AppShell({ children }: { children: ReactNode }) {
             </NavLink>
             <NavLink
               to="/settings"
-              className={({ isActive }) => `${styles.mobileSettingsBtn} ${isActive ? styles.mobileLinkActive : ''}`}
+              className={({ isActive }) =>
+                `${styles.mobileSettingsBtn} ${isActive ? styles.mobileLinkActive : ''}`
+              }
               aria-label="Settings and backup"
             >
               <span className="material-symbols-outlined" aria-hidden="true">
@@ -97,7 +142,9 @@ export function AppShell({ children }: { children: ReactNode }) {
             key={item.to}
             to={item.to}
             end={item.end}
-            className={({ isActive }) => `${styles.mobileLink} ${isActive ? styles.mobileLinkActive : ''}`}
+            className={({ isActive }) =>
+              `${styles.mobileLink} ${isActive ? styles.mobileLinkActive : ''}`
+            }
           >
             <span className="material-symbols-outlined" aria-hidden="true">
               {item.icon}

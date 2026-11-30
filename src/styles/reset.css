@@ -8,7 +8,9 @@
     margin: 0;
   }
 
-  :where(div, section, article, main, aside, header, footer, nav, form, fieldset, dialog, button, input, select, textarea, a, span, ul, ol, li, pre, code) {
+  *,
+  *::before,
+  *::after {
     box-sizing: inherit;
   }
 

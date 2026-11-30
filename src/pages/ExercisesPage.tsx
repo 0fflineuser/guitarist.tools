@@ -5,7 +5,7 @@ import { EXERCISE_MAP } from '../data/exercises';
 import { Card, SegmentedControl } from '../components/ui/Primitives';
 import { RhythmSyncMonitor } from '../components/rhythm/RhythmSyncMonitor';
 import { NativeCoreAudioSync } from '../components/rhythm/NativeCoreAudioSync';
-import { isTauriRuntime } from '../audio/nativeRhythmBridge';
+import { getRuntimeCapabilities } from '../audio/runtimeCapabilities';
 import { CagedStepper } from '../components/fretboard/CagedStepper';
 import { BendingDrill } from '../components/bending/BendingDrill';
 import { LegatoDrill } from '../components/legato/LegatoDrill';
@@ -29,6 +29,7 @@ function parseExerciseTab(val: string | null): ExerciseTab {
 export default function ExercisesPage() {
   const [searchParams] = useSearchParams();
   const { data, logBpm, rememberExerciseBpm, setMetronomeSound } = usePractice();
+  const { isDesktopApp } = getRuntimeCapabilities();
 
   const initialTab: ExerciseTab = parseExerciseTab(searchParams.get('tab'));
   const initialPattern = parsePatternParam(searchParams.get('pattern'));
@@ -47,8 +48,9 @@ export default function ExercisesPage() {
           <span className={styles.kicker}>Interactive Practice Lab · Real-Time Feedback</span>
           <h1 className={styles.title}>Exercises</h1>
           <p className={styles.subtitle}>
-            Ultra-low-latency Fractal AM4 CoreAudio drills for picking sync, bend intonation, legato hammer-on/pull-off
-            control, and all five CAGED shapes.
+            {isDesktopApp
+              ? 'Ultra-low-latency Fractal AM4 CoreAudio drills for picking sync, bend intonation, legato hammer-on/pull-off control, and all five CAGED shapes.'
+              : 'Real-time Web Audio microphone (getUserMedia) drills for picking sync, bend intonation, legato hammer-on/pull-off control, and all five CAGED shapes.'}
           </p>
         </div>
 
@@ -66,7 +68,7 @@ export default function ExercisesPage() {
       </header>
 
       {activeTab === 'gallop-sync' ? (
-        isTauriRuntime() ? (
+        isDesktopApp ? (
           <NativeCoreAudioSync initialPatternId={initialPattern} />
         ) : (
           <RhythmSyncMonitor initialPatternId={initialPattern} />

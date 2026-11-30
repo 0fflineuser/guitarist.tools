@@ -10,6 +10,19 @@ import styles from './TabPlayer.module.css';
 const STRING_LABELS = ['e', 'B', 'G', 'D', 'A', 'E'] as const;
 const BARS_PER_SYSTEM = 4;
 const LOOP_DRAG_THRESHOLD_PX = 6;
+const SHEET_PX_PER_BEAT = 64;
+const SHEET_MIN_MEASURE_PX = 184;
+const SHEET_MIN_STEP_PX = 16;
+
+/** Fixed measure width in pixels so engraved sheets never expand or compress on window resize. */
+function getFixedSheetMeasureWidthPx(bar: TabBar): number {
+  const beats = bar.beats ?? 4;
+  return Math.max(
+    SHEET_MIN_MEASURE_PX,
+    Math.round(beats * SHEET_PX_PER_BEAT),
+    bar.columns.length * SHEET_MIN_STEP_PX,
+  );
+}
 
 interface TabSheetViewProps {
   bars: readonly TabBar[];
@@ -864,7 +877,11 @@ export function TabSheetView({
 
             <div
               className={styles.systemMeasures}
-              style={{ gridTemplateColumns: `repeat(${sys.bars.length}, minmax(0, 1fr))` }}
+              style={{
+                gridTemplateColumns: sys.bars
+                  .map((b) => `${getFixedSheetMeasureWidthPx(b)}px`)
+                  .join(' '),
+              }}
             >
               {sys.bars.map((bar) => {
                 const [loopStartStep, loopEndStep] = getBarLoopSlice(bar.index, bar.columns.length, visibleLoop);

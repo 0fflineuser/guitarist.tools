@@ -23,6 +23,7 @@ type WorkletInMsg =
       normalize: boolean;
       gateThresholdDb: number;
       enabled: boolean;
+      stereoMode: boolean;
     }
   | { type: 'reset' };
 
@@ -31,21 +32,25 @@ function dbToLinear(db: number): number {
 }
 
 /**
- * Real-time Neural Amp Modeler (NAM) AudioWorkletProcessor powered by
+ * Real-time Dual-Mono Stereo Neural Amp Modeler (NAM) AudioWorkletProcessor powered by
  * Steven Atkinson's NeuralAmpModelerCore compiled to WebAssembly (@opendaw/nam-wasm).
+ * Supports independent Left/Right neural amp instances for authentic stereo double-tracking.
  */
 class NamAudioWorkletProcessor extends AudioWorkletProcessor {
   private nam: NamWasmModule | null = null;
-  private instanceId = -1;
+  private instanceL = -1;
+  private instanceR = -1;
   private pendingModel: { modelJson: string; requestId: number } | null = null;
 
   private enabled = true;
+  private stereoMode = true;
   private inputGain = 1.0;
   private outputGain = 1.0;
   private normalize = true;
   private loudnessCompGain = 1.0;
   private gateThresholdLin = 0;
-  private gateEnv = 0;
+  private gateEnvL = 0;
+  private gateEnvR = 0;
 
   private inScratch = new Float32Array(128);
   private outScratch = new Float32Array(128);
@@ -59,12 +64,31 @@ class NamAudioWorkletProcessor extends AudioWorkletProcessor {
 
   private async initWasm(wasmBinary?: ArrayBuffer): Promise<void> {
     try {
-      const emModule = await createNamModule(wasmBinary ? { wasmBinary } : undefined);
+      // AudioWorkletGlobalScope omits URL and may omit TextDecoder on some engines;
+      // passing `locateFile` bypasses Emscripten's `new URL('nam.wasm', import.meta.url)`
+      // so our pre-fetched `wasmBinary` instantiates directly with zero network/URL calls.
+      const g = globalThis as Record<string, unknown>;
+      if (typeof g.TextDecoder === 'undefined') {
+        g.TextDecoder = class MinimalUtf8Decoder {
+          decode(bytes?: Uint8Array): string {
+            if (!bytes) return '';
+            let out = '';
+            for (let i = 0; i < bytes.length; i++) out += String.fromCharCode(bytes[i]!);
+            return out;
+          }
+        };
+      }
+
+      const emModule = await createNamModule({
+        ...(wasmBinary ? { wasmBinary } : {}),
+        locateFile: (file: string) => file,
+      });
       const nam = NamWasmModule.fromModule(emModule, 128);
       nam.setSampleRate(sampleRate);
       nam.setMaxBufferSize(128);
       this.nam = nam;
-      this.instanceId = nam.createInstance();
+      this.instanceL = nam.createInstance();
+      this.instanceR = nam.createInstance();
       this.port.postMessage({ type: 'ready', sampleRate });
 
       if (this.pendingModel) {
@@ -81,19 +105,22 @@ class NamAudioWorkletProcessor extends AudioWorkletProcessor {
   }
 
   private applyModelLoad(modelJson: string, requestId: number): void {
-    if (!this.nam || this.instanceId < 0) {
+    if (!this.nam || this.instanceL < 0) {
       this.pendingModel = { modelJson, requestId };
       return;
     }
     try {
-      const success = Boolean(this.nam.loadModel(this.instanceId, modelJson));
-      const hasLoudness = success && Boolean(this.nam.hasModelLoudness(this.instanceId));
-      const loudnessDb = hasLoudness ? this.nam.getModelLoudness(this.instanceId) : -18;
+      const successL = Boolean(this.nam.loadModel(this.instanceL, modelJson));
+      if (successL && this.instanceR >= 0) {
+        this.nam.loadModel(this.instanceR, modelJson);
+      }
+      const hasLoudness = successL && Boolean(this.nam.hasModelLoudness(this.instanceL));
+      const loudnessDb = hasLoudness ? this.nam.getModelLoudness(this.instanceL) : -18;
       // Match standard NAM plugin -18 dB reference loudness when normalize is active
       this.loudnessCompGain = hasLoudness
         ? Math.max(0.12, Math.min(8.0, dbToLinear(-18 - loudnessDb)))
         : 1.0;
-      this.port.postMessage({ type: 'modelLoaded', requestId, success, hasLoudness, loudnessDb });
+      this.port.postMessage({ type: 'modelLoaded', requestId, success: successL, hasLoudness, loudnessDb });
     } catch (err) {
       this.port.postMessage({
         type: 'modelLoaded',
@@ -110,38 +137,81 @@ class NamAudioWorkletProcessor extends AudioWorkletProcessor {
         this.applyModelLoad(msg.modelJson, msg.requestId);
         break;
       case 'unloadModel':
-        if (this.nam && this.instanceId >= 0) {
-          this.nam.unloadModel(this.instanceId);
-        }
+        if (this.nam && this.instanceL >= 0) this.nam.unloadModel(this.instanceL);
+        if (this.nam && this.instanceR >= 0) this.nam.unloadModel(this.instanceR);
         this.loudnessCompGain = 1.0;
         break;
       case 'setParams':
         this.enabled = msg.enabled;
+        this.stereoMode = msg.stereoMode;
         this.inputGain = dbToLinear(Math.max(-24, Math.min(24, msg.inputDb)));
         this.outputGain = dbToLinear(Math.max(-24, Math.min(24, msg.outputDb)));
         this.normalize = msg.normalize;
         this.gateThresholdLin = msg.gateThresholdDb <= -79 ? 0 : dbToLinear(msg.gateThresholdDb);
         break;
       case 'reset':
-        if (this.nam && this.instanceId >= 0) {
-          this.nam.reset(this.instanceId);
-        }
+        if (this.nam && this.instanceL >= 0) this.nam.reset(this.instanceL);
+        if (this.nam && this.instanceR >= 0) this.nam.reset(this.instanceR);
         break;
     }
   }
 
+  private processChannel(
+    instanceId: number,
+    src: Float32Array,
+    dst: Float32Array,
+    isRight: boolean,
+  ): void {
+    const n = src.length;
+    const inView = n === this.inScratch.length ? this.inScratch : this.inScratch.subarray(0, n);
+    const outView = n === this.outScratch.length ? this.outScratch : this.outScratch.subarray(0, n);
+
+    const gateThr = this.gateThresholdLin;
+    let gateEnv = isRight ? this.gateEnvR : this.gateEnvL;
+    for (let i = 0; i < n; i++) {
+      let s = src[i]! * this.inputGain;
+      if (gateThr > 0) {
+        const abs = Math.abs(s);
+        gateEnv = abs > gateEnv ? 0.25 * abs + 0.75 * gateEnv : 0.996 * gateEnv;
+        const gateGain = gateEnv >= gateThr ? 1 : (gateEnv / gateThr) * (gateEnv / gateThr);
+        s *= gateGain;
+      }
+      inView[i] = s;
+    }
+    if (isRight) {
+      this.gateEnvR = gateEnv;
+    } else {
+      this.gateEnvL = gateEnv;
+    }
+
+    this.nam!.process(instanceId, inView, outView);
+
+    const totalOut = this.outputGain * (this.normalize ? this.loudnessCompGain : 1.0);
+    for (let i = 0; i < n; i++) {
+      const y = outView[i]! * totalOut;
+      dst[i] = Number.isFinite(y) ? Math.max(-2.5, Math.min(2.5, y)) : 0;
+    }
+  }
+
   process(inputs: Float32Array[][], outputs: Float32Array[][]): boolean {
-    const input = inputs[0]?.[0];
-    const output = outputs[0]?.[0];
-    if (!output) return true;
-    if (!input) {
-      output.fill(0);
+    const inBus = inputs[0];
+    const outBus = outputs[0];
+    const outL = outBus?.[0];
+    const outR = outBus?.[1];
+    if (!outL) return true;
+
+    const inL = inBus?.[0];
+    const inR = inBus?.[1];
+    if (!inL) {
+      outL.fill(0);
+      outR?.fill(0);
       return true;
     }
 
-    const n = input.length;
-    if (!this.enabled || !this.nam || this.instanceId < 0 || !this.nam.hasModel(this.instanceId)) {
-      output.set(input);
+    const n = inL.length;
+    if (!this.enabled || !this.nam || this.instanceL < 0 || !this.nam.hasModel(this.instanceL)) {
+      outL.set(inL);
+      if (outR) outR.set(inR ?? inL);
       return true;
     }
 
@@ -151,28 +221,19 @@ class NamAudioWorkletProcessor extends AudioWorkletProcessor {
       this.nam.setMaxBufferSize(n);
     }
 
-    const inView = n === this.inScratch.length ? this.inScratch : this.inScratch.subarray(0, n);
-    const outView = n === this.outScratch.length ? this.outScratch : this.outScratch.subarray(0, n);
+    this.processChannel(this.instanceL, inL, outL, false);
 
-    // Apply input gain + optional soft noise gate before neural amp capture
-    const gateThr = this.gateThresholdLin;
-    for (let i = 0; i < n; i++) {
-      let s = input[i]! * this.inputGain;
-      if (gateThr > 0) {
-        const abs = Math.abs(s);
-        this.gateEnv = abs > this.gateEnv ? 0.25 * abs + 0.75 * this.gateEnv : 0.996 * this.gateEnv;
-        const gateGain = this.gateEnv >= gateThr ? 1 : (this.gateEnv / gateThr) * (this.gateEnv / gateThr);
-        s *= gateGain;
+    if (outR) {
+      const canRunRight =
+        this.stereoMode &&
+        inR !== undefined &&
+        this.instanceR >= 0 &&
+        this.nam.hasModel(this.instanceR);
+      if (canRunRight) {
+        this.processChannel(this.instanceR, inR, outR, true);
+      } else {
+        outR.set(outL);
       }
-      inView[i] = s;
-    }
-
-    this.nam.process(this.instanceId, inView, outView);
-
-    const totalOut = this.outputGain * (this.normalize ? this.loudnessCompGain : 1.0);
-    for (let i = 0; i < n; i++) {
-      const y = outView[i]! * totalOut;
-      output[i] = Number.isFinite(y) ? Math.max(-2.5, Math.min(2.5, y)) : 0;
     }
 
     return true;

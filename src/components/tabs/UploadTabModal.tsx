@@ -11,6 +11,7 @@ import {
   resolveImportedBpm,
   type PdfImportProgress,
 } from '../../audio/pdfTabImporter';
+import { getRuntimeCapabilities } from '../../audio/runtimeCapabilities';
 import { usePractice } from '../../state/store';
 import { Button, ModalDialog, SegmentedControl } from '../ui/Primitives';
 import styles from './UploadTabModal.module.css';
@@ -106,6 +107,10 @@ export function UploadTabModal({ open, defaultSongId, songs, onClose, onImported
 
   const handleImport = async () => {
     setError(null);
+    if (!getRuntimeCapabilities().isTabUploadAvailable) {
+      setError('Tab upload is unavailable in the web app because Gemini PDF parsing requires the Desktop app.');
+      return;
+    }
     const precheckBpm = resolveImportedBpm(bpmInput);
     if ('error' in precheckBpm) {
       setError(precheckBpm.error);

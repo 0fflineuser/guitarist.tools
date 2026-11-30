@@ -11,6 +11,7 @@ import {
   type BendPrompt,
 } from '../../domain/bending';
 import { playBendReference, TargetPitchDrone } from '../../audio/bendReferenceAudio';
+import { getRuntimeCapabilities } from '../../audio/runtimeCapabilities';
 import { useLivePitch } from '../../state/useLivePitch';
 import { Badge, Card, SegmentedControl } from '../ui/Primitives';
 import { BendFretboardSvg } from './BendFretboardSvg';
@@ -219,8 +220,9 @@ export function BendingDrill() {
   const visibleStrings =
     mode === 'unison' ? STRING_FILTERS.filter((s) => s.unisonAllowed) : STRING_FILTERS;
 
+  const { inputShortLabel } = getRuntimeCapabilities();
   const statusText = !listenEnabled
-    ? 'Click Listen to connect AM4 / Mic'
+    ? `Click Listen to connect ${inputShortLabel}`
     : evalSnap.zone === 'locked'
       ? `Nailed! (${(evalSnap.lockedErrorCents ?? 0) >= 0 ? '+' : ''}${(evalSnap.lockedErrorCents ?? 0).toFixed(1)}¢)`
       : evalSnap.zone === 'in-tune'
@@ -262,9 +264,9 @@ export function BendingDrill() {
               </span>
               <span>
                 {pitch.isConnecting
-                  ? 'Connecting AM4…'
+                  ? `Connecting ${inputShortLabel}…`
                   : listenEnabled
-                    ? 'Listening'
+                    ? `Listening (${inputShortLabel})`
                     : 'Start Listening'}
               </span>
             </button>

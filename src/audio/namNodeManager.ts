@@ -53,6 +53,7 @@ export class NamNodeController {
         normalize: namCfg.normalize,
         gateThresholdDb: namCfg.gateThresholdDb,
         enabled: false,
+        stereoMode: Boolean(namCfg.doubleTrack),
       });
       return;
     }
@@ -67,6 +68,7 @@ export class NamNodeController {
       normalize: namCfg.normalize,
       gateThresholdDb: namCfg.gateThresholdDb,
       enabled: true,
+      stereoMode: Boolean(namCfg.doubleTrack),
     });
 
     if (namCfg.activeProfileId && namCfg.activeProfileId !== this.loadedProfileId) {
@@ -122,7 +124,10 @@ export class NamNodeController {
         const node = new AudioWorkletNode(this.ctx, 'nam-audio-processor', {
           numberOfInputs: 1,
           numberOfOutputs: 1,
-          outputChannelCount: [1],
+          channelCount: 2,
+          channelCountMode: 'explicit',
+          channelInterpretation: 'speakers',
+          outputChannelCount: [2],
           processorOptions: { wasmBinary: wasmBytes.slice(0) },
         });
 

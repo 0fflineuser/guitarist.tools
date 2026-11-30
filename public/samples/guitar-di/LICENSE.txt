@@ -1,0 +1,22 @@
+Electric Guitar Dry DI Sample Bank — License & Attribution
+==========================================================
+
+All dry electric guitar DI audio files in this directory are released under the
+Creative Commons Zero v1.0 Universal (CC0-1.0) Public Domain Dedication:
+https://creativecommons.org/publicdomain/zero/1.0/
+
+Sources:
+1. Open note multi-samples (m40..m85_rr*.flac):
+   FreePats Project — "Electric Guitar FSBS (direct)" (Version 2022-09-11)
+   Direct raw DI recordings of a Fender solid-body electric guitar (bridge pickup).
+   Repository: https://github.com/freepats/electric-guitar-FSBS-direct
+   License: CC0-1.0 Public Domain
+
+2. Muted string percussion & string release noises (mute_rr*.flac, rel_rr*.flac):
+   Karoryfer Samples — "Emilyguitar" by D. Smolken
+   Repository: https://github.com/sfzinstruments/karoryfer.emilyguitar
+   License: CC0-1.0 / Royalty-Free Public Domain
+
+All files were trimmed to transient start, high-pass cleaned at 42 Hz, and
+losslessly encoded to 48 kHz 16-bit mono FLAC for real-time Web Audio playback
+into Neural Amp Modeler (NAM).

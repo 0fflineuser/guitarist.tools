@@ -1,4 +1,4 @@
-import type { UploadedTabSong } from './tabModel';
+import type { TabBar, UploadedTabSong } from './tabModel';
 import type { PedalboardConfig } from './pedalboard';
 
 export type CagedShape = 'C' | 'A' | 'G' | 'E' | 'D';
@@ -87,6 +87,10 @@ export interface WorkoutBlock {
   caged?: CagedConfig;
   cues: string[];
   tab?: string;
+  /** Structured Guitar-Pro-style bars authored via Tab Builder (preserves durations, ties, and techniques). */
+  tabBars?: TabBar[];
+  /** Optional link to a saved CustomTabDocument in the IndexedDB Tab Builder library. */
+  tabId?: string;
   notes?: string;
   links?: ResourceLink[];
   songId?: string;

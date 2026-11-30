@@ -1,6 +1,7 @@
 import type { TabBar, TabColumn, TabNote } from '../domain/tabModel';
 import { createDefaultPedalboard, type PedalboardConfig } from '../domain/pedalboard';
 import { getSharedAudioContext } from './audioContext';
+import { getGuitarDiSampleBank, type GuitarDiSampleBank } from './guitarSampleBank';
 import { PedalboardAudioChain, synthesizeGuitarPluckBuffer } from './pedalboardGraph';
 
 export interface TabPos {
@@ -13,6 +14,59 @@ export interface TabLoopRange {
   startStep: number;
   endBar: number;
   endStep: number;
+}
+
+export interface TabMetronomeConfig {
+  /** Whether the metronome click track is active during tab playback. */
+  enabled: boolean;
+  /**
+   * Number of metronome clicks per bar (`0` = Auto / match each bar's time signature,
+   * `1..16` = explicit beat clicks per bar, e.g. 2, 3, 4, 6, 8).
+   */
+  beatsPerBar: number;
+  /** Optional count-in clicks before playback enters the tab (`0` = off, or `1..16`). */
+  countInBeats: number;
+}
+
+export const DEFAULT_TAB_METRONOME: TabMetronomeConfig = {
+  enabled: false,
+  beatsPerBar: 4,
+  countInBeats: 0,
+};
+
+export interface ScheduledClickOffset {
+  fracInStep: number;
+  isAccent: boolean;
+  beatNumber: number;
+}
+
+/**
+ * Computes sample-accurate metronome clicks falling inside a single tab step `[stepInBar, stepInBar + 1)`
+ * for any configured `clicksPerBar` (1..16), independent of whether the bar grid is 8th or 16th notes.
+ */
+export function getMetronomeClicksForStep(
+  stepInBar: number,
+  stepsPerBar: number,
+  clicksPerBar: number,
+): ScheduledClickOffset[] {
+  const safeSteps = Math.max(1, stepsPerBar);
+  const safeClicks = Math.max(1, Math.min(16, Math.round(clicksPerBar)));
+  const fracStart = stepInBar / safeSteps;
+  const fracEnd = (stepInBar + 1) / safeSteps;
+  const eps = 1e-9;
+  const out: ScheduledClickOffset[] = [];
+
+  for (let k = 0; k < safeClicks; k++) {
+    const clickFrac = k / safeClicks;
+    if (clickFrac >= fracStart - eps && clickFrac < fracEnd - eps) {
+      out.push({
+        fracInStep: Math.max(0, (clickFrac - fracStart) * safeSteps),
+        isAccent: k === 0,
+        beatNumber: k + 1,
+      });
+    }
+  }
+  return out;
 }
 
 export function compareTabPos(a: TabPos, b: TabPos): number {
@@ -86,15 +140,23 @@ export function resolvePlayStartPos(
   return activeCursor ?? { bar: 0, step: 0 };
 }
 
+interface ActiveVoiceHandle {
+  env: GainNode;
+  src: AudioBufferSourceNode;
+  extraNodes?: AudioNode[];
+}
+
 /**
- * Lookahead Web Audio Guitar Tab Playback Engine powered by concert-pitched electric guitar DI
- * synthesis, Neural Amp Modeler (NAM WASM) + real `.wav` Cab IRs, and note-to-note drag looping.
+ * Lookahead Web Audio Guitar Tab Playback Engine powered by real CC0-1.0 48 kHz dry DI electric
+ * guitar multi-samples (with Karplus-Strong fallback), dual-mono stereo double-tracking,
+ * Neural Amp Modeler (NAM WASM) + real `.wav` Cab IRs, and note-to-note drag looping.
  */
 export class TabPlaybackEngine {
   private ctx: AudioContext | null = null;
   private chain: PedalboardAudioChain | null = null;
+  private sampleBank: GuitarDiSampleBank | null = null;
   private pluckCache = new Map<string, AudioBuffer>();
-  private activeStringVoices = new Map<number, { env: GainNode; src: AudioBufferSourceNode }>();
+  private activeStringVoices = new Map<number, ActiveVoiceHandle[]>();
   private pickStrokeCount = 0;
   private lastBoardSig = '';
 
@@ -103,7 +165,7 @@ export class TabPlaybackEngine {
   private speedRatio = 1.0;
   private pedalboard: PedalboardConfig = createDefaultPedalboard();
   private volume = 0.82;
-  private clickEnabled = true;
+  private metronome: TabMetronomeConfig = { ...DEFAULT_TAB_METRONOME };
   private loopEnabled = false;
   private loopRange: TabLoopRange | null = null;
 
@@ -122,6 +184,7 @@ export class TabPlaybackEngine {
   public onColumnScheduled:
     | ((column: TabColumn, expectedOutputAtMs: number, iteration: number) => void)
     | null = null;
+  public onCountInBeat: ((beat: number | null, total: number) => void) | null = null;
   public onEnded: (() => void) | null = null;
   public onNamStatus: ((status: { state: 'idle' | 'loading' | 'ready' | 'error'; message?: string }) => void) | null = null;
 
@@ -131,7 +194,8 @@ export class TabPlaybackEngine {
     speedRatio: number;
     pedalboard: PedalboardConfig;
     volume: number;
-    clickEnabled: boolean;
+    clickEnabled?: boolean;
+    metronome?: TabMetronomeConfig;
     loopEnabled: boolean;
     loopRange: TabLoopRange | null;
   }): void {
@@ -140,7 +204,15 @@ export class TabPlaybackEngine {
     this.speedRatio = Math.max(0.25, Math.min(1.5, opts.speedRatio));
     this.pedalboard = opts.pedalboard;
     this.volume = Math.max(0, Math.min(1, opts.volume));
-    this.clickEnabled = opts.clickEnabled;
+    if (opts.metronome) {
+      this.metronome = {
+        enabled: opts.metronome.enabled,
+        beatsPerBar: Math.max(0, Math.min(16, Math.round(opts.metronome.beatsPerBar))),
+        countInBeats: Math.max(0, Math.min(16, Math.round(opts.metronome.countInBeats))),
+      };
+    } else if (opts.clickEnabled !== undefined) {
+      this.metronome = { enabled: opts.clickEnabled, beatsPerBar: 0, countInBeats: 0 };
+    }
     this.loopEnabled = opts.loopEnabled;
     this.loopRange = opts.loopRange ? this.clampLoopRange(opts.loopRange) : null;
     this.syncPedalboardAudio();
@@ -176,7 +248,7 @@ export class TabPlaybackEngine {
       if (this.ctx?.state === 'suspended') {
         await this.ctx.resume();
       }
-      await this.chain?.waitUntilReady();
+      await Promise.all([this.chain?.waitUntilReady(), this.sampleBank?.preload()]);
       if (session !== this.startSessionId || !this.ctx) return;
 
       const startPos: TabPos =
@@ -191,7 +263,43 @@ export class TabPlaybackEngine {
       this.curStep = Math.max(0, Math.min(maxStep, startPos.step));
       this.loopIteration = 0;
       this.isPlaying = true;
-      this.nextStepTime = this.ctx.currentTime + 0.05;
+      const t0 = this.ctx.currentTime + 0.05;
+      const countInTotal = this.metronome.enabled ? this.metronome.countInBeats : 0;
+
+      if (countInTotal > 0) {
+        const startBar = this.bars[clampedBar];
+        const barBeats = startBar?.beats ?? 4;
+        const effectiveBpm = this.getEffectiveBpmAtBar(clampedBar);
+        const clicksPerBar = this.metronome.beatsPerBar > 0 ? this.metronome.beatsPerBar : barBeats;
+        const clickIntervalSec = ((60 / effectiveBpm) * barBeats) / Math.max(1, clicksPerBar);
+
+        for (let i = 0; i < countInTotal; i++) {
+          const clickTime = t0 + i * clickIntervalSec;
+          this.triggerClick(clickTime, i % clicksPerBar === 0);
+          if (this.onCountInBeat) {
+            const beatNum = i + 1;
+            const delayMs = Math.max(0, (clickTime - this.ctx.currentTime) * 1000);
+            const id = window.setTimeout(() => {
+              this.uiTimers.delete(id);
+              if (this.isPlaying) this.onCountInBeat?.(beatNum, countInTotal);
+            }, delayMs);
+            this.uiTimers.add(id);
+          }
+        }
+        const entryTime = t0 + countInTotal * clickIntervalSec;
+        if (this.onCountInBeat) {
+          const clearDelayMs = Math.max(0, (entryTime - this.ctx.currentTime) * 1000);
+          const clearId = window.setTimeout(() => {
+            this.uiTimers.delete(clearId);
+            this.onCountInBeat?.(null, 0);
+          }, clearDelayMs);
+          this.uiTimers.add(clearId);
+        }
+        this.nextStepTime = entryTime;
+      } else {
+        this.onCountInBeat?.(null, 0);
+        this.nextStepTime = t0;
+      }
       this.scheduleLoop();
     })();
   }
@@ -199,6 +307,7 @@ export class TabPlaybackEngine {
   public stop(): void {
     this.startSessionId++;
     this.isPlaying = false;
+    this.onCountInBeat?.(null, 0);
     if (this.timerId !== null) {
       window.clearTimeout(this.timerId);
       this.timerId = null;
@@ -210,13 +319,15 @@ export class TabPlaybackEngine {
 
   private chokeAllStrings(): void {
     const now = this.ctx?.currentTime ?? 0;
-    for (const voice of this.activeStringVoices.values()) {
-      try {
-        voice.env.gain.cancelScheduledValues(now);
-        voice.env.gain.setTargetAtTime(0.0001, now, 0.004);
-        voice.src.stop(now + 0.02);
-      } catch {
-        // Ignore already-stopped source
+    for (const voices of this.activeStringVoices.values()) {
+      for (const voice of voices) {
+        try {
+          voice.env.gain.cancelScheduledValues(now);
+          voice.env.gain.setTargetAtTime(0.0001, now, 0.004);
+          voice.src.stop(now + 0.02);
+        } catch {
+          // Ignore already-stopped source
+        }
       }
     }
     this.activeStringVoices.clear();
@@ -234,7 +345,7 @@ export class TabPlaybackEngine {
     if (!this.ctx || !this.chain) return;
     void (async () => {
       if (this.ctx?.state === 'suspended') await this.ctx.resume();
-      await this.chain?.waitUntilReady();
+      await Promise.all([this.chain?.waitUntilReady(), this.sampleBank?.preload()]);
       if (!this.ctx) return;
       this.pluckMidi(note.midiNote, this.ctx.currentTime + 0.015, 1.15, note.technique);
     })();
@@ -246,7 +357,7 @@ export class TabPlaybackEngine {
     if (!this.ctx || !this.chain) return;
     void (async () => {
       if (this.ctx?.state === 'suspended') await this.ctx.resume();
-      await this.chain?.waitUntilReady();
+      await Promise.all([this.chain?.waitUntilReady(), this.sampleBank?.preload()]);
       if (!this.ctx) return;
       const t0 = this.ctx.currentTime + 0.02;
       const emStrings = [40, 47, 52, 55, 59, 64]; // E2, B2, E3, G3, B3, E4
@@ -262,7 +373,7 @@ export class TabPlaybackEngine {
     if (!this.ctx || !this.chain) return;
     void (async () => {
       if (this.ctx?.state === 'suspended') await this.ctx.resume();
-      await this.chain?.waitUntilReady();
+      await Promise.all([this.chain?.waitUntilReady(), this.sampleBank?.preload()]);
       if (!this.ctx) return;
       const t0 = this.ctx.currentTime + 0.02;
       const step = 0.125;
@@ -287,6 +398,8 @@ export class TabPlaybackEngine {
       const ctx = getSharedAudioContext();
       this.ctx = ctx;
       this.chain = new PedalboardAudioChain(ctx);
+      this.sampleBank = getGuitarDiSampleBank(ctx);
+      void this.sampleBank.preload();
       this.chain.setNamStatusListener((st) => this.onNamStatus?.(st));
       this.lastBoardSig = '';
     }
@@ -467,9 +580,12 @@ export class TabPlaybackEngine {
   ): void {
     if (!this.ctx) return;
 
-    const stepsPerBeat = Math.max(1, Math.round(bar.stepsPerBar / (bar.beats ?? 4)));
-    if (this.clickEnabled && col.stepInBar % stepsPerBeat === 0) {
-      this.triggerClick(time, col.stepInBar === 0);
+    if (this.metronome.enabled) {
+      const clicksPerBar = this.metronome.beatsPerBar > 0 ? this.metronome.beatsPerBar : (bar.beats ?? 4);
+      const clicks = getMetronomeClicksForStep(col.stepInBar, bar.stepsPerBar, clicksPerBar);
+      for (const click of clicks) {
+        this.triggerClick(time + click.fracInStep * stepSec, click.isAccent);
+      }
     }
 
     // Only pluck newly attacked notes (skip `tied: true` sustain continuations so they ring cleanly!)
@@ -524,62 +640,212 @@ export class TabPlaybackEngine {
     velocity = 1.0,
   ): void {
     if (!this.ctx || !this.chain) return;
-    const buffer = this.getPluckBuffer(midiNote, technique, durSec);
-    if (!buffer) return;
 
-    // Per-string monophonic choking: a new note on the same string smoothly silences the previous one
+    // Per-string monophonic choking: a new note on the same string cleanly silences prior takes
     if (stringIndex !== undefined) {
-      const prev = this.activeStringVoices.get(stringIndex);
-      if (prev) {
-        try {
-          prev.env.gain.cancelScheduledValues(time);
-          prev.env.gain.setTargetAtTime(0.0001, time, 0.0025);
-          prev.src.stop(time + 0.015);
-        } catch {
-          // Ignore already-stopped voice
+      const prevVoices = this.activeStringVoices.get(stringIndex);
+      if (prevVoices) {
+        for (const prev of prevVoices) {
+          try {
+            prev.env.gain.cancelScheduledValues(time);
+            prev.env.gain.setTargetAtTime(0.0001, time, 0.0025);
+            prev.src.stop(time + 0.015);
+          } catch {
+            // Ignore already-stopped voice
+          }
         }
       }
     }
 
-    const src = this.ctx.createBufferSource();
-    src.buffer = buffer;
+    const strokeIdx = this.pickStrokeCount++;
+    const isDoubleTracked = Boolean(this.pedalboard.nam.doubleTrack && this.pedalboard.nam.enabled);
+    const createdVoices: ActiveVoiceHandle[] = [];
 
-    if (technique === 'b') {
-      src.playbackRate.setValueAtTime(1.0, time);
-      src.playbackRate.linearRampToValueAtTime(Math.pow(2, 2 / 12), time + Math.min(0.16, durSec * 0.55));
-    } else if (technique === 's') {
-      src.playbackRate.setValueAtTime(Math.pow(2, -2 / 12), time);
-      src.playbackRate.linearRampToValueAtTime(1.0, time + Math.min(0.09, durSec * 0.35));
+    if (isDoubleTracked) {
+      // Genuine studio double-tracking: two independent recorded round-robin DI takes panned L/R
+      const left = this.scheduleVoiceTake(midiNote, time, durSec, technique, velocity, {
+        strokeIndex: strokeIdx,
+        preferNeighborShift: false,
+        pan: -0.82,
+        detuneCents: -2.5,
+      });
+      const rightOffsetSec = 0.011 + ((strokeIdx % 4) * 0.0012);
+      const right = this.scheduleVoiceTake(
+        midiNote,
+        time + rightOffsetSec,
+        durSec,
+        technique,
+        velocity * 0.94,
+        {
+          strokeIndex: strokeIdx + 1,
+          preferNeighborShift: true,
+          pan: 0.82,
+          detuneCents: 2.5,
+        },
+      );
+      if (left) createdVoices.push(left);
+      if (right) createdVoices.push(right);
+    } else {
+      const single = this.scheduleVoiceTake(midiNote, time, durSec, technique, velocity, {
+        strokeIndex: strokeIdx,
+        preferNeighborShift: strokeIdx % 4 >= 2,
+        pan: 0,
+        detuneCents: 0,
+      });
+      if (single) createdVoices.push(single);
     }
 
-    const env = this.ctx.createGain();
-    const isPm = technique === 'pm';
-    const isLegato = technique === 'h' || technique === 'p';
-    const gainLevel = Math.max(0.4, Math.min(1.05, velocity * (isLegato ? 0.82 : 1.0)));
-    const rawHold = isPm ? Math.min(0.13, durSec * 0.65) : durSec;
-    const holdDur = isPm ? Math.max(0.07, rawHold) : Math.min(4.0, Math.max(0.12, rawHold));
-    const releaseDur = isPm ? 0.022 : 0.055;
-    const releaseStart = Math.max(time + 0.025, time + holdDur - releaseDur);
-
-    env.gain.setValueAtTime(0.0008, time);
-    env.gain.linearRampToValueAtTime(gainLevel, time + (isLegato ? 0.006 : 0.002));
-    env.gain.setValueAtTime(gainLevel, releaseStart);
-    env.gain.exponentialRampToValueAtTime(0.0008, time + holdDur + 0.018);
-
-    src.connect(env);
-    env.connect(this.chain.input);
-    src.start(time);
-    src.stop(time + holdDur + 0.03);
-
-    if (stringIndex !== undefined) {
-      const voice = { env, src };
-      this.activeStringVoices.set(stringIndex, voice);
-      src.onended = () => {
-        if (this.activeStringVoices.get(stringIndex) === voice) {
+    if (stringIndex !== undefined && createdVoices.length > 0) {
+      this.activeStringVoices.set(stringIndex, createdVoices);
+      const lead = createdVoices[0]!;
+      lead.src.onended = () => {
+        if (this.activeStringVoices.get(stringIndex) === createdVoices) {
           this.activeStringVoices.delete(stringIndex);
         }
       };
     }
+  }
+
+  private scheduleVoiceTake(
+    midiNote: number,
+    time: number,
+    durSec: number,
+    technique: TabNote['technique'],
+    velocity: number,
+    take: { strokeIndex: number; preferNeighborShift: boolean; pan: number; detuneCents: number },
+  ): ActiveVoiceHandle | null {
+    if (!this.ctx || !this.chain) return null;
+
+    const realSample = this.sampleBank?.getNoteSample(
+      midiNote,
+      take.strokeIndex,
+      take.preferNeighborShift,
+    );
+    const buffer = realSample?.buffer ?? this.getPluckBuffer(midiNote, technique, durSec);
+    if (!buffer) return null;
+
+    const isRealSample = realSample !== null && realSample !== undefined;
+    const baseRate = realSample?.playbackRate ?? 1.0;
+    const detunedRate = baseRate * Math.pow(2, take.detuneCents / 1200);
+
+    const src = this.ctx.createBufferSource();
+    src.buffer = buffer;
+    src.playbackRate.setValueAtTime(detunedRate, time);
+
+    if (technique === 'b') {
+      src.playbackRate.linearRampToValueAtTime(
+        detunedRate * Math.pow(2, 2 / 12),
+        time + Math.min(0.16, durSec * 0.55),
+      );
+    } else if (technique === 's') {
+      src.playbackRate.setValueAtTime(detunedRate * Math.pow(2, -2 / 12), time);
+      src.playbackRate.linearRampToValueAtTime(detunedRate, time + Math.min(0.09, durSec * 0.35));
+    }
+
+    const isPm = technique === 'pm';
+    const isLegato = technique === 'h' || technique === 'p';
+
+    // Real FreePats DI peaks at 0 dBFS; scale cleanly to authentic guitar DI level (-11.7 dBFS)
+    const diCalib = isRealSample ? (isPm ? 0.31 : 0.26) : 1.0;
+    const gainLevel = Math.max(0.08, Math.min(1.05, velocity * diCalib * (isLegato ? 0.84 : 1.0)));
+
+    const rawHold = isPm ? Math.min(0.135, durSec * 0.72) : durSec;
+    const holdDur = isPm ? Math.max(0.075, rawHold) : Math.min(3.8, Math.max(0.12, rawHold));
+    const releaseDur = isPm ? 0.024 : 0.055;
+    const releaseStart = Math.max(time + 0.025, time + holdDur - releaseDur);
+
+    const env = this.ctx.createGain();
+    env.gain.setValueAtTime(0.0005, time);
+    env.gain.linearRampToValueAtTime(gainLevel, time + (isLegato ? 0.008 : 0.0018));
+    env.gain.setValueAtTime(gainLevel, releaseStart);
+    env.gain.exponentialRampToValueAtTime(0.0005, time + holdDur + 0.018);
+
+    const extraNodes: AudioNode[] = [];
+    let tail: AudioNode = src;
+
+    if (isPm && isRealSample) {
+      // Dynamic palm-mute physics: brief open pick bite (3.4 kHz) rapidly damped by bridge hand to 430 Hz
+      // with resonant 145 Hz palm-saddle body thump
+      const pmThump = this.ctx.createBiquadFilter();
+      pmThump.type = 'peaking';
+      pmThump.frequency.value = midiNote <= 46 ? 145 : 195;
+      pmThump.Q.value = 1.2;
+      pmThump.gain.value = 3.2;
+
+      const pmDamp = this.ctx.createBiquadFilter();
+      pmDamp.type = 'lowpass';
+      pmDamp.Q.value = 1.4;
+      pmDamp.frequency.setValueAtTime(3400, time);
+      pmDamp.frequency.exponentialRampToValueAtTime(430, time + 0.055);
+
+      tail.connect(pmThump);
+      pmThump.connect(pmDamp);
+      tail = pmDamp;
+      extraNodes.push(pmThump, pmDamp);
+    }
+
+    tail.connect(env);
+    let outputNode: AudioNode = env;
+
+    if (take.pan !== 0 && typeof this.ctx.createStereoPanner === 'function') {
+      const panner = this.ctx.createStereoPanner();
+      panner.pan.value = take.pan;
+      env.connect(panner);
+      outputNode = panner;
+      extraNodes.push(panner);
+    }
+
+    outputNode.connect(this.chain.input);
+
+    // Legato skips the initial 28ms pick transient so hammer-ons/pull-offs bloom smoothly
+    const startOffset = isRealSample && isLegato ? 0.028 : 0;
+    src.start(time, startOffset);
+    src.stop(time + holdDur + 0.03);
+
+    // Layer subtle real CC0 DI muted-string percussion transient on palm mutes
+    if (isPm && isRealSample) {
+      this.triggerAuxDiNoise(
+        this.sampleBank?.getMuteChugBuffer(take.strokeIndex) ?? null,
+        time,
+        0.13 * velocity,
+        take.pan,
+      );
+    }
+
+    // Whisper-subtle real string-release damping noise after long sustained notes
+    if (!isPm && isRealSample && holdDur >= 0.42 && take.pan <= 0) {
+      this.triggerAuxDiNoise(
+        this.sampleBank?.getReleaseNoiseBuffer(take.strokeIndex) ?? null,
+        releaseStart,
+        0.042 * velocity,
+        take.pan,
+      );
+    }
+
+    return { env, src, extraNodes };
+  }
+
+  private triggerAuxDiNoise(
+    buffer: AudioBuffer | null,
+    time: number,
+    gainAmt: number,
+    pan: number,
+  ): void {
+    if (!buffer || !this.ctx || !this.chain) return;
+    const src = this.ctx.createBufferSource();
+    src.buffer = buffer;
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(gainAmt, time);
+    src.connect(g);
+    if (pan !== 0 && typeof this.ctx.createStereoPanner === 'function') {
+      const p = this.ctx.createStereoPanner();
+      p.pan.value = pan;
+      g.connect(p);
+      p.connect(this.chain.input);
+    } else {
+      g.connect(this.chain.input);
+    }
+    src.start(time);
   }
 
   private triggerClick(time: number, isAccent: boolean): void {

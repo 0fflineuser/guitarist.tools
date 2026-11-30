@@ -631,12 +631,12 @@ export function NativeCoreAudioSync({ initialPatternId = 'gallop' }: { initialPa
           </div>
 
           <div className={styles.transportRow}>
-            <Button variant="primary" size="lg" icon={isPlaying ? 'stop' : 'play_arrow'} className={styles.startBtn} onClick={togglePlay}>
+            <Button variant="primary" size="md" icon={isPlaying ? 'stop' : 'play_arrow'} className={styles.startBtn} onClick={togglePlay}>
               {isPlaying ? 'Stop Sync' : 'Start Sync'}
             </Button>
             <Button
               variant={justLogged ? 'primary' : 'secondary'}
-              size="lg"
+              size="md"
               icon={justLogged ? 'check' : 'bookmark_add'}
               onClick={() => {
                 logBpm(pattern.linkedExerciseId, bpm, pattern.subdivision, `CoreAudio ${pattern.title} (${stats.onGridPercent}% on-grid)`);
