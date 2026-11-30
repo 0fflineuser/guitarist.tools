@@ -9,6 +9,7 @@ import {
 } from 'react';
 import { STRING_LABELS } from '../../domain/music';
 import type { TabBar, TabColumn } from '../../domain/tabModel';
+import type { TabLoopRange } from '../../audio/guitarSynth';
 import {
   isStepInSelection,
   normalizeSelectionRange,
@@ -209,28 +210,35 @@ interface TabBuilderCanvasProps {
   bars: readonly TabBar[];
   cursor: TabCursor;
   selection: TabSelectionRange | null;
+  loopEnabled: boolean;
+  loopRange: TabLoopRange | null;
   playCursor: { bar: number; step: number } | null;
   barsPerSystem?: number;
   onSelectCell: (next: TabCursor, extendSelection: boolean) => void;
   onSelectionChange: (range: TabSelectionRange | null) => void;
   onEditBarLabel: (barIndex: number) => void;
+  onBarContextMenu: (barIndex: number, x: number, y: number) => void;
   onKeyDown: (e: KeyboardEvent<HTMLDivElement>) => void;
 }
 
 /**
  * Interactive 6-line engraved guitar TAB canvas with Guitar-Pro-style keyboard editing,
- * zero-lag cached-geometry drag selection across sequential notes/bars, and clickable bar labels.
+ * zero-lag cached-geometry drag selection across sequential notes/bars, loop region brackets,
+ * clickable bar labels, and right-click bar context menus.
  */
 export function TabBuilderCanvas({
   id,
   bars,
   cursor,
   selection,
+  loopEnabled,
+  loopRange,
   playCursor,
   barsPerSystem = 2,
   onSelectCell,
   onSelectionChange,
   onEditBarLabel,
+  onBarContextMenu,
   onKeyDown,
 }: TabBuilderCanvasProps) {
   const surfaceRef = useRef<HTMLDivElement | null>(null);
@@ -268,7 +276,7 @@ export function TabBuilderCanvas({
 
   const handleCellPointerDown = useCallback(
     (e: ReactPointerEvent<HTMLButtonElement>, cell: TabCursor) => {
-      if (e.button !== 0) return;
+      if (e.button !== 0 || e.ctrlKey) return;
       e.preventDefault();
       surfaceRef.current?.focus();
 
@@ -456,6 +464,16 @@ export function TabBuilderCanvas({
                     className={`${styles.measure} ${isLastBar ? styles.measureFinal : ''} ${
                       isSelectedBar ? styles.measureSelected : ''
                     }`}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                    }}
+                    onPointerUp={(e) => {
+                      if (e.button === 2 || e.ctrlKey) {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        onBarContextMenu(bar.index, e.clientX, e.clientY);
+                      }
+                    }}
                   >
                     {/* Measure Meta + Clickable Custom Bar Label + Technique Row */}
                     <div className={styles.measureMetaRow}>
@@ -536,12 +554,15 @@ export function TabBuilderCanvas({
                             playCursor?.bar === bar.index && playCursor?.step === col.stepInBar;
                           const isBeatStart = col.stepInBar > 0 && col.stepInBar % beatSteps === 0;
                           const isInRange = isStepInSelection(bar.index, col.stepInBar, selection);
+                          const isInLoop =
+                            loopEnabled && isStepInSelection(bar.index, col.stepInBar, loopRange);
                           return (
                             <div
                               key={col.id}
                               className={[
                                 styles.colLane,
                                 isBeatStart ? styles.colBeatGuide : '',
+                                isInLoop ? styles.colLoopRegion : '',
                                 isInRange ? styles.colSelected : '',
                                 isPlayingCol ? styles.colPlaying : '',
                               ]

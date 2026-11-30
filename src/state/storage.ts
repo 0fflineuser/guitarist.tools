@@ -3,7 +3,11 @@ import { SONG_LADDER } from '../data/songs';
 import { createDefaultCustomWorkouts } from '../data/presets';
 import { createStarterTabSongs, type UploadedTabSong } from '../domain/tabModel';
 import { getVerifiedTabUpgradeForTitle, VERIFIED_TAB_REVISION } from '../data/verifiedTabs';
-import { createDefaultNamConfig, createDefaultPedalboard } from '../domain/pedalboard';
+import {
+  createDefaultNamConfig,
+  createDefaultPedalboard,
+  createDefaultSavedRigs,
+} from '../domain/pedalboard';
 
 const STORAGE_KEY = 'guitarist_tools_v2_data';
 
@@ -66,6 +70,8 @@ export function createInitialPracticeData(): PracticeData {
     customWorkouts: createDefaultCustomWorkouts(),
     tabSongs: createStarterTabSongs(),
     pedalboard: createDefaultPedalboard(),
+    savedRigs: createDefaultSavedRigs(),
+    activeRigId: 'metal-5153',
     metronomeSound: 'woodblock',
   };
 }
@@ -86,6 +92,21 @@ export function normalizePracticeData(parsed: Partial<PracticeData> | null | und
     tabSongs: Array.isArray(parsed.tabSongs)
       ? repairExistingTabSongs(parsed.tabSongs).songs
       : defaults.tabSongs,
+    savedRigs: (() => {
+      if (!Array.isArray(parsed.savedRigs) || parsed.savedRigs.length === 0) {
+        return defaults.savedRigs;
+      }
+      const dismissed = new Set(Array.isArray(parsed.dismissedFactoryRigIds) ? parsed.dismissedFactoryRigIds : []);
+      const existingIds = new Set(parsed.savedRigs.map((r) => r.id));
+      const newFactoryRigs = defaults.savedRigs.filter(
+        (r) => !existingIds.has(r.id) && !dismissed.has(r.id),
+      );
+      return newFactoryRigs.length > 0 ? [...parsed.savedRigs, ...newFactoryRigs] : parsed.savedRigs;
+    })(),
+    dismissedFactoryRigIds: Array.isArray(parsed.dismissedFactoryRigIds)
+      ? parsed.dismissedFactoryRigIds
+      : undefined,
+    activeRigId: typeof parsed.activeRigId === 'string' ? parsed.activeRigId : defaults.activeRigId,
     pedalboard:
       parsed.pedalboard && Array.isArray(parsed.pedalboard.pedals)
         ? {

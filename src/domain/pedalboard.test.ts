@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
   addPedalToBoard,
+  clonePedalboardConfig,
   createDefaultPedalboard,
+  createDefaultSavedRigs,
   formatChainSummary,
   movePedalInSlot,
   PEDAL_CATALOG,
@@ -56,5 +58,21 @@ describe('NAM-powered pedalboard domain model', () => {
 
     board = removePedalFromBoard(board, secondPreId);
     expect(board.pedals.some((p) => p.id === secondPreId)).toBe(false);
+  });
+
+  it('includes expanded iconic pedals, supports explicit rail placement, and deep-clones saved rigs', () => {
+    const types = new Set(PEDAL_CATALOG.map((p) => p.type));
+    expect(types.has('blues-driver')).toBe(true);
+    expect(types.has('fuzz')).toBe(true);
+    expect(types.has('phaser')).toBe(true);
+    expect(types.has('tremolo')).toBe(true);
+    expect(PEDAL_CATALOG.length).toBe(14);
+
+    const saved = createDefaultSavedRigs();
+    expect(saved.length).toBe(RIG_PRESETS.length);
+    const cloned = clonePedalboardConfig(saved[0]!.board);
+    const updated = addPedalToBoard(cloned, 'tremolo', 'post');
+    expect(updated.pedals.at(-1)?.position).toBe('post');
+    expect(saved[0]!.board.pedals.length).toBe(cloned.pedals.length);
   });
 });

@@ -11,7 +11,7 @@ import type {
   Workout,
 } from '../domain/types';
 import type { UploadedTabSong } from '../domain/tabModel';
-import type { PedalboardConfig } from '../domain/pedalboard';
+import type { PedalboardConfig, SavedRigPreset } from '../domain/pedalboard';
 
 export interface PracticeContextValue {
   data: PracticeData;
@@ -30,6 +30,9 @@ export interface PracticeContextValue {
   upsertTabSong: (song: UploadedTabSong) => void;
   deleteTabSong: (songId: string) => void;
   setPedalboard: (board: PedalboardConfig) => void;
+  selectRigPreset: (rigId: string) => void;
+  saveRigPreset: (rig: SavedRigPreset) => void;
+  deleteRigPreset: (rigId: string) => void;
   setGeminiApiKey: (key: string) => void;
   replaceAllData: (next: PracticeData) => void;
   resetAllData: () => void;

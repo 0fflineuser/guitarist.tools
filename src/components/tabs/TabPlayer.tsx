@@ -22,6 +22,7 @@ import { getRuntimeCapabilities } from '../../audio/runtimeCapabilities';
 import { useLivePitch } from '../../state/useLivePitch';
 import { usePractice } from '../../state/store';
 import { Badge, Button, Card } from '../ui/Primitives';
+import { RigPresetPicker } from '../rig/RigPresetPicker';
 import { MetronomePopoverControl } from './MetronomePopoverControl';
 import { PedalboardModal } from './PedalboardModal';
 import { TabSheetView } from './TabSheetView';
@@ -302,16 +303,11 @@ export function TabPlayer({ track, onUpdateTrack }: TabPlayerProps) {
               onChange={setMetronome}
             />
 
-            <button
-              type="button"
-              className={styles.toolBtn}
-              onClick={() => setPedalboardOpen(true)}
-            >
-              <span className="material-symbols-outlined" aria-hidden="true">
-                tune
-              </span>
-              <span>Pedalboard</span>
-            </button>
+            <RigPresetPicker
+              onOpenEditor={() => setPedalboardOpen(true)}
+              editorButtonLabel="Edit Rig"
+              buttonClassName={styles.toolBtn}
+            />
           </div>
 
           <div className={styles.rightMeta}>

@@ -1,5 +1,5 @@
 import type { TabBar, UploadedTabSong } from './tabModel';
-import type { PedalboardConfig } from './pedalboard';
+import type { PedalboardConfig, SavedRigPreset } from './pedalboard';
 
 export type CagedShape = 'C' | 'A' | 'G' | 'E' | 'D';
 
@@ -191,6 +191,9 @@ export interface PracticeData {
   customWorkouts: Workout[];
   tabSongs: UploadedTabSong[];
   pedalboard: PedalboardConfig;
+  savedRigs: SavedRigPreset[];
+  dismissedFactoryRigIds?: string[];
+  activeRigId?: string;
   geminiApiKey?: string;
   metronomeSound: MetronomeSound;
 }

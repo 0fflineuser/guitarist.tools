@@ -3,12 +3,15 @@ import type { TabBar } from '../../domain/tabModel';
 import {
   clearNoteAtCursor,
   clearRange,
+  cloneMeasure,
   deleteMeasure,
   duplicateMeasure,
   DURATION_OPTIONS,
   insertMeasureAfter,
   moveCursor,
   normalizeSelectionRange,
+  pasteMeasureAfter,
+  replaceMeasureWithCopy,
   setDurationAtCursor,
   setDurationForRange,
   setFretAtCursor,
@@ -26,11 +29,15 @@ import {
 } from '../../domain/tabBuilder';
 import {
   DEFAULT_TAB_METRONOME,
+  isPosInLoopRange,
+  resolvePlayStartPos,
   TabPlaybackEngine,
+  type TabLoopRange,
   type TabMetronomeConfig,
 } from '../../audio/guitarSynth';
 import { usePractice } from '../../state/store';
 import { PedalboardModal } from '../tabs/PedalboardModal';
+import { BarContextMenu, type BarContextMenuState } from './BarContextMenu';
 import { TabBuilderToolbar } from './TabBuilderToolbar';
 import { TabBuilderCanvas } from './TabBuilderCanvas';
 import styles from './TabBuilder.module.css';
@@ -69,6 +76,10 @@ export function TabBuilderEditor({
   const [activeDuration, setActiveDuration] = useState<NoteDurationId>('1/8');
   const [isPlaying, setIsPlaying] = useState(false);
   const [loopEnabled, setLoopEnabled] = useState(true);
+  const [pinnedLoopRange, setPinnedLoopRange] = useState<TabLoopRange | null>(null);
+  const [copiedBar, setCopiedBar] = useState<TabBar | null>(null);
+  const [barMenuState, setBarMenuState] = useState<BarContextMenuState | null>(null);
+  const barMenuSeqRef = useRef(0);
   const [metronome, setMetronome] = useState<TabMetronomeConfig>({ ...DEFAULT_TAB_METRONOME });
   const [countInStatus, setCountInStatus] = useState<{ beat: number; total: number } | null>(null);
   const [playCursor, setPlayCursor] = useState<{ bar: number; step: number } | null>(null);
@@ -92,7 +103,7 @@ export function TabBuilderEditor({
     [safeBarIdx, safeStep, safeString],
   );
 
-  // Clamp selection safely if measures were deleted
+  // Clamp selection & pinned loop range safely if measures were deleted
   const safeSelection = useMemo<TabSelectionRange | null>(() => {
     if (!selection || bars.length === 0) return null;
     const maxBar = bars.length - 1;
@@ -102,6 +113,22 @@ export function TabBuilderEditor({
     const endStep = Math.max(0, Math.min((bars[endBar]?.stepsPerBar ?? 16) - 1, selection.endStep));
     return { startBar, startStep, endBar, endStep };
   }, [bars, selection]);
+
+  const safePinnedLoop = useMemo<TabLoopRange | null>(() => {
+    if (!pinnedLoopRange || bars.length === 0) return null;
+    const maxBar = bars.length - 1;
+    const startBar = Math.max(0, Math.min(maxBar, pinnedLoopRange.startBar));
+    const endBar = Math.max(startBar, Math.min(maxBar, pinnedLoopRange.endBar));
+    const startStep = Math.max(0, Math.min((bars[startBar]?.stepsPerBar ?? 16) - 1, pinnedLoopRange.startStep));
+    const endStep = Math.max(0, Math.min((bars[endBar]?.stepsPerBar ?? 16) - 1, pinnedLoopRange.endStep));
+    return { startBar, startStep, endBar, endStep };
+  }, [bars, pinnedLoopRange]);
+
+  // Active loop region: explicit pinned loop takes precedence, otherwise any dragged selection range loops directly
+  const activeLoopRange = useMemo<TabLoopRange | null>(() => {
+    if (!loopEnabled) return null;
+    return safePinnedLoop ?? safeSelection;
+  }, [loopEnabled, safePinnedLoop, safeSelection]);
 
   const selectionSummary = useMemo(
     () => (safeSelection ? summarizeSelection(bars, safeSelection) : null),
@@ -140,9 +167,20 @@ export function TabBuilderEditor({
       volume: 0.82,
       metronome,
       loopEnabled,
-      loopRange: null,
+      loopRange: activeLoopRange,
     });
-  }, [bars, bpm, data.pedalboard, loopEnabled, metronome]);
+  }, [activeLoopRange, bars, bpm, data.pedalboard, loopEnabled, metronome]);
+
+  // When a loop region is updated while playing, jump cleanly into the loop if playhead is outside it
+  useEffect(() => {
+    const engine = engineRef.current;
+    if (!engine || !isPlaying || !loopEnabled || !activeLoopRange) return;
+    engine.setLoop(true, activeLoopRange);
+    if (playCursor && !isPosInLoopRange(playCursor, activeLoopRange)) {
+      const loopStart = { bar: activeLoopRange.startBar, step: activeLoopRange.startStep };
+      engine.start(loopStart);
+    }
+  }, [activeLoopRange, isPlaying, loopEnabled, playCursor]);
 
   const commitBars = useCallback(
     (nextBars: TabBar[], announcement?: string) => {
@@ -180,14 +218,123 @@ export function TabBuilderEditor({
       setIsPlaying(false);
       setPlayCursor(null);
     } else {
-      const startPos = safeSelection
-        ? { bar: safeSelection.startBar, step: safeSelection.startStep }
-        : { bar: safeCursor.barIndex, step: safeCursor.stepInBar };
-      engine.setLoop(loopEnabled, null);
+      const cursorPos = { bar: safeCursor.barIndex, step: safeCursor.stepInBar };
+      const startPos = resolvePlayStartPos(
+        safeSelection ? { bar: safeSelection.startBar, step: safeSelection.startStep } : cursorPos,
+        loopEnabled,
+        activeLoopRange,
+      );
+      engine.setLoop(loopEnabled, activeLoopRange);
       engine.start(startPos);
       setIsPlaying(true);
     }
-  }, [isPlaying, loopEnabled, safeCursor.barIndex, safeCursor.stepInBar, safeSelection]);
+  }, [activeLoopRange, isPlaying, loopEnabled, safeCursor.barIndex, safeCursor.stepInBar, safeSelection]);
+
+  const handleDuplicateBarAt = useCallback(
+    (barIndex: number) => {
+      const next = duplicateMeasure(bars, barIndex);
+      commitBars(next, `Duplicated bar ${barIndex + 1}`);
+      setSelection(null);
+      setCursor({
+        barIndex: Math.min(next.length - 1, barIndex + 1),
+        stepInBar: 0,
+        stringIndex: safeCursor.stringIndex,
+      });
+    },
+    [bars, commitBars, safeCursor.stringIndex],
+  );
+
+  const handleDeleteBarAt = useCallback(
+    (barIndex: number) => {
+      const next = deleteMeasure(bars, barIndex);
+      commitBars(next, `Deleted bar ${barIndex + 1}`);
+      setSelection(null);
+      setCursor((c) => ({
+        ...c,
+        barIndex: Math.max(0, Math.min(next.length - 1, barIndex >= next.length ? next.length - 1 : barIndex)),
+        stepInBar: 0,
+      }));
+    },
+    [bars, commitBars],
+  );
+
+  const handleCopyBarAt = useCallback(
+    (barIndex: number) => {
+      const target = bars[barIndex];
+      if (!target) return;
+      setCopiedBar(cloneMeasure(target, false));
+      setStatusMessage(`Copied bar ${barIndex + 1} to clipboard`);
+    },
+    [bars],
+  );
+
+  const handlePasteBarAfter = useCallback(
+    (barIndex: number) => {
+      if (!copiedBar) return;
+      const next = pasteMeasureAfter(bars, barIndex, copiedBar);
+      commitBars(next, `Pasted bar after bar ${barIndex + 1}`);
+      setSelection(null);
+      setCursor({
+        barIndex: Math.min(next.length - 1, barIndex + 1),
+        stepInBar: 0,
+        stringIndex: safeCursor.stringIndex,
+      });
+    },
+    [bars, commitBars, copiedBar, safeCursor.stringIndex],
+  );
+
+  const handleReplaceBarWithCopy = useCallback(
+    (barIndex: number) => {
+      if (!copiedBar) return;
+      const next = replaceMeasureWithCopy(bars, barIndex, copiedBar);
+      commitBars(next, `Replaced bar ${barIndex + 1} with copied bar`);
+      setSelection(null);
+    },
+    [bars, commitBars, copiedBar],
+  );
+
+  const handleLoopBarAt = useCallback(
+    (barIndex: number) => {
+      const target = bars[barIndex];
+      if (!target) return;
+      const range: TabLoopRange = {
+        startBar: barIndex,
+        startStep: 0,
+        endBar: barIndex,
+        endStep: Math.max(0, target.stepsPerBar - 1),
+      };
+      setPinnedLoopRange(range);
+      setLoopEnabled(true);
+      setStatusMessage(`Looping bar ${barIndex + 1}`);
+    },
+    [bars],
+  );
+
+  const handlePinSelectionAsLoop = useCallback(() => {
+    if (!safeSelection) return;
+    setPinnedLoopRange({ ...safeSelection });
+    setLoopEnabled(true);
+    setStatusMessage(
+      `Pinned loop region: Bar ${safeSelection.startBar + 1}.${safeSelection.startStep + 1} to Bar ${safeSelection.endBar + 1}.${safeSelection.endStep + 1}`,
+    );
+  }, [safeSelection]);
+
+  const handleOpenBarContextMenu = useCallback(
+    (barIndex: number, x: number, y: number) => {
+      const bar = bars[barIndex];
+      if (!bar) return;
+      setCursor((c) => ({ ...c, barIndex }));
+      barMenuSeqRef.current += 1;
+      setBarMenuState({
+        barIndex,
+        barNumber: bar.barNumber ?? barIndex + 1,
+        x,
+        y,
+        seq: barMenuSeqRef.current,
+      });
+    },
+    [bars],
+  );
 
   const applyFret = useCallback(
     (fret: number) => {
@@ -429,6 +576,8 @@ export function TabBuilderEditor({
       <TabBuilderToolbar
         isPlaying={isPlaying}
         loopEnabled={loopEnabled}
+        loopRange={activeLoopRange}
+        isLoopPinned={Boolean(safePinnedLoop)}
         metronome={metronome}
         countInStatus={countInStatus}
         bpm={bpm}
@@ -443,7 +592,16 @@ export function TabBuilderEditor({
         canvasId={canvasId}
         sectionInputRef={sectionInputRef}
         onTogglePlay={handleTogglePlay}
-        onToggleLoop={() => setLoopEnabled((v) => !v)}
+        onToggleLoop={() => {
+          if (loopEnabled) {
+            setLoopEnabled(false);
+            setPinnedLoopRange(null);
+          } else {
+            setLoopEnabled(true);
+          }
+        }}
+        onPinSelectionAsLoop={handlePinSelectionAsLoop}
+        onClearPinnedLoop={() => setPinnedLoopRange(null)}
         onChangeMetronome={setMetronome}
         onChangeBpm={onChangeBpm}
         onOpenPedalboard={() => setPedalboardOpen(true)}
@@ -465,26 +623,8 @@ export function TabBuilderEditor({
             stringIndex: safeCursor.stringIndex,
           });
         }}
-        onDuplicateMeasure={() => {
-          const next = duplicateMeasure(bars, safeCursor.barIndex);
-          commitBars(next, `Duplicated bar ${safeCursor.barIndex + 1}`);
-          setSelection(null);
-          setCursor({
-            barIndex: safeCursor.barIndex + 1,
-            stepInBar: 0,
-            stringIndex: safeCursor.stringIndex,
-          });
-        }}
-        onDeleteMeasure={() => {
-          const next = deleteMeasure(bars, safeCursor.barIndex);
-          commitBars(next, `Deleted bar ${safeCursor.barIndex + 1}`);
-          setSelection(null);
-          setCursor((c) => ({
-            ...c,
-            barIndex: Math.max(0, Math.min(next.length - 1, c.barIndex)),
-            stepInBar: 0,
-          }));
-        }}
+        onDuplicateMeasure={() => handleDuplicateBarAt(safeCursor.barIndex)}
+        onDeleteMeasure={() => handleDeleteBarAt(safeCursor.barIndex)}
         onChangeTimeSig={(beats) =>
           commitBars(updateMeasureMeta(bars, safeCursor.barIndex, { beats }), `Set time signature ${beats}/4`)
         }
@@ -506,17 +646,37 @@ export function TabBuilderEditor({
         bars={bars}
         cursor={safeCursor}
         selection={safeSelection}
+        loopEnabled={loopEnabled}
+        loopRange={activeLoopRange}
         playCursor={playCursor}
         barsPerSystem={2}
         onSelectCell={handleSelectCell}
         onSelectionChange={setSelection}
         onEditBarLabel={handleEditBarLabel}
+        onBarContextMenu={handleOpenBarContextMenu}
         onKeyDown={handleCanvasKeyDown}
+      />
+
+      <BarContextMenu
+        menuState={barMenuState}
+        canPaste={copiedBar !== null}
+        canDelete={bars.length > 1}
+        onClose={() => setBarMenuState(null)}
+        onDuplicate={handleDuplicateBarAt}
+        onCopy={handleCopyBarAt}
+        onPasteAfter={handlePasteBarAfter}
+        onReplaceWithCopy={handleReplaceBarWithCopy}
+        onLoopBar={handleLoopBarAt}
+        onEditLabel={handleEditBarLabel}
+        onDelete={handleDeleteBarAt}
       />
 
       <div className={styles.shortcutStrip}>
         <span>
-          <kbd>Drag</kbd> / <kbd>⇧←→</kbd> Select group
+          <kbd>Drag</kbd> / <kbd>⇧←→</kbd> Select &amp; loop region
+        </span>
+        <span>
+          <kbd>Right-Click Bar</kbd> Duplicate / Copy / Delete
         </span>
         <span>
           <kbd>↑↓←→</kbd> Move

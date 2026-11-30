@@ -1,0 +1,237 @@
+import { useEffect, useRef, useState } from 'react';
+import {
+  clonePedalboardConfig,
+  formatChainSummary,
+  type SavedRigPreset,
+} from '../domain/pedalboard';
+import { TabPlaybackEngine } from '../audio/guitarSynth';
+import { usePractice } from '../state/store';
+import { RigBoardView } from '../components/rig/RigBoardView';
+import { Badge, Button, Card, ModalDialog } from '../components/ui/Primitives';
+import styles from '../components/rig/RigBuilder.module.css';
+
+export default function RigBuilderPage() {
+  const { data, setPedalboard, selectRigPreset, saveRigPreset, deleteRigPreset } = usePractice();
+  const engineRef = useRef<TabPlaybackEngine | null>(null);
+  const [namStatus, setNamStatus] = useState<{
+    state: 'idle' | 'loading' | 'ready' | 'error';
+    message?: string;
+  }>({ state: 'idle' });
+
+  const activeSavedRig = data.savedRigs.find((r) => r.id === data.activeRigId) ?? data.savedRigs[0] ?? null;
+  const [rigNameDraft, setRigNameDraft] = useState(activeSavedRig?.name ?? 'My Custom Rig');
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
+  const [saveFeedback, setSaveFeedback] = useState<string | null>(null);
+
+  useEffect(() => {
+    const engine = new TabPlaybackEngine();
+    engine.onNamStatus = setNamStatus;
+    engineRef.current = engine;
+    return () => {
+      engine.dispose();
+      engineRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    engineRef.current?.configure({
+      bars: [],
+      baseBpm: 120,
+      speedRatio: 1.0,
+      pedalboard: data.pedalboard,
+      volume: 0.85,
+      loopEnabled: false,
+      loopRange: null,
+    });
+  }, [data.pedalboard]);
+
+  const handleSelectRig = (rigId: string) => {
+    selectRigPreset(rigId);
+    const chosen = data.savedRigs.find((r) => r.id === rigId);
+    if (chosen) setRigNameDraft(chosen.name);
+    setSaveFeedback(null);
+  };
+
+  const handleSaveCurrent = () => {
+    const trimmed = rigNameDraft.trim() || 'Untitled Rig';
+    const targetId = activeSavedRig?.id ?? `rig-${Date.now().toString(36)}`;
+    const next: SavedRigPreset = {
+      id: targetId,
+      name: trimmed,
+      tagline: formatChainSummary(data.pedalboard),
+      isFactory: activeSavedRig?.isFactory,
+      board: clonePedalboardConfig(data.pedalboard),
+      updatedAt: new Date().toISOString(),
+    };
+    saveRigPreset(next);
+    setSaveFeedback(`Saved "${trimmed}" — available across Tab Builder and Tab Player.`);
+  };
+
+  const handleSaveAsNew = () => {
+    const baseName = rigNameDraft.trim() || 'Custom Rig';
+    const uniqueName = data.savedRigs.some((r) => r.name.toLowerCase() === baseName.toLowerCase())
+      ? `${baseName} Copy`
+      : baseName;
+    const next: SavedRigPreset = {
+      id: `rig-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+      name: uniqueName,
+      tagline: formatChainSummary(data.pedalboard),
+      isFactory: false,
+      board: clonePedalboardConfig(data.pedalboard),
+      updatedAt: new Date().toISOString(),
+    };
+    saveRigPreset(next);
+    setRigNameDraft(uniqueName);
+    setSaveFeedback(`Created new rig "${uniqueName}".`);
+  };
+
+  const handleConfirmDelete = () => {
+    if (!activeSavedRig || data.savedRigs.length <= 1) return;
+    const deletedName = activeSavedRig.name;
+    const remaining = data.savedRigs.filter((r) => r.id !== activeSavedRig.id);
+    deleteRigPreset(activeSavedRig.id);
+    if (remaining[0]) {
+      selectRigPreset(remaining[0].id);
+      setRigNameDraft(remaining[0].name);
+    }
+    setConfirmDeleteOpen(false);
+    setSaveFeedback(`Deleted rig "${deletedName}".`);
+  };
+
+  return (
+    <div className={styles.page}>
+      <header className={styles.header}>
+        <div>
+          <span className={styles.kicker}>Studio · Signal Chain, Stompboxes &amp; NAM Amp Rig</span>
+          <h1 className={styles.title}>Rig Builder</h1>
+          <p className={styles.subtitle}>
+            Configure your iconic stompboxes, Neural Amp Modeler (NAM) captures, and Cabinet IRs. Saved rigs appear
+            automatically everywhere you play tabs.
+          </p>
+        </div>
+
+        <div className={styles.headerActions}>
+          <Badge
+            tone={
+              namStatus.state === 'ready'
+                ? 'success'
+                : namStatus.state === 'error'
+                  ? 'danger'
+                  : 'neutral'
+            }
+          >
+            {namStatus.state === 'ready'
+              ? 'NAM WASM Active'
+              : namStatus.state === 'loading'
+                ? namStatus.message ?? 'Loading NAM…'
+                : 'NAM Ready'}
+          </Badge>
+          <Button
+            variant="secondary"
+            size="sm"
+            icon="music_note"
+            onClick={() => engineRef.current?.auditionCleanChord()}
+          >
+            Audition Chord
+          </Button>
+          <Button
+            variant="primary"
+            size="sm"
+            icon="electric_bolt"
+            onClick={() => engineRef.current?.auditionMetalRiff()}
+          >
+            Audition Riff
+          </Button>
+        </div>
+      </header>
+
+      <Card>
+        <div className={styles.presetBar}>
+          <div className={styles.presetFields}>
+            <label className={styles.fieldCol}>
+              <span>Saved Rig Preset ({data.savedRigs.length})</span>
+              <select
+                value={activeSavedRig?.id ?? ''}
+                onChange={(e) => handleSelectRig(e.target.value)}
+              >
+                {data.savedRigs.map((rig) => (
+                  <option key={rig.id} value={rig.id}>
+                    {rig.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <label className={styles.fieldCol} style={{ flex: 1, minInlineSize: '12rem' }}>
+              <span>Rig Name</span>
+              <input
+                type="text"
+                value={rigNameDraft}
+                placeholder="e.g. Thrash Rhythm 5150, Texas Blues…"
+                onChange={(e) => setRigNameDraft(e.target.value)}
+              />
+            </label>
+          </div>
+
+          <div className={styles.presetActions}>
+            <Button variant="primary" size="sm" icon="save" onClick={handleSaveCurrent}>
+              Save Rig
+            </Button>
+            <Button variant="secondary" size="sm" icon="content_copy" onClick={handleSaveAsNew}>
+              Save as New
+            </Button>
+            <Button
+              variant="danger"
+              size="sm"
+              icon="delete"
+              disabled={!activeSavedRig || data.savedRigs.length <= 1}
+              onClick={() => setConfirmDeleteOpen(true)}
+            >
+              Delete
+            </Button>
+          </div>
+        </div>
+
+        {saveFeedback && (
+          <p
+            role="status"
+            style={{
+              marginBlockStart: 'var(--space-2)',
+              fontSize: 'var(--text-xs)',
+              color: 'var(--status-success)',
+              fontWeight: 500,
+            }}
+          >
+            {saveFeedback}
+          </p>
+        )}
+      </Card>
+
+      <RigBoardView
+        board={data.pedalboard}
+        namStatus={namStatus}
+        onChangeBoard={setPedalboard}
+      />
+
+      <ModalDialog
+        open={confirmDeleteOpen}
+        title="Delete saved rig?"
+        onClose={() => setConfirmDeleteOpen(false)}
+        footer={
+          <>
+            <Button variant="danger" onClick={handleConfirmDelete}>
+              Delete Rig
+            </Button>
+            <Button variant="secondary" autoFocus onClick={() => setConfirmDeleteOpen(false)}>
+              Cancel
+            </Button>
+          </>
+        }
+      >
+        <p className={styles.subtitle}>
+          Remove <strong>{activeSavedRig?.name}</strong> from your saved rigs?
+        </p>
+      </ModalDialog>
+    </div>
+  );
+}

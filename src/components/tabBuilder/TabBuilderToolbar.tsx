@@ -1,5 +1,5 @@
 import { useEffect, useRef, type RefObject } from 'react';
-import type { TabMetronomeConfig } from '../../audio/guitarSynth';
+import type { TabLoopRange, TabMetronomeConfig } from '../../audio/guitarSynth';
 import {
   DURATION_OPTIONS,
   type NoteDurationId,
@@ -8,12 +8,15 @@ import {
   type TabTechniqueId,
 } from '../../domain/tabBuilder';
 import type { TabBar, TabNote } from '../../domain/tabModel';
+import { RigPresetPicker } from '../rig/RigPresetPicker';
 import { MetronomePopoverControl } from '../tabs/MetronomePopoverControl';
 import styles from './TabBuilder.module.css';
 
 export interface TabBuilderToolbarProps {
   isPlaying: boolean;
   loopEnabled: boolean;
+  loopRange: TabLoopRange | null;
+  isLoopPinned: boolean;
   metronome: TabMetronomeConfig;
   countInStatus: { beat: number; total: number } | null;
   bpm: number;
@@ -29,6 +32,8 @@ export interface TabBuilderToolbarProps {
   sectionInputRef: RefObject<HTMLInputElement | null>;
   onTogglePlay: () => void;
   onToggleLoop: () => void;
+  onPinSelectionAsLoop: () => void;
+  onClearPinnedLoop: () => void;
   onChangeMetronome: (next: TabMetronomeConfig) => void;
   onChangeBpm: (bpm: number) => void;
   onOpenPedalboard: () => void;
@@ -64,6 +69,8 @@ const TECHNIQUES: readonly { id: TabTechniqueId; label: string; title: string }[
 export function TabBuilderToolbar({
   isPlaying,
   loopEnabled,
+  loopRange,
+  isLoopPinned,
   metronome,
   countInStatus,
   bpm,
@@ -79,6 +86,8 @@ export function TabBuilderToolbar({
   sectionInputRef,
   onTogglePlay,
   onToggleLoop,
+  onPinSelectionAsLoop,
+  onClearPinnedLoop,
   onChangeMetronome,
   onChangeBpm,
   onOpenPedalboard,
@@ -210,17 +219,11 @@ export function TabBuilderToolbar({
             />
           </label>
 
-          <button
-            type="button"
-            className={styles.tbBtn}
-            onClick={onOpenPedalboard}
-            title="Configure NAM Amp & Pedalboard tone"
-          >
-            <span className="material-symbols-outlined" aria-hidden="true">
-              tune
-            </span>
-            <span>Rig</span>
-          </button>
+          <RigPresetPicker
+            onOpenEditor={onOpenPedalboard}
+            editorButtonLabel="Rig"
+            buttonClassName={styles.tbBtn}
+          />
         </div>
 
         <span role="separator" aria-orientation="vertical" className={styles.tbSep} />
@@ -397,24 +400,57 @@ export function TabBuilderToolbar({
           </button>
         </div>
 
-        {selection && (
-          <div className={styles.selectionPill} role="status">
-            <span className="mono-tabular">
-              Selected: Bar {selection.startBar + 1}.{selection.startStep + 1} → Bar{' '}
-              {selection.endBar + 1}.{selection.endStep + 1} ({selectionSummary?.noteCount ?? 0}{' '}
-              {(selectionSummary?.noteCount ?? 0) === 1 ? 'note' : 'notes'})
-            </span>
-            <button
-              type="button"
-              className={styles.selectionClearBtn}
-              onClick={onDismissSelection}
-              aria-label="Clear selection"
-              title="Clear selection (Esc)"
-            >
-              ×
-            </button>
-          </div>
-        )}
+        <div className={styles.statusPills}>
+          {loopEnabled && loopRange && (
+            <div className={styles.loopPill} role="status">
+              <span className="material-symbols-outlined" aria-hidden="true">
+                repeat
+              </span>
+              <span className="mono-tabular">
+                Loop {loopRange.startBar + 1}.{loopRange.startStep + 1} → {loopRange.endBar + 1}.
+                {loopRange.endStep + 1}
+              </span>
+              {isLoopPinned && (
+                <button
+                  type="button"
+                  className={styles.selectionClearBtn}
+                  onClick={onClearPinnedLoop}
+                  aria-label="Clear pinned loop region"
+                  title="Clear pinned loop region"
+                >
+                  ×
+                </button>
+              )}
+            </div>
+          )}
+
+          {selection && (
+            <div className={styles.selectionPill} role="status">
+              <span className="mono-tabular">
+                Selected: Bar {selection.startBar + 1}.{selection.startStep + 1} → Bar{' '}
+                {selection.endBar + 1}.{selection.endStep + 1} ({selectionSummary?.noteCount ?? 0}{' '}
+                {(selectionSummary?.noteCount ?? 0) === 1 ? 'note' : 'notes'})
+              </span>
+              <button
+                type="button"
+                className={styles.pinLoopBtn}
+                onClick={onPinSelectionAsLoop}
+                title="Pin this selection as the active loop region so you can edit notes while looping"
+              >
+                Pin Loop
+              </button>
+              <button
+                type="button"
+                className={styles.selectionClearBtn}
+                onClick={onDismissSelection}
+                aria-label="Clear selection"
+                title="Clear selection (Esc)"
+              >
+                ×
+              </button>
+            </div>
+          )}
+        </div>
       </div>
     </div>
   );

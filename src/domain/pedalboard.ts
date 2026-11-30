@@ -25,11 +25,15 @@ export type PedalTypeId =
   | 'comp'
   | 'ts808'
   | 'klon'
+  | 'blues-driver'
   | 'ds1'
   | 'rat'
+  | 'fuzz'
   | 'metal-dist'
   | 'eq7'
+  | 'phaser'
   | 'chorus'
+  | 'tremolo'
   | 'delay'
   | 'reverb';
 
@@ -79,6 +83,16 @@ export interface RigPreset {
   build: () => PedalboardConfig;
 }
 
+/** A user-editable or factory-seeded rig preset saved persistently in PracticeData. */
+export interface SavedRigPreset {
+  id: string;
+  name: string;
+  tagline: string;
+  isFactory?: boolean;
+  board: PedalboardConfig;
+  updatedAt: string;
+}
+
 export const PEDAL_CATALOG: readonly PedalCatalogItem[] = [
   {
     type: 'comp',
@@ -122,6 +136,20 @@ export const PEDAL_CATALOG: readonly PedalCatalogItem[] = [
     ],
   },
   {
+    type: 'blues-driver',
+    name: 'BD-2 Blues Driver',
+    shortName: 'Blues Driver',
+    category: 'drive',
+    defaultPosition: 'pre',
+    accentHue: '#1d4ed8',
+    description: 'Dynamic, touch-sensitive blues breakup with warm harmonic bloom',
+    knobs: [
+      { key: 'gain', label: 'Gain', min: 0, max: 100, step: 5, defaultValue: 48 },
+      { key: 'tone', label: 'Tone', min: 0, max: 100, step: 5, defaultValue: 55 },
+      { key: 'level', label: 'Level', min: 0, max: 100, step: 5, defaultValue: 68 },
+    ],
+  },
+  {
     type: 'ds1',
     name: 'DS-1 Distortion',
     shortName: 'DS-1',
@@ -147,6 +175,20 @@ export const PEDAL_CATALOG: readonly PedalCatalogItem[] = [
       { key: 'distortion', label: 'Dist', min: 0, max: 100, step: 5, defaultValue: 70 },
       { key: 'filter', label: 'Filter', min: 0, max: 100, step: 5, defaultValue: 45 },
       { key: 'volume', label: 'Vol', min: 0, max: 100, step: 5, defaultValue: 68 },
+    ],
+  },
+  {
+    type: 'fuzz',
+    name: 'Big Muff Pi Fuzz',
+    shortName: 'Big Muff',
+    category: 'drive',
+    defaultPosition: 'pre',
+    accentHue: '#71717a',
+    description: 'Violin-like infinite sustain fuzz with classic mid-scoop tone stack',
+    knobs: [
+      { key: 'sustain', label: 'Sustain', min: 0, max: 100, step: 5, defaultValue: 75 },
+      { key: 'tone', label: 'Tone', min: 0, max: 100, step: 5, defaultValue: 50 },
+      { key: 'volume', label: 'Volume', min: 0, max: 100, step: 5, defaultValue: 65 },
     ],
   },
   {
@@ -178,6 +220,19 @@ export const PEDAL_CATALOG: readonly PedalCatalogItem[] = [
     ],
   },
   {
+    type: 'phaser',
+    name: 'Phase 90 Phaser',
+    shortName: 'Phase 90',
+    category: 'modulation',
+    defaultPosition: 'pre',
+    accentHue: '#ea580c',
+    description: 'Iconic 4-stage analog swirl — classic rock & EVH lead sweep',
+    knobs: [
+      { key: 'speed', label: 'Speed', min: 5, max: 100, step: 5, defaultValue: 35 },
+      { key: 'depth', label: 'Depth', min: 10, max: 100, step: 5, defaultValue: 70 },
+    ],
+  },
+  {
     type: 'chorus',
     name: 'CE-2 Chorus',
     shortName: 'Chorus',
@@ -189,6 +244,19 @@ export const PEDAL_CATALOG: readonly PedalCatalogItem[] = [
       { key: 'rate', label: 'Rate', min: 0, max: 100, step: 5, defaultValue: 35 },
       { key: 'depth', label: 'Depth', min: 0, max: 100, step: 5, defaultValue: 55 },
       { key: 'mix', label: 'Mix', min: 0, max: 100, step: 5, defaultValue: 45 },
+    ],
+  },
+  {
+    type: 'tremolo',
+    name: 'TR-2 Optical Tremolo',
+    shortName: 'Tremolo',
+    category: 'modulation',
+    defaultPosition: 'post',
+    accentHue: '#0f766e',
+    description: 'Vintage tube-amp optical pulse for atmospheric chords and blues',
+    knobs: [
+      { key: 'rate', label: 'Rate', min: 5, max: 100, step: 5, defaultValue: 45 },
+      { key: 'depth', label: 'Depth', min: 0, max: 100, step: 5, defaultValue: 55 },
     ],
   },
   {
@@ -385,16 +453,81 @@ export const RIG_PRESETS: readonly RigPreset[] = [
       ],
     }),
   },
+  {
+    id: 'blues-tremolo-deluxe',
+    name: 'Texas Blues (BD-2 + Deluxe NAM)',
+    tagline: 'Blues Driver → Fender Deluxe Reverb NAM + Eminence Cab IR → Tremolo → Reverb',
+    build: () => ({
+      pickup: 'single-coil',
+      nam: makeNamConfigForBundled('nam-deluxe', 'ir-eminence', {
+        inputDb: 1,
+        gateThresholdDb: -78,
+        doubleTrack: false,
+      }),
+      pedals: [
+        createPedalInstance('blues-driver', { id: 'preset-bd2', params: { gain: 46, tone: 58, level: 70 } }),
+        createPedalInstance('tremolo', { id: 'preset-tr2', params: { rate: 42, depth: 48 } }),
+        createPedalInstance('reverb', { id: 'preset-rev', params: { decay: 46, tone: 60, mix: 24 } }),
+      ],
+    }),
+  },
+  {
+    id: 'classic-fuzz-jcm800',
+    name: '70s Fuzz & Phase (Big Muff + JCM800)',
+    tagline: 'Phase 90 → Big Muff Pi → Marshall JCM800 NAM + Celestion Cab IR → Analog Delay',
+    build: () => ({
+      pickup: 'humbucker-bridge',
+      nam: makeNamConfigForBundled('nam-jcm800', 'ir-celestion', {
+        inputDb: -1,
+        gateThresholdDb: -68,
+        doubleTrack: false,
+      }),
+      pedals: [
+        createPedalInstance('phaser', { id: 'preset-ph90', params: { speed: 28, depth: 65 } }),
+        createPedalInstance('fuzz', { id: 'preset-muff', params: { sustain: 72, tone: 52, volume: 64 } }),
+        createPedalInstance('delay', { id: 'preset-dly', params: { time: 340, feedback: 28, mix: 18 } }),
+      ],
+    }),
+  },
 ];
 
 export function createDefaultPedalboard(): PedalboardConfig {
   return RIG_PRESETS[5]!.build();
 }
 
-export function addPedalToBoard(board: PedalboardConfig, type: PedalTypeId): PedalboardConfig {
+/** Deep-clones a PedalboardConfig so editing an active rig never mutates saved snapshots. */
+export function clonePedalboardConfig(board: PedalboardConfig): PedalboardConfig {
+  return {
+    pickup: board.pickup,
+    nam: { ...board.nam },
+    pedals: board.pedals.map((p) => ({
+      ...p,
+      params: { ...p.params },
+    })),
+  };
+}
+
+/** Seeds the initial saved rigs collection from the curated factory NAM + Pedalboard presets. */
+export function createDefaultSavedRigs(): SavedRigPreset[] {
+  const now = new Date().toISOString();
+  return RIG_PRESETS.map((preset) => ({
+    id: preset.id,
+    name: preset.name,
+    tagline: preset.tagline,
+    isFactory: true,
+    board: preset.build(),
+    updatedAt: now,
+  }));
+}
+
+export function addPedalToBoard(
+  board: PedalboardConfig,
+  type: PedalTypeId,
+  position?: PedalSlotPosition,
+): PedalboardConfig {
   return {
     ...board,
-    pedals: [...board.pedals, createPedalInstance(type)],
+    pedals: [...board.pedals, createPedalInstance(type, position ? { position } : undefined)],
   };
 }
 

@@ -70,6 +70,11 @@ export function parseBackup(raw: string, fallback: PracticeData): BackupParseRes
     tabSongs: Array.isArray(payload.tabSongs) ? payload.tabSongs : fallback.tabSongs,
     pedalboard:
       payload.pedalboard && Array.isArray(payload.pedalboard.pedals) ? payload.pedalboard : fallback.pedalboard,
+    savedRigs:
+      Array.isArray(payload.savedRigs) && payload.savedRigs.length > 0
+        ? payload.savedRigs
+        : fallback.savedRigs,
+    activeRigId: typeof payload.activeRigId === 'string' ? payload.activeRigId : fallback.activeRigId,
     metronomeSound:
       payload.metronomeSound === 'synth' || payload.metronomeSound === 'cowbell'
         ? payload.metronomeSound

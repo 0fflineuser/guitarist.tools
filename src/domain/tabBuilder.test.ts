@@ -3,6 +3,7 @@ import {
   canMoveFolder,
   clearNoteAtCursor,
   clearRange,
+  cloneMeasure,
   countFolderContents,
   countNotesInRange,
   createBlankTabDocument,
@@ -18,6 +19,8 @@ import {
   moveFolderInLibrary,
   moveTabInLibrary,
   normalizeSelectionRange,
+  pasteMeasureAfter,
+  replaceMeasureWithCopy,
   setDurationAtCursor,
   setDurationForRange,
   setFretAtCursor,
@@ -160,5 +163,21 @@ describe('tabBuilder domain operations & nested folder tree', () => {
     // Move a tab into another folder
     const movedTab = moveTabInLibrary(promoted, 'starter-tab-blues', 'folder-metal-sub');
     expect(movedTab.tabs.find((t) => t.id === 'starter-tab-blues')?.folderId).toBe('folder-metal-sub');
+  });
+
+  it('clones, pastes after, and replaces measures cleanly with fresh bar indexing', () => {
+    const doc = createBlankTabDocument('Copy/Paste Bar', null, 130);
+    let bars = setFretAtCursor(doc.bars, { barIndex: 0, stepInBar: 0, stringIndex: 5 }, 7, '1/8');
+    bars = updateMeasureMeta(bars, 0, { section: 'Main Riff' });
+    const copied = cloneMeasure(bars[0]!, false);
+
+    const pasted = pasteMeasureAfter(bars, 1, copied);
+    expect(pasted.length).toBe(bars.length + 1);
+    expect(pasted[2]?.barNumber).toBe(3);
+    expect(pasted[2]?.columns[0]?.notes[0]?.fret).toBe(7);
+    expect(pasted[2]?.section).toBeUndefined();
+
+    const replaced = replaceMeasureWithCopy(pasted, 1, copied);
+    expect(replaced[1]?.columns[0]?.notes[0]?.fret).toBe(7);
   });
 });

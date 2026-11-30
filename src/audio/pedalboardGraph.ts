@@ -531,6 +531,150 @@ function buildPedalNodes(ctx: AudioContext, pedal: PedalInstance): NodeChainPair
       return { input, output: out, dispose };
     }
 
+    case 'blues-driver': {
+      const gain = (p.gain ?? 48) / 100;
+      const tone = (p.tone ?? 55) / 100;
+      const level = (p.level ?? 68) / 100;
+
+      const hp = ctx.createBiquadFilter();
+      hp.type = 'highpass';
+      hp.frequency.value = 72;
+      const preGain = ctx.createGain();
+      preGain.gain.value = 1.1 + gain * 4.4;
+      const shaper = ctx.createWaveShaper();
+      shaper.curve = makeClippingCurve(1.4 + gain * 10.5, 0.22, false);
+      shaper.oversample = '2x';
+      const toneFilter = ctx.createBiquadFilter();
+      toneFilter.type = 'highshelf';
+      toneFilter.frequency.value = 1800;
+      toneFilter.gain.value = (tone - 0.5) * 14;
+      const out = ctx.createGain();
+      out.gain.value = 0.52 + level * 0.9;
+
+      hp.connect(preGain);
+      preGain.connect(shaper);
+      shaper.connect(toneFilter);
+      toneFilter.connect(out);
+      cleanups.push(() => {
+        hp.disconnect();
+        preGain.disconnect();
+        shaper.disconnect();
+        toneFilter.disconnect();
+        out.disconnect();
+      });
+      return { input: hp, output: out, dispose };
+    }
+
+    case 'fuzz': {
+      const sustain = (p.sustain ?? 75) / 100;
+      const tone = (p.tone ?? 50) / 100;
+      const volume = (p.volume ?? 65) / 100;
+
+      const preGain = ctx.createGain();
+      preGain.gain.value = 2.4 + sustain * 12.0;
+      const shaper = ctx.createWaveShaper();
+      shaper.curve = makeClippingCurve(8 + sustain * 32, 0.06, true);
+      shaper.oversample = '4x';
+      // Classic Big Muff passive mid-scoop + tilt tone stack
+      const midScoop = ctx.createBiquadFilter();
+      midScoop.type = 'peaking';
+      midScoop.frequency.value = 950;
+      midScoop.Q.value = 0.85;
+      midScoop.gain.value = -7.5;
+      const toneTilt = ctx.createBiquadFilter();
+      toneTilt.type = 'lowpass';
+      toneTilt.frequency.value = 1400 + tone * 5400;
+      const out = ctx.createGain();
+      out.gain.value = 0.34 + volume * 0.72;
+
+      preGain.connect(shaper);
+      shaper.connect(midScoop);
+      midScoop.connect(toneTilt);
+      toneTilt.connect(out);
+      cleanups.push(() => {
+        preGain.disconnect();
+        shaper.disconnect();
+        midScoop.disconnect();
+        toneTilt.disconnect();
+        out.disconnect();
+      });
+      return { input: preGain, output: out, dispose };
+    }
+
+    case 'phaser': {
+      const speed = (p.speed ?? 35) / 100;
+      const depth = (p.depth ?? 70) / 100;
+
+      const input = ctx.createGain();
+      const dry = ctx.createGain();
+      dry.gain.value = 0.65;
+      const wet = ctx.createGain();
+      wet.gain.value = 0.35 + depth * 0.45;
+      const out = ctx.createGain();
+
+      // 4-stage cascaded all-pass filter bank modulated by LFO (Phase 90 topology)
+      const stages = [420, 920, 1850, 3400].map((baseFreq) => {
+        const ap = ctx.createBiquadFilter();
+        ap.type = 'allpass';
+        ap.frequency.value = baseFreq;
+        ap.Q.value = 1.6;
+        return ap;
+      });
+      for (let i = 0; i < stages.length - 1; i++) {
+        stages[i]!.connect(stages[i + 1]!);
+      }
+      const lfo = ctx.createOscillator();
+      lfo.type = 'sine';
+      lfo.frequency.value = 0.18 + speed * 5.2;
+      const lfoGain = ctx.createGain();
+      lfoGain.gain.value = 260 + depth * 1100;
+      lfo.connect(lfoGain);
+      stages.forEach((ap) => lfoGain.connect(ap.frequency));
+      lfo.start();
+
+      input.connect(dry);
+      dry.connect(out);
+      input.connect(stages[0]!);
+      stages[stages.length - 1]!.connect(wet);
+      wet.connect(out);
+
+      cleanups.push(() => {
+        lfo.stop();
+        lfo.disconnect();
+        lfoGain.disconnect();
+        stages.forEach((ap) => ap.disconnect());
+        input.disconnect();
+        dry.disconnect();
+        wet.disconnect();
+        out.disconnect();
+      });
+      return { input, output: out, dispose };
+    }
+
+    case 'tremolo': {
+      const rate = (p.rate ?? 45) / 100;
+      const depth = (p.depth ?? 55) / 100;
+
+      const ampMod = ctx.createGain();
+      ampMod.gain.value = 1 - depth * 0.42;
+      const lfo = ctx.createOscillator();
+      lfo.type = 'sine';
+      lfo.frequency.value = 1.2 + rate * 9.5;
+      const lfoDepth = ctx.createGain();
+      lfoDepth.gain.value = depth * 0.42;
+      lfo.connect(lfoDepth);
+      lfoDepth.connect(ampMod.gain);
+      lfo.start();
+
+      cleanups.push(() => {
+        lfo.stop();
+        lfo.disconnect();
+        lfoDepth.disconnect();
+        ampMod.disconnect();
+      });
+      return { input: ampMod, output: ampMod, dispose };
+    }
+
     case 'reverb': {
       const decaySec = 0.4 + ((p.decay ?? 45) / 100) * 2.4;
       const tone01 = (p.tone ?? 60) / 100;

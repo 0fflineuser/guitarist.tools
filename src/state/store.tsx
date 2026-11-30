@@ -11,7 +11,11 @@ import type {
   Workout,
 } from '../domain/types';
 import type { UploadedTabSong } from '../domain/tabModel';
-import type { PedalboardConfig } from '../domain/pedalboard';
+import {
+  clonePedalboardConfig,
+  type PedalboardConfig,
+  type SavedRigPreset,
+} from '../domain/pedalboard';
 import { MASTERY_STAGES } from '../data/stages';
 import { isTauriRuntime } from '../audio/nativeRhythmBridge';
 import { readDesktopDocument, writeDesktopDocument } from './desktopStorage';
@@ -211,6 +215,56 @@ export function PracticeProvider({ children }: { children: ReactNode }) {
     setData((prev) => ({ ...prev, pedalboard }));
   }, []);
 
+  const selectRigPreset = useCallback((rigId: string) => {
+    setData((prev) => {
+      const target = prev.savedRigs.find((r) => r.id === rigId);
+      if (!target) return prev;
+      return {
+        ...prev,
+        activeRigId: target.id,
+        pedalboard: clonePedalboardConfig(target.board),
+      };
+    });
+  }, []);
+
+  const saveRigPreset = useCallback((rig: SavedRigPreset) => {
+    const stamped: SavedRigPreset = {
+      ...rig,
+      board: clonePedalboardConfig(rig.board),
+      updatedAt: new Date().toISOString(),
+    };
+    setData((prev) => {
+      const exists = prev.savedRigs.some((r) => r.id === stamped.id);
+      const savedRigs = exists
+        ? prev.savedRigs.map((r) => (r.id === stamped.id ? stamped : r))
+        : [stamped, ...prev.savedRigs];
+      return {
+        ...prev,
+        savedRigs,
+        activeRigId: stamped.id,
+        pedalboard: clonePedalboardConfig(stamped.board),
+      };
+    });
+  }, []);
+
+  const deleteRigPreset = useCallback((rigId: string) => {
+    setData((prev) => {
+      const target = prev.savedRigs.find((r) => r.id === rigId);
+      const remaining = prev.savedRigs.filter((r) => r.id !== rigId);
+      const nextActive =
+        prev.activeRigId === rigId ? remaining[0]?.id : prev.activeRigId;
+      const dismissedFactoryRigIds = target?.isFactory
+        ? Array.from(new Set([...(prev.dismissedFactoryRigIds ?? []), rigId]))
+        : prev.dismissedFactoryRigIds;
+      return {
+        ...prev,
+        savedRigs: remaining,
+        dismissedFactoryRigIds,
+        activeRigId: nextActive,
+      };
+    });
+  }, []);
+
   const setGeminiApiKey = useCallback((key: string) => {
     setData((prev) => ({ ...prev, geminiApiKey: key.trim() || undefined }));
   }, []);
@@ -241,6 +295,9 @@ export function PracticeProvider({ children }: { children: ReactNode }) {
       upsertTabSong,
       deleteTabSong,
       setPedalboard,
+      selectRigPreset,
+      saveRigPreset,
+      deleteRigPreset,
       setGeminiApiKey,
       replaceAllData,
       resetAllData,
@@ -262,6 +319,9 @@ export function PracticeProvider({ children }: { children: ReactNode }) {
       upsertTabSong,
       deleteTabSong,
       setPedalboard,
+      selectRigPreset,
+      saveRigPreset,
+      deleteRigPreset,
       setGeminiApiKey,
       replaceAllData,
       resetAllData,

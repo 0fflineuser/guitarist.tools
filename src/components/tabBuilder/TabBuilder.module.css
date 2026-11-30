@@ -707,6 +707,124 @@
     margin-inline-end: 0.2rem;
   }
 
+  .statusPills {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2);
+  }
+
+  .loopPill {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    padding: 0.16rem 0.5rem;
+    border-radius: var(--radius-full);
+    border: 1px solid color-mix(in oklab, var(--status-success) 45%, var(--border-subtle));
+    background: color-mix(in oklab, var(--status-success) 10%, var(--surface-elevated));
+    color: var(--status-success);
+    font-size: var(--text-2xs);
+    font-weight: var(--weight-medium);
+  }
+
+  .pinLoopBtn {
+    padding: 0.1rem 0.38rem;
+    border-radius: var(--radius-xs);
+    border: 1px solid color-mix(in oklab, var(--accent-primary) 45%, var(--border-subtle));
+    background: color-mix(in oklab, var(--accent-primary) 12%, transparent);
+    color: var(--accent-primary);
+    font-size: 0.65rem;
+    font-weight: var(--weight-semibold);
+    cursor: pointer;
+  }
+
+  .pinLoopBtn:hover {
+    background: color-mix(in oklab, var(--accent-primary) 22%, transparent);
+  }
+
+  .colLoopRegion {
+    background: color-mix(in oklab, var(--status-success) 10%, transparent);
+    box-shadow: inset 0 2px 0 var(--status-success);
+  }
+
+  /* Bar right-click native Popover context menu */
+  .barMenuAnchor {
+    position: fixed;
+    inline-size: 0;
+    block-size: 0;
+    pointer-events: none;
+  }
+
+  .barContextMenuPopover {
+    margin: 0;
+    inset: auto;
+    position-area: block-end span-inline-end;
+    position-try: flip-inline, flip-block, flip-start;
+    padding: 0.28rem;
+    min-inline-size: 11.75rem;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--border-strong);
+    background: var(--surface-elevated);
+    box-shadow: var(--shadow-lg);
+    color: var(--text-primary);
+    overflow: hidden;
+  }
+
+  .barContextMenuGroup {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+  }
+
+  .barContextHeader {
+    padding: 0.22rem 0.5rem 0.28rem;
+    font-size: 0.65rem;
+    font-weight: var(--weight-semibold);
+    color: var(--text-muted);
+    letter-spacing: 0.03em;
+    text-transform: uppercase;
+  }
+
+  .barContextItem {
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+    inline-size: 100%;
+    padding: 0.32rem 0.5rem;
+    border-radius: var(--radius-xs);
+    font-size: var(--text-xs);
+    font-weight: var(--weight-medium);
+    color: var(--text-primary);
+    text-align: start;
+    cursor: pointer;
+  }
+
+  .barContextItem:hover:not(:disabled),
+  .barContextItem:focus-visible:not(:disabled) {
+    background: color-mix(in oklab, var(--text-primary) 8%, transparent);
+    outline: none;
+  }
+
+  .barContextItem:disabled {
+    opacity: 0.38;
+    cursor: not-allowed;
+  }
+
+  .barContextDanger {
+    color: var(--status-danger);
+  }
+
+  .barContextDanger:hover:not(:disabled),
+  .barContextDanger:focus-visible:not(:disabled) {
+    background: var(--status-danger-soft);
+  }
+
+  .barContextSep {
+    border: 0;
+    border-block-start: 1px solid var(--border-subtle);
+    margin: 0.2rem 0.25rem;
+  }
+
   @media (pointer: coarse) {
     .tbBtn {
       min-inline-size: 2.5rem;

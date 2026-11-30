@@ -307,19 +307,51 @@ export function insertMeasureAfter(bars: readonly TabBar[], afterIndex?: number)
 }
 
 /** Deep-clones a measure right after itself. */
-export function duplicateMeasure(bars: readonly TabBar[], barIndex: number): TabBar[] {
-  const source = bars[barIndex];
-  if (!source) return [...bars];
-  const clone: TabBar = {
+/** Returns a deep immutable clone of a single measure suitable for clipboard copy/paste. */
+export function cloneMeasure(source: TabBar, preserveSection = false): TabBar {
+  return {
     ...source,
-    section: undefined,
+    section: preserveSection ? source.section : undefined,
     columns: source.columns.map((c) => ({
       ...c,
       notes: c.notes.map((n) => ({ ...n })),
     })),
   };
+}
+
+export function duplicateMeasure(bars: readonly TabBar[], barIndex: number): TabBar[] {
+  const source = bars[barIndex];
+  if (!source) return [...bars];
   const next = [...bars];
-  next.splice(barIndex + 1, 0, clone);
+  next.splice(barIndex + 1, 0, cloneMeasure(source, false));
+  return reindexBars(next);
+}
+
+/** Pastes a previously copied measure immediately after `barIndex`. */
+export function pasteMeasureAfter(
+  bars: readonly TabBar[],
+  barIndex: number,
+  copiedBar: TabBar,
+): TabBar[] {
+  const safeIdx = Math.max(0, Math.min(bars.length - 1, barIndex));
+  const next = [...bars];
+  next.splice(safeIdx + 1, 0, cloneMeasure(copiedBar, false));
+  return reindexBars(next);
+}
+
+/** Replaces the measure at `barIndex` with a deep copy of `copiedBar`. */
+export function replaceMeasureWithCopy(
+  bars: readonly TabBar[],
+  barIndex: number,
+  copiedBar: TabBar,
+): TabBar[] {
+  if (!bars[barIndex]) return [...bars];
+  const existingSection = bars[barIndex]?.section;
+  const next = bars.map((bar, idx) =>
+    idx === barIndex
+      ? { ...cloneMeasure(copiedBar, false), ...(existingSection ? { section: existingSection } : {}) }
+      : bar,
+  );
   return reindexBars(next);
 }
 
