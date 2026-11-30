@@ -11,20 +11,30 @@ pub struct NativePitchEvent {
 }
 
 const MIN_FREQ_HZ: f64 = 72.0; // Low D2 / E2 (82.4 Hz)
-const MAX_FREQ_HZ: f64 = 1250.0; // High E fret 22 (1175 Hz)
-const MIN_CLARITY: f64 = 0.68; // Tracks short palm-muted & fast 16th-note riffs cleanly
-const YIN_THRESHOLD: f64 = 0.28;
+const MAX_FREQ_HZ: f64 = 1350.0; // High E fret 24 (1318.5 Hz)
+const MIN_CLARITY: f64 = 0.72; // Rejects transient noise while tracking soft legato hammer-ons & pull-offs
+const YIN_THRESHOLD: f64 = 0.24;
 
-/// Lightweight YIN pitch detector for guitar Dry DI (zero external dependencies, fast on 1536 samples).
+/// High-precision YIN pitch detector for guitar Dry DI (full-resolution 48 kHz correlation + DC removal).
 pub fn detect_guitar_pitch(samples: &[f32], sample_rate: f64, min_rms: f32) -> Option<NativePitchEvent> {
     let n = samples.len();
     if n < 1024 {
         return None;
     }
 
-    let mut sum_sq = 0.0_f64;
+    // Remove DC offset so low-level Dry DI legato notes never bias the difference function
+    let mut sum = 0.0_f64;
     for &s in samples {
-        sum_sq += (s as f64) * (s as f64);
+        sum += s as f64;
+    }
+    let mean = (sum / n as f64) as f32;
+
+    let mut sum_sq = 0.0_f64;
+    let mut centered = Vec::with_capacity(n);
+    for &s in samples {
+        let c = s - mean;
+        centered.push(c);
+        sum_sq += (c as f64) * (c as f64);
     }
     let rms = (sum_sq / n as f64).sqrt() as f32;
     if rms < min_rms {
@@ -38,19 +48,16 @@ pub fn detect_guitar_pitch(samples: &[f32], sample_rate: f64, min_rms: f32) -> O
         return None;
     }
 
-    // Step 1 & 2: Difference function + Cumulative Mean Normalized Difference (CMND)
+    // Step 1 & 2: Full-resolution (stride-1) Difference function + Cumulative Mean Normalized Difference (CMND)
     let mut diff = vec![0.0_f64; max_tau + 1];
     let mut cmnd = vec![1.0_f64; max_tau + 1];
     let mut running_sum = 0.0_f64;
 
     for tau in 1..=max_tau {
         let mut d = 0.0_f64;
-        // Stride by 2 in the correlation sum to stay ultra-fast (~0.2ms on 2048 samples)
-        let mut j = 0;
-        while j < half {
-            let delta = (samples[j] - samples[j + tau]) as f64;
+        for j in 0..half {
+            let delta = (centered[j] - centered[j + tau]) as f64;
             d += delta * delta;
-            j += 2;
         }
         diff[tau] = d;
         running_sum += d;
@@ -108,7 +115,7 @@ pub fn detect_guitar_pitch(samples: &[f32], sample_rate: f64, min_rms: f32) -> O
 
     Some(NativePitchEvent {
         midi_note,
-        frequency: (frequency * 10.0).round() / 10.0,
+        frequency: (frequency * 100.0).round() / 100.0,
         cents: (cents * 10.0).round() / 10.0,
         clarity: (clarity * 100.0).round() / 100.0,
     })

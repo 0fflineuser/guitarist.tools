@@ -4,13 +4,18 @@ import {
   type TabTrack,
 } from '../../domain/tabModel';
 import {
-  collectExpiredMisses,
-  matchOnsetToPalmMuteTarget,
-  matchPitchToTargets,
-  type ScheduledTabTarget,
+  TabMatchSession,
+  type NoteMatchStatus,
 } from '../../domain/tabMatcher';
 import { formatChainSummary } from '../../domain/pedalboard';
-import { TabPlaybackEngine, type TabLoopRange, type TabPos } from '../../audio/guitarSynth';
+import {
+  isPosInLoopRange,
+  resolvePlayStartPos,
+  resolveSeekWithLoop,
+  TabPlaybackEngine,
+  type TabLoopRange,
+  type TabPos,
+} from '../../audio/guitarSynth';
 import { useLivePitch } from '../../state/useLivePitch';
 import { usePractice } from '../../state/store';
 import { Badge, Button, Card } from '../ui/Primitives';
@@ -33,7 +38,6 @@ export function TabPlayer({ track, onUpdateTrack }: TabPlayerProps) {
   const [isPlaying, setIsPlaying] = useState(false);
   const [speedRatio, setSpeedRatio] = useState(1.0);
   const [volume, setVolume] = useState(0.82);
-  const [clickEnabled, setClickEnabled] = useState(true);
   const [pedalboardOpen, setPedalboardOpen] = useState(false);
   const [namStatus, setNamStatus] = useState<{ state: 'idle' | 'loading' | 'ready' | 'error'; message?: string }>({
     state: 'idle',
@@ -46,33 +50,36 @@ export function TabPlayer({ track, onUpdateTrack }: TabPlayerProps) {
 
   // Live guitar play-along matching (Fractal AM4 CoreAudio 32f Dry DI + latency-compensated window)
   const [matchEnabled, setMatchEnabled] = useState(false);
-  const [matchMap, setMatchMap] = useState<Record<string, 'hit' | 'miss'>>({});
+  const [matchMap, setMatchMap] = useState<Record<string, NoteMatchStatus>>({});
+  const [loopPass, setLoopPass] = useState(1);
 
-  const scheduledTargetsRef = useRef<ScheduledTabTarget[]>([]);
+  const matchSessionRef = useRef(new TabMatchSession());
   const recentMidiRef = useRef<{ midi: number; atMs: number } | null>(null);
   const matchEnabledRef = useRef(false);
   useEffect(() => {
     matchEnabledRef.current = matchEnabled;
   }, [matchEnabled]);
 
+  const resetMatchingState = useCallback(() => {
+    matchSessionRef.current.reset();
+    setMatchMap({});
+    setLoopPass(1);
+  }, []);
+
   const pitch = useLivePitch(matchEnabled, {
     onPitchSample: (midiNote, compensatedAtMs) => {
       recentMidiRef.current = { midi: midiNote, atMs: compensatedAtMs };
-      const matchedId = matchPitchToTargets(scheduledTargetsRef.current, midiNote, compensatedAtMs);
-      if (matchedId) {
-        setMatchMap((prev) => (prev[matchedId] === 'hit' ? prev : { ...prev, [matchedId]: 'hit' }));
+      const res = matchSessionRef.current.recordPitch(midiNote, compensatedAtMs);
+      if (res.changed) {
+        setMatchMap(res.visibleMap);
       }
     },
     onPickOnset: (compensatedAtMs) => {
       const recent = recentMidiRef.current;
       const validRecentMidi = recent && compensatedAtMs - recent.atMs < 260 ? recent.midi : null;
-      const matchedId = matchOnsetToPalmMuteTarget(
-        scheduledTargetsRef.current,
-        compensatedAtMs,
-        validRecentMidi,
-      );
-      if (matchedId) {
-        setMatchMap((prev) => (prev[matchedId] === 'hit' ? prev : { ...prev, [matchedId]: 'hit' }));
+      const res = matchSessionRef.current.recordOnset(compensatedAtMs, validRecentMidi);
+      if (res.changed) {
+        setMatchMap(res.visibleMap);
       }
     },
   });
@@ -83,43 +90,17 @@ export function TabPlayer({ track, onUpdateTrack }: TabPlayerProps) {
 
   useEffect(() => {
     const engine = new TabPlaybackEngine();
-    engine.onColumnScheduled = (column, expectedOutputAtMs) => {
+    engine.onColumnScheduled = (column, expectedOutputAtMs, iteration) => {
       if (!matchEnabledRef.current || column.notes.length === 0) return;
-      const targets = scheduledTargetsRef.current;
-      // Avoid duplicate entry if same column loops; replace old instance cleanly
-      const idx = targets.findIndex((t) => t.colId === column.id);
-      const entry: ScheduledTabTarget = {
-        colId: column.id,
-        expectedAtMs: expectedOutputAtMs,
-        notes: column.notes,
-        hasPalmMute: column.notes.some((n) => n.technique === 'pm'),
-        status: 'pending',
-      };
-      if (idx >= 0) {
-        targets[idx] = entry;
-      } else {
-        targets.push(entry);
-      }
-      if (targets.length > 48) {
-        targets.splice(0, targets.length - 48);
-      }
+      matchSessionRef.current.scheduleTarget(column.id, expectedOutputAtMs, column.notes, iteration);
     };
-    engine.onCursor = (bar, step) => {
+    engine.onCursor = (bar, step, _column, iteration) => {
       setActiveCursor({ bar, step });
       if (matchEnabledRef.current) {
-        const expired = collectExpiredMisses(scheduledTargetsRef.current, performance.now());
-        if (expired.length > 0) {
-          setMatchMap((prev) => {
-            const next = { ...prev };
-            let changed = false;
-            for (const id of expired) {
-              if (!next[id]) {
-                next[id] = 'miss';
-                changed = true;
-              }
-            }
-            return changed ? next : prev;
-          });
+        const res = matchSessionRef.current.advanceCursor(iteration, performance.now());
+        if (res.changed) {
+          setMatchMap(res.visibleMap);
+          setLoopPass(res.passNumber);
         }
       }
     };
@@ -144,7 +125,7 @@ export function TabPlayer({ track, onUpdateTrack }: TabPlayerProps) {
       speedRatio,
       pedalboard: data.pedalboard,
       volume,
-      clickEnabled,
+      clickEnabled: false,
       loopEnabled,
       loopRange,
     });
@@ -154,7 +135,6 @@ export function TabPlayer({ track, onUpdateTrack }: TabPlayerProps) {
     speedRatio,
     data.pedalboard,
     volume,
-    clickEnabled,
     loopEnabled,
     loopRange,
   ]);
@@ -166,25 +146,45 @@ export function TabPlayer({ track, onUpdateTrack }: TabPlayerProps) {
       engine.stop();
       setIsPlaying(false);
     } else {
-      scheduledTargetsRef.current = [];
-      setMatchMap({});
-      const startPos: TabPos =
-        loopEnabled && loopRange
-          ? { bar: loopRange.startBar, step: loopRange.startStep }
-          : { bar: 0, step: 0 };
+      resetMatchingState();
+      const startPos = resolvePlayStartPos(activeCursor, loopEnabled, loopRange);
+      setActiveCursor(startPos);
+      engine.setLoop(loopEnabled, loopRange);
       engine.start(startPos);
       setIsPlaying(true);
     }
-  }, [isPlaying, loopEnabled, loopRange]);
+  }, [activeCursor, isPlaying, loopEnabled, loopRange, resetMatchingState]);
 
   const handleToggleLoop = () => {
     if (loopEnabled) {
       setLoopEnabled(false);
       setLoopRange(null);
+      engineRef.current?.setLoop(false, null);
     } else {
       setLoopEnabled(true);
+      engineRef.current?.setLoop(true, loopRange);
     }
   };
+
+  const handleLoopRangeChange = useCallback(
+    (next: TabLoopRange) => {
+      setLoopRange(next);
+      resetMatchingState();
+      const loopStart: TabPos = { bar: next.startBar, step: next.startStep };
+      const engine = engineRef.current;
+      if (engine) {
+        engine.setLoop(true, next);
+        if (isPlaying && (!activeCursor || !isPosInLoopRange(activeCursor, next))) {
+          setActiveCursor(loopStart);
+          engine.start(loopStart);
+        }
+      }
+      if (!isPlaying) {
+        setActiveCursor(loopStart);
+      }
+    },
+    [activeCursor, isPlaying, resetMatchingState],
+  );
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -198,19 +198,26 @@ export function TabPlayer({ track, onUpdateTrack }: TabPlayerProps) {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [togglePlay]);
 
-  const handleJumpToPos = useCallback((pos: TabPos) => {
-    const engine = engineRef.current;
-    if (!engine) return;
-    if (isPlaying) {
-      engine.start(pos);
-    } else {
-      setActiveCursor(pos);
-    }
-  }, [isPlaying]);
-
-  const handlePreviewNote = useCallback((note: Parameters<TabPlaybackEngine['previewNote']>[0]) => {
-    engineRef.current?.previewNote(note);
-  }, []);
+  const handleJumpToPos = useCallback(
+    (pos: TabPos) => {
+      const engine = engineRef.current;
+      if (!engine) return;
+      const { startPos, nextLoopEnabled, nextLoopRange } = resolveSeekWithLoop(
+        pos,
+        loopEnabled,
+        loopRange,
+      );
+      if (nextLoopEnabled !== loopEnabled) setLoopEnabled(nextLoopEnabled);
+      if (nextLoopRange !== loopRange) setLoopRange(nextLoopRange);
+      resetMatchingState();
+      setActiveCursor(startPos);
+      engine.setLoop(nextLoopEnabled, nextLoopRange);
+      if (isPlaying) {
+        engine.start(startPos);
+      }
+    },
+    [isPlaying, loopEnabled, loopRange, resetMatchingState],
+  );
 
   const handleSaveAscii = () => {
     const bars = parseAsciiTabToBars(asciiDraft);
@@ -232,46 +239,55 @@ export function TabPlayer({ track, onUpdateTrack }: TabPlayerProps) {
       <Card className={styles.controlsCard}>
         <div className={styles.transportRow}>
           <div className={styles.leftTransport}>
-            <Button
-              variant="primary"
-              size="lg"
-              icon={isPlaying ? 'stop' : 'play_arrow'}
+            <button
+              type="button"
+              className={`${styles.toolBtn} ${styles.toolBtnPrimary}`}
               onClick={togglePlay}
               disabled={track.bars.length === 0}
             >
-              {isPlaying ? 'Stop' : 'Play Tab'}
-            </Button>
-
-            <Button
-              variant={matchEnabled ? 'primary' : 'secondary'}
-              size="md"
-              icon={matchEnabled ? 'mic' : 'mic_off'}
-              onClick={() => {
-                setMatchEnabled((v) => !v);
-                setMatchMap({});
-                scheduledTargetsRef.current = [];
-              }}
-            >
-              {pitch.isConnecting ? 'Connecting AM4…' : matchEnabled ? 'Matching Guitar' : 'Play Along & Match'}
-            </Button>
+              <span className="material-symbols-outlined" aria-hidden="true">
+                {isPlaying ? 'stop' : 'play_arrow'}
+              </span>
+              <span>{isPlaying ? 'Stop' : 'Play'}</span>
+            </button>
 
             <button
               type="button"
-              className={`${styles.chip} ${clickEnabled ? styles.chipActive : ''}`}
-              onClick={() => setClickEnabled((v) => !v)}
+              className={`${styles.toolBtn} ${matchEnabled ? styles.toolBtnActive : ''}`}
+              aria-pressed={matchEnabled}
+              onClick={() => {
+                setMatchEnabled((v) => !v);
+                resetMatchingState();
+              }}
             >
-              Click {clickEnabled ? 'On' : 'Off'}
+              <span className="material-symbols-outlined" aria-hidden="true">
+                {matchEnabled ? 'mic' : 'mic_off'}
+              </span>
+              <span>{pitch.isConnecting ? 'Connecting AM4…' : matchEnabled ? 'Matching AM4' : 'Match Guitar'}</span>
             </button>
 
-            <Button
-              variant={loopEnabled ? 'primary' : 'secondary'}
-              size="md"
-              icon="repeat"
+            <button
+              type="button"
+              className={`${styles.toolBtn} ${loopEnabled ? styles.toolBtnActive : ''}`}
               aria-pressed={loopEnabled}
               onClick={handleToggleLoop}
             >
-              {loopEnabled ? 'Loop On' : 'Loop'}
-            </Button>
+              <span className="material-symbols-outlined" aria-hidden="true">
+                repeat
+              </span>
+              <span>{loopEnabled ? 'Loop On' : 'Loop'}</span>
+            </button>
+
+            <button
+              type="button"
+              className={styles.toolBtn}
+              onClick={() => setPedalboardOpen(true)}
+            >
+              <span className="material-symbols-outlined" aria-hidden="true">
+                tune
+              </span>
+              <span>Pedalboard</span>
+            </button>
           </div>
 
           <div className={styles.rightMeta}>
@@ -279,49 +295,60 @@ export function TabPlayer({ track, onUpdateTrack }: TabPlayerProps) {
               <>
                 {pitch.driverLabel && <Badge tone="neutral">{pitch.driverLabel}</Badge>}
                 <Badge tone={pitch.noteName ? 'info' : 'neutral'}>
-                  {pitch.noteName ? `Guitar: ${pitch.noteName}` : 'Listening…'}
+                  {pitch.noteName ? `Note: ${pitch.noteName}` : 'Listening…'}
                 </Badge>
                 <Badge tone={accuracyPct >= 80 ? 'success' : 'accent'}>
-                  Match {accuracyPct}% ({hitCount}/{matchEntries.length})
+                  {loopEnabled ? `Pass ${loopPass} · ` : ''}
+                  {accuracyPct}% ({hitCount}/{matchEntries.length})
                 </Badge>
               </>
             )}
-            <Button variant="ghost" size="sm" icon="edit_note" onClick={() => setIsEditingAscii((v) => !v)}>
-              {isEditingAscii ? 'Close Editor' : 'Edit Tab'}
-            </Button>
+            <button
+              type="button"
+              className={`${styles.toolBtn} ${styles.toolBtnGhost} ${isEditingAscii ? styles.toolBtnActive : ''}`}
+              onClick={() => setIsEditingAscii((v) => !v)}
+            >
+              <span className="material-symbols-outlined" aria-hidden="true">
+                edit_note
+              </span>
+              <span>{isEditingAscii ? 'Close Editor' : 'Edit Tab'}</span>
+            </button>
           </div>
         </div>
 
         <div className={styles.settingsGrid}>
           <div className={styles.controlBlock}>
             <div className={styles.blockHead}>
-              <span>Speed &amp; Tempo</span>
+              <span>Tempo &amp; Speed</span>
               <span className="mono-tabular">
-                {Math.round(speedRatio * 100)}% · <strong>{effectiveBpm} BPM</strong> (base {track.bpm})
+                {Math.round(speedRatio * 100)}% · <strong>{effectiveBpm} BPM</strong>
               </span>
             </div>
-            <input
-              type="range"
-              min={0.25}
-              max={1.5}
-              step={0.05}
-              value={speedRatio}
-              onChange={(e) => setSpeedRatio(Number(e.target.value))}
-              aria-label="Playback speed percentage"
-            />
-            <div className={styles.chipRow}>
-              {SPEED_PRESETS.map((ratio) => (
-                <button
-                  key={ratio}
-                  type="button"
-                  className={`${styles.chip} ${Math.abs(speedRatio - ratio) < 0.01 ? styles.chipActive : ''}`}
-                  onClick={() => setSpeedRatio(ratio)}
-                >
-                  {Math.round(ratio * 100)}%
-                </button>
-              ))}
+            <div className={styles.speedBarRow}>
+              <input
+                type="range"
+                className={styles.slimRange}
+                min={0.25}
+                max={1.5}
+                step={0.05}
+                value={speedRatio}
+                onChange={(e) => setSpeedRatio(Number(e.target.value))}
+                aria-label="Playback speed percentage"
+              />
+              <div className={styles.speedCapsule} role="group" aria-label="Speed presets">
+                {SPEED_PRESETS.map((ratio) => (
+                  <button
+                    key={ratio}
+                    type="button"
+                    className={`${styles.speedPill} ${Math.abs(speedRatio - ratio) < 0.01 ? styles.speedPillActive : ''}`}
+                    onClick={() => setSpeedRatio(ratio)}
+                  >
+                    {Math.round(ratio * 100)}%
+                  </button>
+                ))}
+              </div>
               <label className={styles.inlineBpm}>
-                <span>Base BPM</span>
+                <span>BPM</span>
                 <input
                   type="number"
                   min={40}
@@ -337,47 +364,31 @@ export function TabPlayer({ track, onUpdateTrack }: TabPlayerProps) {
 
           <div className={styles.controlBlock}>
             <div className={styles.blockHead}>
-              <span>Guitar Sound &amp; Volume</span>
+              <span>Guitar Rig &amp; Volume</span>
               <span className="mono-tabular">{Math.round(volume * 100)}%</span>
             </div>
             <div className={styles.rigRow}>
-              <Button variant="secondary" size="sm" icon="tune" onClick={() => setPedalboardOpen(true)}>
-                Configure Pedalboard
-              </Button>
               <span className={`${styles.rigChainPill} mono-tabular`} title={formatChainSummary(data.pedalboard)}>
                 {formatChainSummary(data.pedalboard)}
               </span>
+              <input
+                type="range"
+                className={styles.slimRange}
+                min={0}
+                max={1}
+                step={0.05}
+                value={volume}
+                onChange={(e) => setVolume(Number(e.target.value))}
+                aria-label="Guitar playback volume"
+              />
             </div>
-            <input
-              type="range"
-              min={0}
-              max={1}
-              step={0.05}
-              value={volume}
-              onChange={(e) => setVolume(Number(e.target.value))}
-              aria-label="Guitar playback volume"
-            />
-          </div>
-
-          <div className={styles.controlBlock}>
-            <div className={styles.blockHead}>
-              <span>Note-to-Note Looper</span>
-              <button
-                type="button"
-                className={`${styles.chip} ${loopEnabled ? styles.chipActive : ''}`}
-                aria-pressed={loopEnabled}
-                onClick={handleToggleLoop}
-              >
-                {loopEnabled ? 'Active' : 'Off'}
-              </button>
-            </div>
-            <p className={styles.loopHint}>
-              {!loopEnabled
-                ? 'Enable Loop, then drag across any notes on the TAB sheet to create and resize a fine-grained loop.'
-                : loopRange
-                  ? `Looping Bar ${loopRange.startBar + 1}.${loopRange.startStep + 1} → Bar ${loopRange.endBar + 1}.${loopRange.endStep + 1} · Drag edge handles to fine-tune.`
-                  : 'Drag across any notes on the TAB sheet below to set your loop start and end.'}
-            </p>
+            {loopEnabled && (
+              <p className={styles.loopHint}>
+                {loopRange
+                  ? `Looping Bar ${loopRange.startBar + 1}.${loopRange.startStep + 1} → Bar ${loopRange.endBar + 1}.${loopRange.endStep + 1} · Click to move cursor (before for lead-in), or drag to change.`
+                  : 'Loop active — drag across notes to set loop, or click anywhere to move cursor.'}
+              </p>
+            )}
           </div>
         </div>
       </Card>
@@ -408,9 +419,8 @@ export function TabPlayer({ track, onUpdateTrack }: TabPlayerProps) {
           loopEnabled={loopEnabled}
           loopRange={loopRange}
           isPlaying={isPlaying}
-          onLoopRangeChange={setLoopRange}
+          onLoopRangeChange={handleLoopRangeChange}
           onJumpToPos={handleJumpToPos}
-          onPreviewNote={handlePreviewNote}
         />
       </Card>
       <PedalboardModal

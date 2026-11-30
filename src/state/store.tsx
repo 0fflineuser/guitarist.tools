@@ -13,7 +13,12 @@ import type {
 import type { UploadedTabSong } from '../domain/tabModel';
 import type { PedalboardConfig } from '../domain/pedalboard';
 import { MASTERY_STAGES } from '../data/stages';
-import { createInitialPracticeData, loadPracticeData, savePracticeData } from './storage';
+import {
+  createInitialPracticeData,
+  loadPracticeData,
+  repairExistingTabSongs,
+  savePracticeData,
+} from './storage';
 import { PracticeContext, type PracticeContextValue } from './practiceContext';
 
 // eslint-disable-next-line react-refresh/only-export-components
@@ -24,7 +29,13 @@ function makeId(prefix: string): string {
 }
 
 export function PracticeProvider({ children }: { children: ReactNode }) {
-  const [data, setData] = useState<PracticeData>(() => loadPracticeData());
+  const [rawData, setData] = useState<PracticeData>(() => loadPracticeData());
+
+  // Automatically upgrade legacy saved Seek And Destroy / Run To The Hills tabs (including across live HMR)
+  const data = useMemo(() => {
+    const { songs, changed } = repairExistingTabSongs(rawData.tabSongs);
+    return changed ? { ...rawData, tabSongs: songs } : rawData;
+  }, [rawData]);
 
   useEffect(() => {
     savePracticeData(data);

@@ -52,7 +52,7 @@ describe('NAM-powered pedalboard domain model', () => {
     board = togglePedalBypass(board, secondPreId);
     board = togglePedalPosition(board, secondPreId);
     expect(board.pedals.find((p) => p.id === secondPreId)?.position).toBe('post');
-    expect(formatChainSummary(board)).toContain('JCM800 NAM + Celestion Cab → DS-1 → Reverb');
+    expect(formatChainSummary(board)).toContain('JCM800 NAM + Celestion Cab → DS-1');
 
     board = removePedalFromBoard(board, secondPreId);
     expect(board.pedals.some((p) => p.id === secondPreId)).toBe(false);

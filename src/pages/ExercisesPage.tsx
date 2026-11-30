@@ -7,23 +7,30 @@ import { RhythmSyncMonitor } from '../components/rhythm/RhythmSyncMonitor';
 import { NativeCoreAudioSync } from '../components/rhythm/NativeCoreAudioSync';
 import { isTauriRuntime } from '../audio/nativeRhythmBridge';
 import { CagedStepper } from '../components/fretboard/CagedStepper';
+import { BendingDrill } from '../components/bending/BendingDrill';
+import { LegatoDrill } from '../components/legato/LegatoDrill';
 import { MetronomeDeck } from '../components/metronome/MetronomeDeck';
 import { usePractice } from '../state/store';
 import type { Subdivision } from '../domain/types';
 import styles from './ExercisesPage.module.css';
 
-type ExerciseTab = 'gallop-sync' | 'caged-scales';
+type ExerciseTab = 'gallop-sync' | 'bending' | 'legato' | 'caged-scales';
 
 function parsePatternParam(val: string | null): RhythmPatternId {
   if (val === 'reverse-gallop' || val === 'downpicking' || val === 'sixteenths') return val;
   return 'gallop';
 }
 
+function parseExerciseTab(val: string | null): ExerciseTab {
+  if (val === 'caged-scales' || val === 'bending' || val === 'legato') return val;
+  return 'gallop-sync';
+}
+
 export default function ExercisesPage() {
   const [searchParams] = useSearchParams();
   const { data, logBpm, rememberExerciseBpm, setMetronomeSound } = usePractice();
 
-  const initialTab: ExerciseTab = searchParams.get('tab') === 'caged-scales' ? 'caged-scales' : 'gallop-sync';
+  const initialTab: ExerciseTab = parseExerciseTab(searchParams.get('tab'));
   const initialPattern = parsePatternParam(searchParams.get('pattern'));
 
   const [activeTab, setActiveTab] = useState<ExerciseTab>(initialTab);
@@ -40,8 +47,8 @@ export default function ExercisesPage() {
           <span className={styles.kicker}>Interactive Practice Lab · Real-Time Feedback</span>
           <h1 className={styles.title}>Exercises</h1>
           <p className={styles.subtitle}>
-            Select a focused drill to check your guitar audio synchronization directly against the metronome or step
-            through all five CAGED shapes.
+            Ultra-low-latency Fractal AM4 CoreAudio drills for picking sync, bend intonation, legato hammer-on/pull-off
+            control, and all five CAGED shapes.
           </p>
         </div>
 
@@ -51,6 +58,8 @@ export default function ExercisesPage() {
           onChange={setActiveTab}
           options={[
             { value: 'gallop-sync', label: 'Gallop & Rhythm Sync' },
+            { value: 'bending', label: 'Bend Intonation' },
+            { value: 'legato', label: 'Legato Practice' },
             { value: 'caged-scales', label: 'CAGED Scale Drill' },
           ]}
         />
@@ -62,6 +71,10 @@ export default function ExercisesPage() {
         ) : (
           <RhythmSyncMonitor initialPatternId={initialPattern} />
         )
+      ) : activeTab === 'bending' ? (
+        <BendingDrill />
+      ) : activeTab === 'legato' ? (
+        <LegatoDrill />
       ) : (
         <div className={styles.cagedStack}>
           <MetronomeDeck

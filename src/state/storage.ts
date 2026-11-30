@@ -1,10 +1,46 @@
 import type { PracticeData, SongProgressState } from '../domain/types';
 import { SONG_LADDER } from '../data/songs';
 import { createDefaultCustomWorkouts } from '../data/presets';
-import { createStarterTabSongs } from '../domain/tabModel';
+import { createStarterTabSongs, type UploadedTabSong } from '../domain/tabModel';
+import { getVerifiedTabUpgradeForTitle, VERIFIED_TAB_REVISION } from '../data/verifiedTabs';
 import { createDefaultNamConfig, createDefaultPedalboard } from '../domain/pedalboard';
 
 const STORAGE_KEY = 'guitarist_tools_v2_data';
+
+export function repairExistingTabSongs(songs: UploadedTabSong[]): {
+  songs: UploadedTabSong[];
+  changed: boolean;
+} {
+  let anyChanged = false;
+  const nextSongs = songs.map((song) => {
+    const songUpgrade = getVerifiedTabUpgradeForTitle(song.title);
+    let songChanged = false;
+    const nextTracks = song.tracks.map((track) => {
+      if (track.verifiedRevision === VERIFIED_TAB_REVISION) return track;
+      const upgrade =
+        songUpgrade ??
+        getVerifiedTabUpgradeForTitle(`${song.title} ${track.name} ${track.sourceFileName ?? ''}`);
+      if (!upgrade) return track;
+      songChanged = true;
+      anyChanged = true;
+      return {
+        ...track,
+        bpm: upgrade.bpm,
+        bars: upgrade.bars,
+        rawAscii: upgrade.rawAscii,
+        verifiedRevision: VERIFIED_TAB_REVISION,
+      };
+    });
+    if (!songChanged) return song;
+    return {
+      ...song,
+      bpm: songUpgrade?.bpm ?? song.bpm,
+      tracks: nextTracks,
+      updatedAt: new Date().toISOString(),
+    };
+  });
+  return { songs: anyChanged ? nextSongs : songs, changed: anyChanged };
+}
 
 export function createInitialPracticeData(): PracticeData {
   const songProgress: Record<string, SongProgressState> = {};
@@ -50,7 +86,9 @@ export function loadPracticeData(): PracticeData {
       bpmLogs: Array.isArray(parsed.bpmLogs) ? parsed.bpmLogs : [],
       sessions: Array.isArray(parsed.sessions) ? parsed.sessions : [],
       customWorkouts: Array.isArray(parsed.customWorkouts) ? parsed.customWorkouts : defaults.customWorkouts,
-      tabSongs: Array.isArray(parsed.tabSongs) ? parsed.tabSongs : defaults.tabSongs,
+      tabSongs: Array.isArray(parsed.tabSongs)
+        ? repairExistingTabSongs(parsed.tabSongs).songs
+        : defaults.tabSongs,
       pedalboard:
         parsed.pedalboard && Array.isArray(parsed.pedalboard.pedals)
           ? {

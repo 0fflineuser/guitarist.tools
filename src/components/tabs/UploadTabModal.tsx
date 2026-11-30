@@ -1,11 +1,16 @@
-import { useId, useRef, useState, type DragEvent } from 'react';
+import { useEffect, useId, useRef, useState, type DragEvent } from 'react';
 import {
   parseAsciiTabToBars,
   type TabTrack,
   type TabTrackRole,
   type UploadedTabSong,
 } from '../../domain/tabModel';
-import { GEMINI_TAB_MODEL, importTabPdf, resolveImportedBpm } from '../../audio/pdfTabImporter';
+import {
+  GEMINI_TAB_MODEL,
+  importTabPdf,
+  resolveImportedBpm,
+  type PdfImportProgress,
+} from '../../audio/pdfTabImporter';
 import { usePractice } from '../../state/store';
 import { Button, ModalDialog, SegmentedControl } from '../ui/Primitives';
 import styles from './UploadTabModal.module.css';
@@ -57,9 +62,19 @@ export function UploadTabModal({ open, defaultSongId, songs, onClose, onImported
   const [apiKeyDraft, setApiKeyDraft] = useState(data.geminiApiKey ?? '');
 
   const [isParsing, setIsParsing] = useState(false);
-  const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [progress, setProgress] = useState<PdfImportProgress | null>(null);
+  const [elapsedSec, setElapsedSec] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (!isParsing) return;
+    const started = Date.now();
+    const id = window.setInterval(() => {
+      setElapsedSec(Math.floor((Date.now() - started) / 1000));
+    }, 500);
+    return () => window.clearInterval(id);
+  }, [isParsing]);
 
   const acceptPdfFile = (file: File | null) => {
     setError(null);
@@ -110,14 +125,15 @@ export function UploadTabModal({ open, defaultSongId, songs, onClose, onImported
 
     try {
       setIsParsing(true);
-      setStatusMessage('Preparing upload…');
+      setElapsedSec(0);
+      setProgress({ phase: 'encoding', message: 'Preparing upload…', logs: ['Preparing upload…'] });
       if (sourceMode === 'pdf') {
         if (!selectedFile) {
           setError('Choose a tab PDF file to upload.');
           return;
         }
         sourceFileName = selectedFile.name;
-        const result = await importTabPdf(selectedFile, apiKeyDraft.trim() || undefined, setStatusMessage);
+        const result = await importTabPdf(selectedFile, apiKeyDraft.trim() || undefined, setProgress);
         ascii = result.ascii;
         parsedBars = result.bars;
         detectedBpm = result.bpm;
@@ -185,7 +201,6 @@ export function UploadTabModal({ open, defaultSongId, songs, onClose, onImported
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       setIsParsing(false);
-      setStatusMessage(null);
     }
   };
 
@@ -203,7 +218,11 @@ export function UploadTabModal({ open, defaultSongId, songs, onClose, onImported
             Cancel
           </Button>
           <Button variant="primary" icon="upload_file" disabled={isParsing} onClick={() => void handleImport()}>
-            {isParsing ? (statusMessage ?? 'Parsing with Gemini 4 Hydrogen…') : 'Import & Open Player'}
+            {isParsing
+              ? progress?.phase === 'streaming'
+                ? 'Receiving Response…'
+                : 'Importing…'
+              : 'Import & Open Player'}
           </Button>
         </>
       }
@@ -407,6 +426,41 @@ export function UploadTabModal({ open, defaultSongId, songs, onClose, onImported
             placeholder={`e|----------------|\nB|----------------|\nG|----------------|\nD|--------5---7---|\nA|----3---3---5---|\nE|0-0-------------|`}
           />
         </label>
+      )}
+
+      {progress && (isParsing || error) && (
+        <div className={styles.statusPanel} role="status" aria-live="polite">
+          <div className={styles.statusTop}>
+            <div className={styles.statusLeft}>
+              <span
+                className={[
+                  styles.statusDot,
+                  isParsing ? styles.statusDotLive : error ? styles.statusDotErr : styles.statusDotDone,
+                ].join(' ')}
+                aria-hidden="true"
+              />
+              <span className={styles.statusMessage}>{progress.message}</span>
+            </div>
+            <div className={`${styles.statusMeta} mono-tabular`}>
+              {progress.model && <span className={styles.modelPill}>{progress.model}</span>}
+              {typeof progress.charsReceived === 'number' && progress.charsReceived > 0 && (
+                <span>
+                  {(progress.charsReceived / 1024).toFixed(1)} KB
+                  {progress.barsDetected ? ` · ~${progress.barsDetected} bars` : ''}
+                </span>
+              )}
+              {isParsing && <span>{elapsedSec}s</span>}
+            </div>
+          </div>
+
+          {progress.logs.length > 0 && (
+            <ul className={`${styles.statusLog} mono-tabular`}>
+              {progress.logs.slice(-4).map((line, idx) => (
+                <li key={idx}>{line}</li>
+              ))}
+            </ul>
+          )}
+        </div>
       )}
 
       {error && (

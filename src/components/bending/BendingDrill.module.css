@@ -1,0 +1,544 @@
+@layer components {
+  .drill {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-4);
+  }
+
+  .toolbarCard {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
+    padding: var(--space-3) var(--space-4);
+  }
+
+  .topControlRow {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-2);
+  }
+
+  .actionGroup {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.45rem;
+  }
+
+  .toolBtn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.35rem;
+    block-size: 2rem;
+    min-block-size: 2rem;
+    padding: 0 0.7rem;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-subtle);
+    background: var(--surface-raised);
+    color: var(--text-primary);
+    font-size: var(--text-xs);
+    font-weight: var(--weight-semibold);
+    line-height: 1;
+    white-space: nowrap;
+    cursor: pointer;
+    transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+  }
+
+  .toolBtn :global(.material-symbols-outlined) {
+    font-size: 1rem;
+  }
+
+  .toolBtn:hover:not(:disabled) {
+    border-color: var(--border-strong);
+    background: color-mix(in srgb, var(--surface-raised) 82%, var(--text-primary));
+  }
+
+  .toolBtnPrimary {
+    background: var(--accent-primary);
+    border-color: var(--accent-primary);
+    color: var(--accent-contrast);
+  }
+
+  .toolBtnPrimary:hover:not(:disabled) {
+    background: var(--accent-hover);
+    border-color: var(--accent-hover);
+    color: var(--accent-contrast);
+  }
+
+  .toolBtnActive {
+    background: color-mix(in srgb, var(--accent-primary) 18%, var(--surface-raised));
+    border-color: color-mix(in srgb, var(--accent-primary) 55%, var(--border-subtle));
+    color: var(--accent-primary);
+  }
+
+  .filterRow {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-2);
+    padding-block-start: var(--space-2);
+    border-block-start: 1px solid var(--border-subtle);
+  }
+
+  .chipCluster {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.35rem;
+  }
+
+  .secondaryFilters {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-3);
+  }
+
+  .chipBtn {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
+    block-size: 1.85rem;
+    min-block-size: 1.85rem;
+    padding: 0 0.58rem;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-subtle);
+    background: var(--surface-canvas);
+    color: var(--text-secondary);
+    font-size: var(--text-xs);
+    font-weight: var(--weight-semibold);
+    cursor: pointer;
+    transition: background-color 110ms ease, border-color 110ms ease, color 110ms ease;
+  }
+
+  .chipBtn:hover {
+    color: var(--text-primary);
+    border-color: var(--border-strong);
+  }
+
+  .chipBtnActive {
+    background: color-mix(in srgb, var(--accent-primary) 16%, var(--surface-raised));
+    border-color: var(--accent-primary);
+    color: var(--text-primary);
+  }
+
+  .chipSub {
+    font-size: 0.68rem;
+    color: var(--text-muted);
+  }
+
+  .chipBtnActive .chipSub {
+    color: var(--accent-primary);
+  }
+
+  .precisionWrap {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+  }
+
+  .inlineLabel {
+    font-size: var(--text-xs);
+    color: var(--text-secondary);
+    font-weight: var(--weight-medium);
+  }
+
+  .compactSelect {
+    min-block-size: 1.85rem;
+    block-size: 1.85rem;
+    padding: 0 0.5rem;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-subtle);
+    background: var(--surface-canvas);
+    color: var(--text-primary);
+    font-size: var(--text-xs);
+  }
+
+  .driverMetaRow {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.45rem;
+  }
+
+  .arenaGrid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(21rem, 1fr));
+    gap: var(--space-4);
+  }
+
+  .promptCard,
+  .meterCard {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
+    padding: var(--space-4);
+  }
+
+  .promptHeader {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: var(--space-2);
+  }
+
+  .promptKicker {
+    display: block;
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--text-muted);
+    margin-block-end: 0.2rem;
+  }
+
+  .promptTitle {
+    font-size: var(--text-lg);
+    line-height: 1.25;
+  }
+
+  .targetAccent {
+    color: var(--accent-primary);
+  }
+
+  .retryLinkBtn {
+    min-block-size: 1.75rem;
+    padding: 0 0.55rem;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-subtle);
+    background: transparent;
+    color: var(--text-secondary);
+    font-size: var(--text-xs);
+    font-weight: var(--weight-semibold);
+  }
+
+  .retryLinkBtn:hover:not(:disabled) {
+    color: var(--text-primary);
+    border-color: var(--border-strong);
+  }
+
+  .promptTip {
+    font-size: var(--text-xs);
+    color: var(--text-secondary);
+    line-height: 1.5;
+  }
+
+  /* Fretboard SVG */
+  .fretboardSvg {
+    inline-size: 100%;
+    block-size: auto;
+    max-block-size: 11.5rem;
+  }
+
+  .fretboardWood {
+    fill: color-mix(in srgb, var(--surface-canvas) 82%, var(--surface-raised));
+    stroke: var(--border-subtle);
+    stroke-width: 1;
+  }
+
+  .fretWire {
+    stroke: var(--border-strong);
+    stroke-width: 1.25;
+    opacity: 0.72;
+  }
+
+  .fretInlay {
+    fill: var(--text-muted);
+    opacity: 0.25;
+  }
+
+  .fretNumLabel {
+    fill: var(--text-muted);
+    font-family: var(--font-mono);
+    font-size: 10px;
+  }
+
+  .stringLabel {
+    fill: var(--text-secondary);
+    font-family: var(--font-mono);
+    font-size: 11px;
+    font-weight: 600;
+  }
+
+  .stringLine {
+    stroke: var(--border-strong);
+    opacity: 0.75;
+  }
+
+  .anchorDot {
+    fill: color-mix(in srgb, var(--status-info) 22%, var(--surface-panel));
+    stroke: var(--status-info);
+    stroke-width: 2;
+  }
+
+  .anchorCaption {
+    fill: var(--status-info);
+    font-family: var(--font-mono);
+    font-size: 8.5px;
+    font-weight: 700;
+    letter-spacing: 0.05em;
+  }
+
+  .bendDot {
+    fill: var(--accent-primary);
+  }
+
+  .bendDotHit {
+    fill: var(--status-success);
+  }
+
+  .bendDotSharp {
+    fill: var(--status-danger);
+  }
+
+  .dotFretText {
+    fill: var(--accent-contrast);
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    font-weight: 700;
+  }
+
+  .anchorDot + .dotFretText {
+    fill: var(--text-primary);
+  }
+
+  .bendArrow {
+    stroke: var(--accent-primary);
+  }
+
+  .bendArrowHit {
+    stroke: var(--status-success);
+  }
+
+  .bendArrowSharp {
+    stroke: var(--status-danger);
+  }
+
+  .bendBadgeText {
+    fill: var(--text-primary);
+    font-family: var(--font-mono);
+    font-size: 10px;
+    font-weight: 700;
+  }
+
+  /* Intonation Meter & Trace */
+  .meterHeader {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-2);
+  }
+
+  .statusPill {
+    display: inline-flex;
+    align-items: center;
+    padding: 0.25rem 0.6rem;
+    border-radius: var(--radius-sm);
+    background: var(--surface-raised);
+    border: 1px solid var(--border-subtle);
+    font-size: var(--text-xs);
+    font-weight: var(--weight-semibold);
+    color: var(--text-secondary);
+  }
+
+  .statusHit {
+    background: color-mix(in srgb, var(--status-success) 18%, var(--surface-raised));
+    border-color: var(--status-success);
+    color: var(--status-success);
+  }
+
+  .statusSharp {
+    background: color-mix(in srgb, var(--status-danger) 16%, var(--surface-raised));
+    border-color: var(--status-danger);
+    color: var(--status-danger);
+  }
+
+  .centsBig {
+    font-size: var(--text-xl);
+    font-weight: var(--weight-bold);
+    color: var(--text-primary);
+  }
+
+  .gaugeLayout {
+    display: grid;
+    grid-template-columns: 3.6rem minmax(0, 1fr);
+    gap: var(--space-3);
+    align-items: stretch;
+  }
+
+  .verticalGauge {
+    position: relative;
+    block-size: 11.2rem;
+    border-radius: var(--radius-sm);
+    background: var(--surface-canvas);
+    border: 1px solid var(--border-subtle);
+    overflow: hidden;
+  }
+
+  .targetZoneBand {
+    position: absolute;
+    inset-inline: 0;
+    background: color-mix(in srgb, var(--status-success) 24%, transparent);
+    border-block: 1px solid color-mix(in srgb, var(--status-success) 55%, transparent);
+  }
+
+  .targetCenterLine {
+    position: absolute;
+    inset-inline: 0;
+    border-block-start: 1px dashed var(--status-success);
+  }
+
+  .baseZeroLine {
+    position: absolute;
+    inset-inline: 0;
+    border-block-start: 1px solid var(--border-strong);
+  }
+
+  .tickTag,
+  .tickTagMuted {
+    position: absolute;
+    inset-inline-start: 4px;
+    inset-block-start: -13px;
+    font-size: 0.62rem;
+    font-weight: var(--weight-bold);
+  }
+
+  .tickTag {
+    color: var(--status-success);
+  }
+
+  .tickTagMuted {
+    color: var(--text-muted);
+  }
+
+  .liveNeedle {
+    position: absolute;
+    inset-inline: 3px;
+    block-size: 5px;
+    margin-block-end: -2.5px;
+    border-radius: 999px;
+    background: var(--accent-primary);
+    box-shadow: 0 0 8px color-mix(in srgb, var(--accent-primary) 60%, transparent);
+    transition: bottom 40ms linear, background-color 80ms ease;
+  }
+
+  .liveNeedleHit {
+    background: var(--status-success);
+    box-shadow: 0 0 10px color-mix(in srgb, var(--status-success) 75%, transparent);
+  }
+
+  .liveNeedleSharp {
+    background: var(--status-danger);
+    box-shadow: 0 0 10px color-mix(in srgb, var(--status-danger) 70%, transparent);
+  }
+
+  .traceBox {
+    display: flex;
+    flex-direction: column;
+    gap: 0.4rem;
+    min-inline-size: 0;
+  }
+
+  .traceSvg {
+    inline-size: 100%;
+    block-size: 9.4rem;
+    border-radius: var(--radius-sm);
+    background: var(--surface-canvas);
+    border: 1px solid var(--border-subtle);
+  }
+
+  .traceTargetBand {
+    fill: color-mix(in srgb, var(--status-success) 16%, transparent);
+  }
+
+  .traceTargetLine {
+    stroke: var(--status-success);
+    stroke-width: 1;
+    stroke-dasharray: 4 3;
+    opacity: 0.85;
+  }
+
+  .traceBaseLine {
+    stroke: var(--border-strong);
+    stroke-width: 1;
+    opacity: 0.65;
+  }
+
+  .traceLine {
+    stroke: var(--accent-primary);
+  }
+
+  .traceLineHit {
+    stroke: var(--status-success);
+  }
+
+  .traceLineSharp {
+    stroke: var(--status-danger);
+  }
+
+  .holdTrack {
+    inline-size: 100%;
+    block-size: 0.42rem;
+    border-radius: 999px;
+    background: var(--surface-raised);
+    overflow: hidden;
+  }
+
+  .holdFill {
+    block-size: 100%;
+    background: var(--accent-primary);
+    transition: width 40ms linear, background-color 120ms ease;
+  }
+
+  .holdFillLocked {
+    background: var(--status-success);
+  }
+
+  .holdMeta {
+    display: flex;
+    justify-content: space-between;
+    font-size: 0.7rem;
+    color: var(--text-muted);
+  }
+
+  /* Stats strip */
+  .statsCard {
+    padding: var(--space-3) var(--space-4);
+  }
+
+  .statsRow {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-4);
+  }
+
+  .statItem {
+    display: flex;
+    flex-direction: column;
+    gap: 0.15rem;
+  }
+
+  .statLabel {
+    font-size: 0.7rem;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--text-muted);
+  }
+
+  .statValue {
+    font-size: var(--text-base);
+    color: var(--text-primary);
+  }
+
+  .statSub {
+    font-size: var(--text-xs);
+    font-weight: var(--weight-regular);
+    color: var(--text-muted);
+  }
+}

@@ -1,0 +1,365 @@
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { STRING_LABELS } from '../../domain/music';
+import {
+  buildLegatoSteps,
+  getLegatoDrillSpec,
+  LEGATO_DRILLS,
+  LegatoSessionTracker,
+  type LegatoDrillId,
+  type LegatoProgressSnapshot,
+  type LegatoStep,
+} from '../../domain/legato';
+import { getSharedAudioContext } from '../../audio/audioContext';
+import { synthesizeGuitarPluckBuffer } from '../../audio/pedalboardGraph';
+import { useLivePitch } from '../../state/useLivePitch';
+import { Badge, Card } from '../ui/Primitives';
+import styles from './LegatoDrill.module.css';
+
+const FRET_POSITIONS = [5, 7, 9, 12] as const;
+
+const INITIAL_PROGRESS: LegatoProgressSnapshot = {
+  cursor: 0,
+  completedStepCount: 0,
+  repsCompleted: 0,
+  justCompletedRep: false,
+  notesPerSec: 0,
+  peakNotesPerSec: 0,
+  equivalent16thBpm: 0,
+  legatoPurityPct: 100,
+  repickedStepIndices: [],
+};
+
+/** Plays a crisp preview of the active legato pattern (picked starts + smooth legato h/p transitions). */
+async function playLegatoPreview(steps: readonly LegatoStep[], bpm: number): Promise<void> {
+  const ctx = getSharedAudioContext();
+  if (ctx.state === 'suspended') await ctx.resume();
+
+  const stepSec = 60 / Math.max(50, bpm) / 4; // 16th-note pace
+  const t0 = ctx.currentTime + 0.03;
+  const lp = ctx.createBiquadFilter();
+  lp.type = 'lowpass';
+  lp.frequency.value = 3800;
+  lp.connect(ctx.destination);
+
+  let activePrev: { env: GainNode; src: AudioBufferSourceNode } | null = null;
+
+  steps.forEach((step, idx) => {
+    const startAt = t0 + idx * stepSec;
+    const isLegato = step.articulation !== 'pick';
+    const buf = synthesizeGuitarPluckBuffer(ctx, step.midiNote, 'humbucker-bridge', {
+      durationSec: Math.max(0.28, stepSec * 2.2),
+      legato: isLegato,
+    });
+
+    if (activePrev) {
+      activePrev.env.gain.cancelScheduledValues(startAt);
+      activePrev.env.gain.setTargetAtTime(0.0001, startAt, 0.003);
+      try {
+        activePrev.src.stop(startAt + 0.015);
+      } catch {
+        // Ignore
+      }
+    }
+
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    const env = ctx.createGain();
+    const peakGain = isLegato ? 0.62 : 0.76;
+    env.gain.setValueAtTime(0.0008, startAt);
+    env.gain.linearRampToValueAtTime(peakGain, startAt + (isLegato ? 0.006 : 0.002));
+    env.gain.setValueAtTime(peakGain, startAt + stepSec * 0.9);
+    env.gain.exponentialRampToValueAtTime(0.0008, startAt + stepSec * 1.45);
+
+    src.connect(env);
+    env.connect(lp);
+    src.start(startAt);
+    src.stop(startAt + stepSec * 1.55);
+    activePrev = { env, src };
+  });
+}
+
+/**
+ * Interactive Legato Practice Lab powered by 32-frame Fractal AM4 CoreAudio Dry DI:
+ * tracks hammer-ons, pull-offs, trills, and 3NPS climbs at 100 Hz pitch resolution
+ * while auditing pick-discipline via sub-ms CoreAudio pick onset detection.
+ */
+export function LegatoDrill() {
+  const [drillId, setDrillId] = useState<LegatoDrillId>('hammer-climb');
+  const [baseFret, setBaseFret] = useState<number>(7);
+  const [singleStringIdx, setSingleStringIdx] = useState<number>(2); // G string
+  const [listenEnabled, setListenEnabled] = useState<boolean>(false);
+  const [progress, setProgress] = useState<LegatoProgressSnapshot>(INITIAL_PROGRESS);
+  const [announcement, setAnnouncement] = useState('');
+
+  const spec = getLegatoDrillSpec(drillId);
+  const steps = useMemo(
+    () => buildLegatoSteps(drillId, baseFret, singleStringIdx),
+    [drillId, baseFret, singleStringIdx],
+  );
+
+  const trackerRef = useRef<LegatoSessionTracker>(new LegatoSessionTracker(steps));
+  const fretSelectId = useId();
+  const stringSelectId = useId();
+
+  useEffect(() => {
+    trackerRef.current.setSteps(steps);
+  }, [steps]);
+
+  const handleReset = useCallback(() => {
+    trackerRef.current.reset();
+    setProgress(INITIAL_PROGRESS);
+  }, []);
+
+  const handleSelectDrill = (nextId: LegatoDrillId) => {
+    setDrillId(nextId);
+    setProgress(INITIAL_PROGRESS);
+  };
+
+  const handleChangeFret = (nextFret: number) => {
+    setBaseFret(nextFret);
+    setProgress(INITIAL_PROGRESS);
+  };
+
+  const handleChangeString = (nextStr: number) => {
+    setSingleStringIdx(nextStr);
+    setProgress(INITIAL_PROGRESS);
+  };
+
+  const pitch = useLivePitch(listenEnabled, {
+    onPickOnset: (compensatedAtMs, peak) => {
+      trackerRef.current.recordPickOnset(compensatedAtMs, peak);
+    },
+    onPitchSample: (midiNote, compensatedAtMs) => {
+      const res = trackerRef.current.recordPitch(midiNote, compensatedAtMs);
+      if (res.advanced) {
+        setProgress(res.snapshot);
+        if (res.snapshot.justCompletedRep) {
+          setAnnouncement(
+            `Completed rep ${res.snapshot.repsCompleted}: ${res.snapshot.notesPerSec} notes per second, ${res.snapshot.legatoPurityPct}% legato purity.`,
+          );
+        }
+      }
+    },
+  });
+
+  const activeStep = steps[progress.cursor] ?? steps[0];
+  const repickedSet = new Set(progress.repickedStepIndices);
+
+  return (
+    <div className={styles.drill}>
+      <Card className={styles.toolbarCard}>
+        <div className={styles.topRow}>
+          <div className={styles.chipCluster} role="group" aria-label="Select legato drill">
+            {LEGATO_DRILLS.map((d) => (
+              <button
+                key={d.id}
+                type="button"
+                className={`${styles.chipBtn} ${drillId === d.id ? styles.chipBtnActive : ''}`}
+                aria-pressed={drillId === d.id}
+                onClick={() => handleSelectDrill(d.id)}
+              >
+                {d.shortName}
+              </button>
+            ))}
+          </div>
+
+          <div className={styles.actionGroup}>
+            <button
+              type="button"
+              className={`${styles.toolBtn} ${listenEnabled ? styles.toolBtnPrimary : ''}`}
+              aria-pressed={listenEnabled}
+              onClick={() => {
+                setListenEnabled((v) => !v);
+                handleReset();
+              }}
+            >
+              <span className="material-symbols-outlined" aria-hidden="true">
+                {listenEnabled ? 'mic' : 'mic_off'}
+              </span>
+              <span>
+                {pitch.isConnecting ? 'Connecting AM4…' : listenEnabled ? 'Listening (AM4)' : 'Start Listening'}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              className={styles.toolBtn}
+              onClick={() => void playLegatoPreview(steps, spec.defaultBpm)}
+            >
+              <span className="material-symbols-outlined" aria-hidden="true">
+                volume_up
+              </span>
+              <span>Hear Pattern</span>
+            </button>
+
+            <button type="button" className={styles.toolBtn} onClick={handleReset}>
+              <span className="material-symbols-outlined" aria-hidden="true">
+                replay
+              </span>
+              <span>Reset</span>
+            </button>
+          </div>
+        </div>
+
+        <div className={styles.subControlRow}>
+          <div className={styles.inlineControls}>
+            <div className={styles.selectPair}>
+              <label htmlFor={fretSelectId} className={styles.inlineLabel}>
+                Position
+              </label>
+              <select
+                id={fretSelectId}
+                className={styles.compactSelect}
+                value={baseFret}
+                onChange={(e) => handleChangeFret(Number(e.target.value))}
+              >
+                {FRET_POSITIONS.map((fret) => (
+                  <option key={fret} value={fret}>
+                    Fret {fret}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {spec.singleStringCustomizable && (
+              <div className={styles.selectPair}>
+                <label htmlFor={stringSelectId} className={styles.inlineLabel}>
+                  String
+                </label>
+                <select
+                  id={stringSelectId}
+                  className={styles.compactSelect}
+                  value={singleStringIdx}
+                  onChange={(e) => handleChangeString(Number(e.target.value))}
+                >
+                  {STRING_LABELS.map((label, idx) => (
+                    <option key={label} value={idx}>
+                      {label} (string {idx + 1})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+          </div>
+
+          {listenEnabled && (
+            <div className={styles.driverBadges}>
+              {pitch.driverLabel && <Badge tone="neutral">{pitch.driverLabel}</Badge>}
+              <Badge tone={pitch.noteName ? 'info' : 'neutral'}>
+                {pitch.noteName
+                  ? `Live: ${pitch.noteName} (${pitch.frequency.toFixed(1)} Hz)`
+                  : 'Play first note…'}
+              </Badge>
+              {pitch.error && <Badge tone="danger">{pitch.error}</Badge>}
+            </div>
+          )}
+        </div>
+      </Card>
+
+      <Card className={styles.stageCard}>
+        <div className={styles.stageHeader}>
+          <div>
+            <span className={styles.kicker}>
+              {spec.name} · {steps.length} notes · {steps.filter((s) => s.articulation === 'pick').length} picks
+            </span>
+            <h2 className={styles.stageTitle}>{spec.tagline}</h2>
+          </div>
+
+          {activeStep && (
+            <div className={styles.nextTargetPill}>
+              <span className={styles.nextTargetLabel}>Next</span>
+              <strong className="mono-tabular">
+                {activeStep.stringLabel}-{activeStep.fret} ({activeStep.noteName}) ·{' '}
+                {activeStep.articulation === 'pick'
+                  ? 'PICK'
+                  : activeStep.articulation === 'h'
+                    ? 'HAMMER'
+                    : 'PULL-OFF'}
+              </strong>
+            </div>
+          )}
+        </div>
+
+        <div className={styles.sequenceGrid} role="list" aria-label="Legato note sequence">
+          {steps.map((step, idx) => {
+            const isDone = idx < progress.cursor;
+            const isCurrent = idx === progress.cursor;
+            const wasRepicked = repickedSet.has(idx);
+            const artLabel =
+              step.articulation === 'pick' ? 'PICK' : step.articulation === 'h' ? 'H' : 'P';
+
+            return (
+              <div
+                key={step.index}
+                role="listitem"
+                className={[
+                  styles.stepTile,
+                  isDone ? styles.stepTileDone : '',
+                  isCurrent ? styles.stepTileCurrent : '',
+                  wasRepicked ? styles.stepTileRepicked : '',
+                ]
+                  .filter(Boolean)
+                  .join(' ')}
+              >
+                <span
+                  className={[
+                    styles.artBadge,
+                    step.articulation === 'pick' ? styles.artPick : styles.artLegato,
+                  ].join(' ')}
+                >
+                  {artLabel}
+                </span>
+                <span className={`${styles.stepFret} mono-tabular`}>
+                  <span className={styles.stepString}>{step.stringLabel}</span>
+                  {step.fret}
+                </span>
+                <span className={`${styles.stepNote} mono-tabular`}>{step.noteName}</span>
+                <span className={styles.stepFinger}>F{step.finger}</span>
+              </div>
+            );
+          })}
+        </div>
+
+        <p className={styles.tipText}>{spec.tip}</p>
+
+        <div className="sr-only" aria-live="polite" aria-atomic="true">
+          {announcement}
+        </div>
+      </Card>
+
+      <Card className={styles.statsCard}>
+        <div className={styles.statsRow}>
+          <div className={styles.statItem}>
+            <span className={styles.statLabel}>Reps Completed</span>
+            <strong className={`${styles.statValue} mono-tabular`}>{progress.repsCompleted}</strong>
+          </div>
+          <div className={styles.statItem}>
+            <span className={styles.statLabel}>Live Speed</span>
+            <strong className={`${styles.statValue} mono-tabular`}>
+              {progress.notesPerSec > 0 ? `${progress.notesPerSec.toFixed(1)} NPS` : '—'}
+              {progress.peakNotesPerSec > 0 && (
+                <span className={styles.statSub}> (peak {progress.peakNotesPerSec.toFixed(1)})</span>
+              )}
+            </strong>
+          </div>
+          <div className={styles.statItem}>
+            <span className={styles.statLabel}>16th-Note Equiv</span>
+            <strong className={`${styles.statValue} mono-tabular`}>
+              {progress.equivalent16thBpm > 0 ? `${progress.equivalent16thBpm} BPM` : '—'}
+            </strong>
+          </div>
+          <div className={styles.statItem}>
+            <span className={styles.statLabel}>Legato Purity</span>
+            <strong
+              className={`${styles.statValue} ${
+                progress.legatoPurityPct >= 85 ? styles.statGood : styles.statWarn
+              } mono-tabular`}
+            >
+              {progress.legatoPurityPct}%
+            </strong>
+          </div>
+        </div>
+      </Card>
+    </div>
+  );
+}

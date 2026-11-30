@@ -34,6 +34,58 @@ export function isPosInLoopRange(pos: TabPos, range: TabLoopRange): boolean {
   );
 }
 
+export interface SeekLoopDecision {
+  startPos: TabPos;
+  nextLoopEnabled: boolean;
+  nextLoopRange: TabLoopRange | null;
+}
+
+/**
+ * Resolves how clicking/seeking to `pos` interacts with loop mode:
+ * - Loop off or no range yet: plays from `pos`, keeping loop state unchanged.
+ * - Inside loop range: plays from `pos` and wraps within `loopRange`.
+ * - Before loop start: plays from `pos` as a lead-in into `loopRange`, then loops it.
+ * - After loop end: exits loop mode cleanly so playback continues forward from `pos`
+ *   instead of snapping back to an earlier loop.
+ */
+export function resolveSeekWithLoop(
+  pos: TabPos,
+  loopEnabled: boolean,
+  loopRange: TabLoopRange | null,
+): SeekLoopDecision {
+  if (!loopEnabled || !loopRange) {
+    return { startPos: pos, nextLoopEnabled: loopEnabled, nextLoopRange: loopRange };
+  }
+  const endPos: TabPos = { bar: loopRange.endBar, step: loopRange.endStep };
+  if (compareTabPos(pos, endPos) > 0) {
+    return { startPos: pos, nextLoopEnabled: false, nextLoopRange: null };
+  }
+  return { startPos: pos, nextLoopEnabled: true, nextLoopRange: loopRange };
+}
+
+/**
+ * Resolves where Play/Space begins from stopped state:
+ * - Active loop range: starts from `activeCursor` if placed inside or before the loop
+ *   (so clicking a spot while stopped plays from there), otherwise starts at `loopRange.start`.
+ * - Otherwise: starts from `activeCursor` if set, or from `{ bar: 0, step: 0 }`.
+ */
+export function resolvePlayStartPos(
+  activeCursor: TabPos | null,
+  loopEnabled: boolean,
+  loopRange: TabLoopRange | null,
+): TabPos {
+  if (loopEnabled && loopRange) {
+    if (
+      activeCursor &&
+      compareTabPos(activeCursor, { bar: loopRange.endBar, step: loopRange.endStep }) <= 0
+    ) {
+      return activeCursor;
+    }
+    return { bar: loopRange.startBar, step: loopRange.startStep };
+  }
+  return activeCursor ?? { bar: 0, step: 0 };
+}
+
 /**
  * Lookahead Web Audio Guitar Tab Playback Engine powered by concert-pitched electric guitar DI
  * synthesis, Neural Amp Modeler (NAM WASM) + real `.wav` Cab IRs, and note-to-note drag looping.
@@ -42,6 +94,8 @@ export class TabPlaybackEngine {
   private ctx: AudioContext | null = null;
   private chain: PedalboardAudioChain | null = null;
   private pluckCache = new Map<string, AudioBuffer>();
+  private activeStringVoices = new Map<number, { env: GainNode; src: AudioBufferSourceNode }>();
+  private pickStrokeCount = 0;
   private lastBoardSig = '';
 
   private bars: TabBar[] = [];
@@ -55,14 +109,19 @@ export class TabPlaybackEngine {
 
   private isPlaying = false;
   private startSessionId = 0;
+  private loopIteration = 0;
   private curBar = 0;
   private curStep = 0;
   private nextStepTime = 0;
   private timerId: number | null = null;
   private uiTimers = new Set<number>();
 
-  public onCursor: ((barIndex: number, stepInBar: number, column: TabColumn) => void) | null = null;
-  public onColumnScheduled: ((column: TabColumn, expectedOutputAtMs: number) => void) | null = null;
+  public onCursor:
+    | ((barIndex: number, stepInBar: number, column: TabColumn, iteration: number) => void)
+    | null = null;
+  public onColumnScheduled:
+    | ((column: TabColumn, expectedOutputAtMs: number, iteration: number) => void)
+    | null = null;
   public onEnded: (() => void) | null = null;
   public onNamStatus: ((status: { state: 'idle' | 'loading' | 'ready' | 'error'; message?: string }) => void) | null = null;
 
@@ -85,6 +144,12 @@ export class TabPlaybackEngine {
     this.loopEnabled = opts.loopEnabled;
     this.loopRange = opts.loopRange ? this.clampLoopRange(opts.loopRange) : null;
     this.syncPedalboardAudio();
+  }
+
+  /** Synchronously updates loop bounds so an immediate `start(pos)` sees the latest loop state. */
+  public setLoop(loopEnabled: boolean, loopRange: TabLoopRange | null): void {
+    this.loopEnabled = loopEnabled;
+    this.loopRange = loopRange ? this.clampLoopRange(loopRange) : null;
   }
 
   private clampLoopRange(range: TabLoopRange): TabLoopRange | null {
@@ -124,6 +189,7 @@ export class TabPlaybackEngine {
       const maxStep = Math.max(0, (this.bars[clampedBar]?.stepsPerBar ?? 8) - 1);
       this.curBar = clampedBar;
       this.curStep = Math.max(0, Math.min(maxStep, startPos.step));
+      this.loopIteration = 0;
       this.isPlaying = true;
       this.nextStepTime = this.ctx.currentTime + 0.05;
       this.scheduleLoop();
@@ -139,6 +205,21 @@ export class TabPlaybackEngine {
     }
     this.uiTimers.forEach((id) => window.clearTimeout(id));
     this.uiTimers.clear();
+    this.chokeAllStrings();
+  }
+
+  private chokeAllStrings(): void {
+    const now = this.ctx?.currentTime ?? 0;
+    for (const voice of this.activeStringVoices.values()) {
+      try {
+        voice.env.gain.cancelScheduledValues(now);
+        voice.env.gain.setTargetAtTime(0.0001, now, 0.004);
+        voice.src.stop(now + 0.02);
+      } catch {
+        // Ignore already-stopped source
+      }
+    }
+    this.activeStringVoices.clear();
   }
 
   public dispose(): void {
@@ -185,17 +266,17 @@ export class TabPlaybackEngine {
       if (!this.ctx) return;
       const t0 = this.ctx.currentTime + 0.02;
       const step = 0.125;
-      const events: Array<{ at: number; notes: number[]; dur: number; pm?: boolean }> = [
-        { at: 0, notes: [40, 47], dur: 0.22 },
-        { at: step * 2, notes: [40], dur: 0.11, pm: true },
-        { at: step * 3, notes: [40], dur: 0.11, pm: true },
-        { at: step * 4, notes: [43, 50], dur: 0.24 },
-        { at: step * 6, notes: [45, 52], dur: 0.26 },
-        { at: step * 8, notes: [40, 47, 52], dur: 0.95 },
+      const events: Array<{ at: number; notes: Array<{ midi: number; str: number }>; dur: number; pm?: boolean }> = [
+        { at: 0, notes: [{ midi: 40, str: 5 }, { midi: 47, str: 4 }], dur: 0.22 },
+        { at: step * 2, notes: [{ midi: 40, str: 5 }], dur: 0.11, pm: true },
+        { at: step * 3, notes: [{ midi: 40, str: 5 }], dur: 0.11, pm: true },
+        { at: step * 4, notes: [{ midi: 43, str: 5 }, { midi: 50, str: 4 }], dur: 0.24 },
+        { at: step * 6, notes: [{ midi: 45, str: 5 }, { midi: 52, str: 4 }], dur: 0.26 },
+        { at: step * 8, notes: [{ midi: 40, str: 5 }, { midi: 47, str: 4 }, { midi: 52, str: 3 }], dur: 0.95 },
       ];
       for (const ev of events) {
-        for (const midi of ev.notes) {
-          this.pluckMidi(midi, t0 + ev.at, ev.dur, ev.pm ? 'pm' : undefined);
+        for (const n of ev.notes) {
+          this.pluckMidi(n.midi, t0 + ev.at, ev.dur, ev.pm ? 'pm' : undefined, n.str);
         }
       }
     })();
@@ -222,19 +303,42 @@ export class TabPlaybackEngine {
     }
   }
 
-  private getPluckBuffer(midiNote: number): AudioBuffer | null {
+  private getPluckBuffer(
+    midiNote: number,
+    technique?: TabNote['technique'],
+    minDurSec = 1.8,
+  ): AudioBuffer | null {
     if (!this.ctx) return null;
-    const key = `${this.pedalboard.pickup}:${midiNote}`;
+    const palmMuted = technique === 'pm';
+    const legato = technique === 'h' || technique === 'p';
+    const variant = palmMuted ? 'pm' : legato ? 'leg' : minDurSec > 2.2 ? 'long' : 'open';
+    const key = `${this.pedalboard.pickup}:${midiNote}:${variant}`;
     let buf = this.pluckCache.get(key);
     if (!buf) {
-      buf = synthesizeGuitarPluckBuffer(this.ctx, midiNote, this.pedalboard.pickup, 1.8);
-      if (this.pluckCache.size > 96) {
+      buf = synthesizeGuitarPluckBuffer(this.ctx, midiNote, this.pedalboard.pickup, {
+        durationSec: palmMuted ? 0.35 : variant === 'long' ? 4.2 : 1.9,
+        palmMuted,
+        legato,
+      });
+      if (this.pluckCache.size > 160) {
         const oldest = this.pluckCache.keys().next().value;
         if (oldest) this.pluckCache.delete(oldest);
       }
       this.pluckCache.set(key, buf);
     }
     return buf;
+  }
+
+  private getEffectiveBpmAtBar(barIndex: number): number {
+    let rawBpm = this.baseBpm;
+    for (let i = Math.min(barIndex, this.bars.length - 1); i >= 0; i--) {
+      const barBpm = this.bars[i]?.bpm;
+      if (typeof barBpm === 'number' && barBpm >= 30 && barBpm <= 280) {
+        rawBpm = barBpm;
+        break;
+      }
+    }
+    return rawBpm * this.speedRatio;
   }
 
   private scheduleLoop(): void {
@@ -248,12 +352,13 @@ export class TabPlaybackEngine {
       }
 
       const col = bar.columns[this.curStep];
-      const effectiveBpm = this.baseBpm * this.speedRatio;
-      const barSec = (60 / effectiveBpm) * 4;
+      const effectiveBpm = this.getEffectiveBpmAtBar(this.curBar);
+      const beats = bar.beats ?? 4;
+      const barSec = (60 / effectiveBpm) * beats;
       const stepSec = barSec / Math.max(1, bar.stepsPerBar);
 
       if (col) {
-        this.scheduleColumn(bar, col, this.nextStepTime, stepSec);
+        this.scheduleColumn(bar, col, this.nextStepTime, stepSec, this.loopIteration);
       }
 
       const activeLoop = this.loopEnabled ? this.loopRange : null;
@@ -266,6 +371,7 @@ export class TabPlaybackEngine {
       ) {
         this.curBar = activeLoop.startBar;
         this.curStep = activeLoop.startStep;
+        this.loopIteration++;
         continue;
       }
 
@@ -274,6 +380,12 @@ export class TabPlaybackEngine {
         this.curStep = 0;
         this.curBar++;
         if (this.curBar >= this.bars.length) {
+          if (this.loopEnabled) {
+            this.curBar = 0;
+            this.curStep = 0;
+            this.loopIteration++;
+            continue;
+          }
           const remainingMs = Math.max(20, (this.nextStepTime - this.ctx.currentTime) * 1000);
           const id = window.setTimeout(() => {
             this.uiTimers.delete(id);
@@ -289,26 +401,106 @@ export class TabPlaybackEngine {
     this.timerId = window.setTimeout(() => this.scheduleLoop(), 25);
   }
 
-  private scheduleColumn(bar: TabBar, col: TabColumn, time: number, stepSec: number): void {
+  /**
+   * Computes exact musical sustain in seconds for an attacked note, including any
+   * chained `tied: true` continuations on the same string (within the bar or across barlines).
+   */
+  private computeNoteSustainSec(
+    bar: TabBar,
+    stepInBar: number,
+    note: TabNote,
+    stepSec: number,
+  ): number {
+    const baseSteps = Math.max(1, note.durationSteps ?? 1);
+    let totalSec = baseSteps * stepSec;
+
+    // Walk forward across subsequent steps & bars to sum chained tied continuations
+    let scanBarIdx = bar.index;
+    let scanStep = stepInBar + baseSteps;
+    let safetyHops = 0;
+
+    while (safetyHops < 8) {
+      safetyHops++;
+      let curBar = this.bars[scanBarIdx];
+      if (!curBar) break;
+
+      while (scanStep >= curBar.stepsPerBar) {
+        scanStep -= curBar.stepsPerBar;
+        scanBarIdx++;
+        curBar = this.bars[scanBarIdx];
+        if (!curBar) break;
+      }
+      if (!curBar) break;
+
+      const nextCol = curBar.columns[scanStep];
+      if (!nextCol) break;
+
+      const curBarBpm = this.getEffectiveBpmAtBar(curBar.index);
+      const curBarStepSec = ((60 / curBarBpm) * (curBar.beats ?? 4)) / Math.max(1, curBar.stepsPerBar);
+
+      // Entire sustain-only empty bar (e.g. tied chord holding across bar 41 in Run To The Hills)
+      if (curBar.columns.every((c) => c.notes.length === 0) && scanStep === 0) {
+        totalSec += curBar.stepsPerBar * curBarStepSec;
+        scanStep = curBar.stepsPerBar;
+        continue;
+      }
+
+      const tiedMatch = nextCol.notes.find(
+        (n) => n.tied && n.stringIndex === note.stringIndex && n.fret === note.fret,
+      );
+      if (!tiedMatch) break;
+
+      const tiedSteps = Math.max(1, tiedMatch.durationSteps ?? 1);
+      totalSec += tiedSteps * curBarStepSec;
+      scanStep += tiedSteps;
+    }
+
+    return Math.min(4.1, Math.max(0.12, totalSec));
+  }
+
+  private scheduleColumn(
+    bar: TabBar,
+    col: TabColumn,
+    time: number,
+    stepSec: number,
+    iteration: number,
+  ): void {
     if (!this.ctx) return;
 
-    const stepsPerBeat = Math.max(1, Math.round(bar.stepsPerBar / 4));
+    const stepsPerBeat = Math.max(1, Math.round(bar.stepsPerBar / (bar.beats ?? 4)));
     if (this.clickEnabled && col.stepInBar % stepsPerBeat === 0) {
       this.triggerClick(time, col.stepInBar === 0);
     }
 
-    // Slight human strum offset (5ms) for multi-note chords
-    col.notes.forEach((note, idx) => {
-      this.pluckMidi(note.midiNote, time + idx * 0.005, Math.max(0.22, stepSec * 2.1), note.technique);
-    });
+    // Only pluck newly attacked notes (skip `tied: true` sustain continuations so they ring cleanly!)
+    const attackNotes = col.notes.filter((n) => !n.tied);
+    if (attackNotes.length > 0) {
+      const strokeAccent = this.pickStrokeCount++ % 2 === 0 ? 1.0 : 0.91;
+      attackNotes.forEach((note, idx) => {
+        const effectiveTech = note.technique ?? (col.isPalmMuted ? 'pm' : undefined);
+        const sustainSec = this.computeNoteSustainSec(bar, col.stepInBar, note, stepSec);
+        this.pluckMidi(
+          note.midiNote,
+          time + idx * 0.004,
+          sustainSec,
+          effectiveTech,
+          note.stringIndex,
+          strokeAccent,
+        );
+      });
+    }
 
-    // Notify low-latency tab matcher ahead of time with exact speaker-output wallclock timestamp
-    if (this.onColumnScheduled && col.notes.length > 0) {
+    // Notify low-latency tab matcher only for newly attacked notes (never penalize holding a tie!)
+    if (this.onColumnScheduled && attackNotes.length > 0) {
       const outputLatSec =
         ((this.ctx as AudioContext & { outputLatency?: number }).outputLatency ?? 0) +
         (this.ctx.baseLatency ?? 0);
       const expectedOutputAtMs = performance.now() + (time - this.ctx.currentTime + outputLatSec) * 1000;
-      this.onColumnScheduled(col, expectedOutputAtMs);
+      this.onColumnScheduled(
+        attackNotes.length === col.notes.length ? col : { ...col, notes: attackNotes },
+        expectedOutputAtMs,
+        iteration,
+      );
     }
 
     if (this.onCursor) {
@@ -316,7 +508,7 @@ export class TabPlaybackEngine {
       const id = window.setTimeout(() => {
         this.uiTimers.delete(id);
         if (this.isPlaying) {
-          this.onCursor?.(bar.index, col.stepInBar, col);
+          this.onCursor?.(bar.index, col.stepInBar, col, iteration);
         }
       }, delayMs);
       this.uiTimers.add(id);
@@ -328,10 +520,26 @@ export class TabPlaybackEngine {
     time: number,
     durSec: number,
     technique?: TabNote['technique'],
+    stringIndex?: number,
+    velocity = 1.0,
   ): void {
     if (!this.ctx || !this.chain) return;
-    const buffer = this.getPluckBuffer(midiNote);
+    const buffer = this.getPluckBuffer(midiNote, technique, durSec);
     if (!buffer) return;
+
+    // Per-string monophonic choking: a new note on the same string smoothly silences the previous one
+    if (stringIndex !== undefined) {
+      const prev = this.activeStringVoices.get(stringIndex);
+      if (prev) {
+        try {
+          prev.env.gain.cancelScheduledValues(time);
+          prev.env.gain.setTargetAtTime(0.0001, time, 0.0025);
+          prev.src.stop(time + 0.015);
+        } catch {
+          // Ignore already-stopped voice
+        }
+      }
+    }
 
     const src = this.ctx.createBufferSource();
     src.buffer = buffer;
@@ -345,18 +553,33 @@ export class TabPlaybackEngine {
     }
 
     const env = this.ctx.createGain();
-    const rawHold = technique === 'pm' ? Math.min(0.15, durSec * 0.6) : durSec;
-    const holdDur = Math.min(1.7, Math.max(0.11, rawHold));
-    const releaseStart = Math.max(time + 0.04, time + holdDur - 0.06);
-    env.gain.setValueAtTime(0.001, time);
-    env.gain.linearRampToValueAtTime(1.0, time + 0.004);
-    env.gain.setValueAtTime(1.0, releaseStart);
-    env.gain.exponentialRampToValueAtTime(0.001, time + holdDur + 0.05);
+    const isPm = technique === 'pm';
+    const isLegato = technique === 'h' || technique === 'p';
+    const gainLevel = Math.max(0.4, Math.min(1.05, velocity * (isLegato ? 0.82 : 1.0)));
+    const rawHold = isPm ? Math.min(0.13, durSec * 0.65) : durSec;
+    const holdDur = isPm ? Math.max(0.07, rawHold) : Math.min(4.0, Math.max(0.12, rawHold));
+    const releaseDur = isPm ? 0.022 : 0.055;
+    const releaseStart = Math.max(time + 0.025, time + holdDur - releaseDur);
+
+    env.gain.setValueAtTime(0.0008, time);
+    env.gain.linearRampToValueAtTime(gainLevel, time + (isLegato ? 0.006 : 0.002));
+    env.gain.setValueAtTime(gainLevel, releaseStart);
+    env.gain.exponentialRampToValueAtTime(0.0008, time + holdDur + 0.018);
 
     src.connect(env);
     env.connect(this.chain.input);
     src.start(time);
-    src.stop(time + holdDur + 0.07);
+    src.stop(time + holdDur + 0.03);
+
+    if (stringIndex !== undefined) {
+      const voice = { env, src };
+      this.activeStringVoices.set(stringIndex, voice);
+      src.onended = () => {
+        if (this.activeStringVoices.get(stringIndex) === voice) {
+          this.activeStringVoices.delete(stringIndex);
+        }
+      };
+    }
   }
 
   private triggerClick(time: number, isAccent: boolean): void {

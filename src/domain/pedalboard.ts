@@ -321,12 +321,12 @@ export const RIG_PRESETS: readonly RigPreset[] = [
     build: () => ({
       pickup: 'single-coil',
       nam: makeNamConfigForBundled('nam-dumble', 'ir-celestion', {
-        inputDb: 2,
+        inputDb: 0,
         gateThresholdDb: -76,
       }),
       pedals: [
-        createPedalInstance('klon', { id: 'preset-klon', params: { gain: 38, treble: 56, output: 72 } }),
-        createPedalInstance('reverb', { id: 'preset-rev', params: { decay: 42, tone: 58, mix: 22 } }),
+        createPedalInstance('klon', { id: 'preset-klon', params: { gain: 28, treble: 60, output: 68 } }),
+        createPedalInstance('reverb', { id: 'preset-rev', params: { decay: 40, tone: 62, mix: 18 } }),
       ],
     }),
   },
@@ -337,12 +337,12 @@ export const RIG_PRESETS: readonly RigPreset[] = [
     build: () => ({
       pickup: 'single-coil',
       nam: makeNamConfigForBundled('nam-ac10', 'ir-celestion', {
-        inputDb: 3,
+        inputDb: 1,
         gateThresholdDb: -76,
       }),
       pedals: [
-        createPedalInstance('klon', { id: 'preset-klon', params: { gain: 45, treble: 60, output: 74 } }),
-        createPedalInstance('reverb', { id: 'preset-rev', params: { decay: 38, tone: 60, mix: 20 } }),
+        createPedalInstance('klon', { id: 'preset-klon', params: { gain: 34, treble: 62, output: 70 } }),
+        createPedalInstance('reverb', { id: 'preset-rev', params: { decay: 36, tone: 62, mix: 16 } }),
       ],
     }),
   },
@@ -353,28 +353,28 @@ export const RIG_PRESETS: readonly RigPreset[] = [
     build: () => ({
       pickup: 'humbucker-bridge',
       nam: makeNamConfigForBundled('nam-jcm800', 'ir-celestion', {
-        inputDb: 4,
-        gateThresholdDb: -68,
+        inputDb: 1,
+        gateThresholdDb: -64,
       }),
       pedals: [
-        createPedalInstance('ts808', { id: 'preset-ts', params: { drive: 28, tone: 62, level: 80 } }),
-        createPedalInstance('delay', { id: 'preset-dly', params: { time: 300, feedback: 26, mix: 18 } }),
+        createPedalInstance('ts808', { id: 'preset-ts', params: { drive: 18, tone: 68, level: 72 } }),
+        createPedalInstance('delay', { id: 'preset-dly', params: { time: 300, feedback: 22, mix: 12 } }),
       ],
     }),
   },
   {
     id: 'metal-5153',
     name: 'Modern Metal (5150 III + Mesa)',
-    tagline: 'TS808 → EVH 5150 III NAM + Mesa 4×12 Cab IR → Room Reverb',
+    tagline: 'TS808 → EVH 5150 III NAM + Mesa 4×12 Cab IR (Tight Dry Chug)',
     build: () => ({
       pickup: 'humbucker-bridge',
       nam: makeNamConfigForBundled('nam-5153', 'ir-mesa', {
-        inputDb: 3,
-        gateThresholdDb: -64,
+        inputDb: 0,
+        gateThresholdDb: -60,
       }),
       pedals: [
-        createPedalInstance('ts808', { id: 'preset-ts', params: { drive: 18, tone: 65, level: 84 } }),
-        createPedalInstance('reverb', { id: 'preset-rev', params: { decay: 25, tone: 50, mix: 14 } }),
+        createPedalInstance('ts808', { id: 'preset-ts', params: { drive: 10, tone: 72, level: 70 } }),
+        createPedalInstance('reverb', { id: 'preset-rev', enabled: false, params: { decay: 22, tone: 60, mix: 10 } }),
       ],
     }),
   },

@@ -1,0 +1,199 @@
+import { STRING_LABELS } from '../../domain/music';
+import type { BendLiveZone, BendPrompt } from '../../domain/bending';
+import styles from './BendingDrill.module.css';
+
+interface BendFretboardSvgProps {
+  prompt: BendPrompt;
+  zone: BendLiveZone;
+}
+
+const FRET_INLAYS = new Set([3, 5, 7, 9, 12, 15, 17, 19]);
+
+/**
+ * Crisp 6-string fretboard window showing the exact starting fret, bend arrow,
+ * and (in Unison mode) stationary anchor fret for the current bend prompt.
+ */
+export function BendFretboardSvg({ prompt, zone }: BendFretboardSvgProps) {
+  const minRelevantFret = Math.min(prompt.bendFret, prompt.anchorFret ?? prompt.bendFret);
+  const maxRelevantFret = Math.max(prompt.bendFret, prompt.anchorFret ?? prompt.bendFret);
+  const startFret = Math.max(1, minRelevantFret - 2);
+  const endFret = Math.max(startFret + 5, maxRelevantFret + 2);
+  const fretCount = endFret - startFret + 1;
+
+  const padLeft = 34;
+  const padRight = 18;
+  const padTop = 26;
+  const padBottom = 26;
+  const cellW = 54;
+  const rowH = 22;
+  const boardW = fretCount * cellW;
+  const boardH = 5 * rowH;
+  const viewW = padLeft + boardW + padRight;
+  const viewH = padTop + boardH + padBottom;
+
+  const fretCenterX = (fret: number) => padLeft + (fret - startFret + 0.5) * cellW;
+  const stringY = (sIdx: number) => padTop + sIdx * rowH;
+
+  const bendX = fretCenterX(prompt.bendFret);
+  const bendY = stringY(prompt.bendStringIndex);
+  // Push toward center of neck: high strings bend UP (toward lower Y / thicker strings -> actually visually down toward string 6 or up toward center)
+  // On standard tab/fretboard (e at top, E at bottom), bending high e/B/G pushes string toward the middle (downward on diagram if e=top, or upward arrow for pitch rise)
+  const arrowTipY = Math.max(10, bendY - 26);
+
+  const isSuccess = zone === 'in-tune' || zone === 'locked';
+  const isSharp = zone === 'sharp';
+
+  const diagramTitle =
+    prompt.mode === 'unison'
+      ? `Unison bend diagram: hold ${prompt.anchorStringLabel} string fret ${prompt.anchorFret}, bend ${prompt.bendStringLabel} string fret ${prompt.bendFret} up ${prompt.interval.label} to ${prompt.targetNoteName}`
+      : `Regular bend diagram: bend ${prompt.bendStringLabel} string fret ${prompt.bendFret} (${prompt.baseNoteName}) up ${prompt.interval.label} to ${prompt.targetNoteName}`;
+
+  return (
+    <svg
+      role="img"
+      aria-label={diagramTitle}
+      className={styles.fretboardSvg}
+      viewBox={`0 0 ${viewW} ${viewH}`}
+    >
+      <title>{diagramTitle}</title>
+
+      {/* Fretboard wood backdrop */}
+      <rect
+        x={padLeft}
+        y={padTop - 8}
+        width={boardW}
+        height={boardH + 16}
+        rx={6}
+        className={styles.fretboardWood}
+      />
+
+      {/* Fret wires & fret numbers */}
+      {Array.from({ length: fretCount + 1 }, (_, i) => {
+        const x = padLeft + i * cellW;
+        const fretNum = startFret + i;
+        return (
+          <g key={i}>
+            <line
+              x1={x}
+              y1={padTop - 8}
+              x2={x}
+              y2={padTop + boardH + 8}
+              className={styles.fretWire}
+            />
+            {i < fretCount && (
+              <>
+                {FRET_INLAYS.has(fretNum) &&
+                  (fretNum === 12 ? (
+                    <>
+                      <circle cx={x + cellW / 2} cy={padTop + 1.5 * rowH} r={3.5} className={styles.fretInlay} />
+                      <circle cx={x + cellW / 2} cy={padTop + 3.5 * rowH} r={3.5} className={styles.fretInlay} />
+                    </>
+                  ) : (
+                    <circle cx={x + cellW / 2} cy={padTop + 2.5 * rowH} r={3.5} className={styles.fretInlay} />
+                  ))}
+                <text
+                  x={x + cellW / 2}
+                  y={padTop + boardH + 22}
+                  textAnchor="middle"
+                  className={styles.fretNumLabel}
+                >
+                  {fretNum}
+                </text>
+              </>
+            )}
+          </g>
+        );
+      })}
+
+      {/* 6 horizontal strings (high e at top -> low E at bottom) */}
+      {STRING_LABELS.map((name, sIdx) => {
+        const y = stringY(sIdx);
+        return (
+          <g key={name}>
+            <text x={padLeft - 14} y={y + 4} textAnchor="middle" className={styles.stringLabel}>
+              {name}
+            </text>
+            <line
+              x1={padLeft}
+              y1={y}
+              x2={padLeft + boardW}
+              y2={y}
+              strokeWidth={1 + sIdx * 0.25}
+              className={styles.stringLine}
+            />
+          </g>
+        );
+      })}
+
+      {/* Unison stationary anchor fret */}
+      {prompt.mode === 'unison' &&
+        prompt.anchorStringIndex !== undefined &&
+        prompt.anchorFret !== undefined && (
+          <g>
+            <circle
+              cx={fretCenterX(prompt.anchorFret)}
+              cy={stringY(prompt.anchorStringIndex)}
+              r={10.5}
+              className={styles.anchorDot}
+            />
+            <text
+              x={fretCenterX(prompt.anchorFret)}
+              y={stringY(prompt.anchorStringIndex) + 3.5}
+              textAnchor="middle"
+              className={styles.dotFretText}
+            >
+              {prompt.anchorFret}
+            </text>
+            <text
+              x={fretCenterX(prompt.anchorFret)}
+              y={stringY(prompt.anchorStringIndex) - 14}
+              textAnchor="middle"
+              className={styles.anchorCaption}
+            >
+              HOLD
+            </text>
+          </g>
+        )}
+
+      {/* Bent note dot + curved pitch-rise arrow */}
+      <g>
+        <path
+          d={`M ${bendX + 12} ${bendY - 2} Q ${bendX + 26} ${bendY - 4} ${bendX + 26} ${arrowTipY + 4}`}
+          fill="none"
+          strokeWidth={2}
+          className={
+            isSuccess ? styles.bendArrowHit : isSharp ? styles.bendArrowSharp : styles.bendArrow
+          }
+        />
+        <path
+          d={`M ${bendX + 22} ${arrowTipY + 9} L ${bendX + 26} ${arrowTipY + 2} L ${bendX + 30} ${arrowTipY + 9}`}
+          fill="none"
+          strokeWidth={2}
+          className={
+            isSuccess ? styles.bendArrowHit : isSharp ? styles.bendArrowSharp : styles.bendArrow
+          }
+        />
+        <text
+          x={bendX + 26}
+          y={arrowTipY - 2}
+          textAnchor="middle"
+          className={styles.bendBadgeText}
+        >
+          {prompt.interval.shortLabel}
+        </text>
+
+        <circle
+          cx={bendX}
+          cy={bendY}
+          r={11}
+          className={
+            isSuccess ? styles.bendDotHit : isSharp ? styles.bendDotSharp : styles.bendDot
+          }
+        />
+        <text x={bendX} y={bendY + 3.5} textAnchor="middle" className={styles.dotFretText}>
+          {prompt.bendFret}
+        </text>
+      </g>
+    </svg>
+  );
+}

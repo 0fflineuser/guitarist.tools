@@ -14,6 +14,9 @@ export const STRING_ROOTS = [4, 11, 7, 2, 9, 4] as const;
 /** Open string MIDI note numbers (Standard E: E4 down to E2). */
 export const STRING_MIDI_ROOTS = [64, 59, 55, 50, 45, 40] as const;
 
+/** Standard E string labels matching `STRING_MIDI_ROOTS` (index 0 = high e ... 5 = low E). */
+export const STRING_LABELS = ['e', 'B', 'G', 'D', 'A', 'E'] as const;
+
 export const STANDARD_STRINGS = [
   { note: 'E', midi: 40, name: '6th', label: 'E2' },
   { note: 'A', midi: 45, name: '5th', label: 'A2' },

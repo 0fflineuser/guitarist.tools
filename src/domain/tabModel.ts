@@ -6,6 +6,10 @@ export interface TabNote {
   stringIndex: number; // 0 = high e ... 5 = low E
   fret: number;
   midiNote: number;
+  /** Duration in grid steps of the containing bar (e.g. on 16-step bar: 1=16th, 2=8th, 4=quarter, 8=half, 16=whole). */
+  durationSteps?: number;
+  /** True when this note is a tied sustain continuation (printed in parentheses like `(7)` — held, not re-plucked). */
+  tied?: boolean;
   technique?: 'h' | 'p' | 'b' | 's' | 'v' | 'pm';
 }
 
@@ -19,7 +23,15 @@ export interface TabColumn {
 
 export interface TabBar {
   index: number;
-  stepsPerBar: number; // typically 8 or 16
+  /** Printed measure number from the PDF (e.g. starts at 5 after a 4-bar intro rest). */
+  barNumber?: number;
+  stepsPerBar: number; // typically 8 or 16 (or 10/20 for 5/4, 4 for 2/4)
+  /** Beats per measure (defaults to 4 for 4/4 time; 5 for 5/4; 2 for 2/4). */
+  beats?: number;
+  /** Optional mid-song tempo change printed at this measure (e.g. 180 or 208 BPM). */
+  bpm?: number;
+  /** Optional printed section header (e.g. "Intro 1", "Verse 2", "Chorus", "Solo"). */
+  section?: string;
   columns: TabColumn[];
 }
 
@@ -31,6 +43,7 @@ export interface TabTrack {
   rawAscii: string;
   bars: TabBar[];
   sourceFileName?: string;
+  verifiedRevision?: number;
 }
 
 export interface UploadedTabSong {
@@ -75,12 +88,19 @@ function stringLetterToIndex(rawLabel: string | undefined, linePosInGroup: numbe
 export interface StructuredBarNoteInput {
   s: number; // 1 (high e) .. 6 (low E)
   f: number; // fret 0..24
-  t: number; // step index 0..15
+  t: number; // step index 0..19
+  d?: number; // optional duration in steps (1=16th on 16-step bar, 2=8th, 4=quarter, etc.)
+  tie?: boolean; // true when this note is a tied sustain continuation printed in parentheses e.g. (7)
   k?: string; // optional technique: h, p, b, s, v, pm
 }
 
 export interface StructuredBarInput {
+  barNumber?: number;
   steps?: number;
+  beats?: number;
+  bpm?: number;
+  section?: string;
+  sustain?: boolean;
   notes?: StructuredBarNoteInput[];
 }
 
@@ -93,14 +113,26 @@ function normalizeTechnique(k?: string): TabNote['technique'] | undefined {
   return undefined;
 }
 
+function resolveStepsPerBar(rawSteps: unknown, maxStep: number, beats: number): number {
+  const numSteps = typeof rawSteps === 'number' && Number.isFinite(rawSteps) ? Math.round(rawSteps) : 0;
+  if (numSteps >= 4 && numSteps <= 24 && numSteps > maxStep) return numSteps;
+  const defaultEighths = Math.max(4, Math.round(beats * 2));
+  const defaultSixteenths = Math.max(8, Math.round(beats * 4));
+  return maxStep >= defaultEighths ? Math.max(defaultSixteenths, maxStep + 1) : defaultEighths;
+}
+
 /** Converts compact structured JSON bar objects from Gemini into playable `TabBar[]`. */
 export function structuredBarsToTabBars(rawBars: readonly StructuredBarInput[]): TabBar[] {
   const bars: TabBar[] = [];
 
   for (const raw of rawBars) {
     const rawNotes = Array.isArray(raw?.notes) ? raw.notes : [];
+    const beats =
+      typeof raw?.beats === 'number' && Number.isFinite(raw.beats) && raw.beats >= 2 && raw.beats <= 7
+        ? Math.round(raw.beats)
+        : 4;
     const maxStep = rawNotes.reduce((acc, n) => Math.max(acc, Number.isFinite(n?.t) ? Math.round(n.t) : 0), 0);
-    const stepsPerBar = raw?.steps === 16 || maxStep >= 8 ? 16 : 8;
+    const stepsPerBar = resolveStepsPerBar(raw?.steps, maxStep, beats);
     const colMap = new Map<number, TabNote[]>();
 
     for (const n of rawNotes) {
@@ -113,26 +145,70 @@ export function structuredBarsToTabBars(rawBars: readonly StructuredBarInput[]):
       const existing = colMap.get(step) ?? [];
       // Avoid duplicate note on the exact same string & step
       if (!existing.some((e) => e.stringIndex === stringIndex)) {
+        const rawDur =
+          typeof n.d === 'number' && Number.isFinite(n.d) && n.d >= 1
+            ? Math.min(stepsPerBar - step, Math.round(n.d))
+            : undefined;
+        const isTied = Boolean(n.tie);
         existing.push({
           stringIndex,
           fret,
           midiNote: openMidi + fret,
-          technique: normalizeTechnique(n.k),
+          ...(rawDur !== undefined ? { durationSteps: rawDur } : {}),
+          ...(isTied ? { tied: true } : {}),
+          technique: isTied ? undefined : normalizeTechnique(n.k),
         });
         colMap.set(step, existing);
       }
     }
 
-    if (colMap.size === 0) continue;
+    // Infer missing note durations cleanly from spacing to the next event in the bar
+    const activeSteps = Array.from(colMap.keys()).sort((a, b) => a - b);
+    for (let idx = 0; idx < activeSteps.length; idx++) {
+      const step = activeSteps[idx]!;
+      const nextStep = activeSteps[idx + 1] ?? stepsPerBar;
+      const inferredDur = Math.max(1, nextStep - step);
+      const colNotes = colMap.get(step)!;
+      for (const note of colNotes) {
+        if (note.durationSteps === undefined) {
+          note.durationSteps = inferredDur;
+        }
+      }
+    }
+
+    // Skip leading empty rest bars before the guitar enters, but preserve tied-sustain/rest bars once playing
+    if (colMap.size === 0 && bars.length === 0 && !raw?.sustain) continue;
 
     const barIndex = bars.length;
-    const columns: TabColumn[] = Array.from({ length: stepsPerBar }, (_, stepInBar) => ({
-      id: `b${barIndex}-s${stepInBar}`,
-      barIndex,
-      stepInBar,
-      notes: colMap.get(stepInBar) ?? [],
-    }));
-    bars.push({ index: barIndex, stepsPerBar, columns });
+    const bpm =
+      typeof raw?.bpm === 'number' && Number.isFinite(raw.bpm) && raw.bpm >= 40 && raw.bpm <= 260
+        ? Math.round(raw.bpm)
+        : undefined;
+    const barNumber =
+      typeof raw?.barNumber === 'number' && Number.isFinite(raw.barNumber) && raw.barNumber >= 1
+        ? Math.round(raw.barNumber)
+        : undefined;
+    const section = typeof raw?.section === 'string' && raw.section.trim() ? raw.section.trim() : undefined;
+
+    const columns: TabColumn[] = Array.from({ length: stepsPerBar }, (_, stepInBar) => {
+      const notes = colMap.get(stepInBar) ?? [];
+      return {
+        id: `b${barIndex}-s${stepInBar}`,
+        barIndex,
+        stepInBar,
+        notes,
+        isPalmMuted: notes.some((n) => n.technique === 'pm'),
+      };
+    });
+    bars.push({
+      index: barIndex,
+      ...(barNumber !== undefined ? { barNumber } : {}),
+      stepsPerBar,
+      ...(beats !== 4 ? { beats } : {}),
+      ...(bpm !== undefined ? { bpm } : {}),
+      ...(section ? { section } : {}),
+      columns,
+    });
   }
 
   return bars;
@@ -140,42 +216,78 @@ export function structuredBarsToTabBars(rawBars: readonly StructuredBarInput[]):
 
 const ASCII_STRING_PREFIXES = ['e', 'B', 'G', 'D', 'A', 'E'] as const;
 
-/** Renders `TabBar[]` back into clean, aligned 6-string ASCII guitar tablature (4 bars per system). */
+function isColumnPalmMuted(col: TabColumn): boolean {
+  return Boolean(col.isPalmMuted || col.notes.some((n) => n.technique === 'pm'));
+}
+
+/** Renders `TabBar[]` back into clean, aligned 6-string ASCII guitar tablature (4 bars per system, preserving P.M. spans). */
 export function barsToAsciiTab(bars: readonly TabBar[]): string {
   const systems: string[] = [];
   for (let start = 0; start < bars.length; start += 4) {
     const slice = bars.slice(start, start + 4);
-    const lines = ASCII_STRING_PREFIXES.map((prefix) => `${prefix}|`);
+    const systemHasPm = slice.some((b) => b.columns.some(isColumnPalmMuted));
+    let pmLine = 'PM|';
+    const lines = ASCII_STRING_PREFIXES.map((prefix) => `${prefix} |`);
 
     for (const bar of slice) {
-      for (const col of bar.columns) {
+      for (let cIdx = 0; cIdx < bar.columns.length; cIdx++) {
+        const col = bar.columns[cIdx]!;
+        if (systemHasPm) {
+          const curPm = isColumnPalmMuted(col);
+          const prevPm = cIdx > 0 && isColumnPalmMuted(bar.columns[cIdx - 1]!);
+          const nextPm = cIdx + 1 < bar.columns.length && isColumnPalmMuted(bar.columns[cIdx + 1]!);
+          if (curPm) {
+            pmLine += !prevPm ? (nextPm ? 'PM--' : 'PM  ') : nextPm ? '----' : '--- ';
+          } else {
+            pmLine += '    ';
+          }
+        }
         for (let s = 0; s < 6; s++) {
           const note = col.notes.find((n) => n.stringIndex === s);
           if (note) {
             const tech = note.technique && note.technique !== 'pm' ? note.technique : '';
-            const token = `${note.fret}${tech}`;
-            lines[s] += token.padEnd(3, '-');
+            const token = note.tied ? `(${note.fret})` : `${note.fret}${tech}`;
+            lines[s] += token.padEnd(4, '-');
           } else {
-            lines[s] += '---';
+            lines[s] += '----';
           }
         }
       }
+      if (systemHasPm) pmLine += '|';
       for (let s = 0; s < 6; s++) {
         lines[s] += '|';
       }
     }
 
-    systems.push(lines.join('\n'));
+    systems.push(systemHasPm ? [pmLine, ...lines].join('\n') : lines.join('\n'));
   }
   return systems.join('\n\n');
 }
 
-function readFretAt(line: string, col: number): { fret: number; technique?: TabNote['technique'] } | null {
+function readFretAt(
+  line: string,
+  col: number,
+): { fret: number; tied?: boolean; technique?: TabNote['technique'] } | null {
   const ch = line[col];
-  if (!ch || ch < '0' || ch > '9') return null;
-  // Skip second digit of a two-digit fret (already consumed at col - 1)
+  if (!ch) return null;
+
+  // Support parenthesized tied notes like `(7)` or `(12)`
+  if (ch === '(') {
+    const d1 = line[col + 1] ?? '';
+    if (d1 < '0' || d1 > '9') return null;
+    const d2 = line[col + 2] ?? '';
+    const isTwo = d2 >= '0' && d2 <= '9';
+    const close = line[col + (isTwo ? 3 : 2)] ?? '';
+    if (close !== ')') return null;
+    const fret = isTwo ? Number(`${d1}${d2}`) : Number(d1);
+    return Number.isFinite(fret) && fret >= 0 && fret <= 24 ? { fret, tied: true } : null;
+  }
+
+  if (ch < '0' || ch > '9') return null;
+  // Skip digits already consumed inside `(...)` or second digit of a two-digit fret
   const prev = col > 0 ? line[col - 1] : '';
-  if (prev && prev >= '0' && prev <= '9') return null;
+  const prev2 = col > 1 ? line[col - 2] : '';
+  if (prev === '(' || prev2 === '(' || (prev && prev >= '0' && prev <= '9')) return null;
 
   const next = line[col + 1] ?? '';
   const isTwoDigit = next >= '0' && next <= '9';
@@ -199,34 +311,78 @@ function readFretAt(line: string, col: number): { fret: number; technique?: TabN
   return { fret, technique };
 }
 
+const PM_LINE_RE = /^\s*(?:P\.?\s*M\.?)\s*(?:\|(.*)|([-._*\s|P.M]+))$/i;
+
+function isLikelyPmLine(line: string): boolean {
+  const trimmed = line.trim();
+  if (!trimmed) return false;
+  if (/^\s*PM\s*\|/i.test(line)) return true;
+  return /P\.?\s*M\.?/i.test(trimmed) && !isLikelyTabLine(line);
+}
+
+function splitPmSegments(pmLine: string, firstTabLine: string, barCount: number): string[] {
+  const pmPipeIdx = pmLine.indexOf('|');
+  if (pmPipeIdx >= 0) {
+    return pmLine
+      .slice(pmPipeIdx + 1)
+      .split('|')
+      .map((seg) => seg.trimEnd());
+  }
+  // Align un-piped "P.M.----  P.M.--" annotations to the first tab line's barline positions
+  const tabPipeIdx = firstTabLine.indexOf('|');
+  if (tabPipeIdx < 0) return Array.from({ length: barCount }, () => '');
+  const barBounds: Array<[number, number]> = [];
+  let start = tabPipeIdx + 1;
+  for (let i = start; i < firstTabLine.length; i++) {
+    if (firstTabLine[i] === '|') {
+      if (i - start >= 2) barBounds.push([start, i]);
+      start = i + 1;
+    }
+  }
+  return barBounds.map(([s, e]) => pmLine.slice(s, e));
+}
+
+function isCharColPalmMuted(pmSeg: string, col: number): boolean {
+  if (!pmSeg || col < 0 || col >= pmSeg.length) return false;
+  const ch = pmSeg[col]!;
+  return ch !== ' ' && ch !== '\t';
+}
+
 /**
  * Parses standard 6-string ASCII guitar tab text into structured bars, columns, and MIDI notes.
- * Works cleanly with multi-stanza tabs, barlines (`|`), chords/power chords, and two-digit frets.
+ * Works cleanly with multi-stanza tabs, barlines (`|`), chords/power chords, two-digit frets, and P.M. lines.
  */
 export function parseAsciiTabToBars(ascii: string): TabBar[] {
   const rawLines = ascii.replace(/\r\n/g, '\n').split('\n');
-  const groups: string[][] = [];
+  const groups: Array<{ lines: string[]; pmLine?: string }> = [];
   let current: string[] = [];
+  let pendingPmLine: string | undefined;
 
   for (const line of rawLines) {
     if (isLikelyTabLine(line)) {
       current.push(line);
       if (current.length === 6) {
-        groups.push(current);
+        groups.push({ lines: current, pmLine: pendingPmLine });
         current = [];
+        pendingPmLine = undefined;
       }
+    } else if (current.length === 0 && isLikelyPmLine(line)) {
+      pendingPmLine = PM_LINE_RE.test(line) ? line : line;
     } else if (current.length > 0 && line.trim() !== '') {
       // Non-tab text breaks an incomplete group
-      if (current.length >= 4) groups.push(current);
+      if (current.length >= 4) groups.push({ lines: current, pmLine: pendingPmLine });
       current = [];
+      pendingPmLine = isLikelyPmLine(line) ? line : undefined;
+    } else if (line.trim() === '' && current.length === 0) {
+      pendingPmLine = undefined;
     }
   }
-  if (current.length >= 4) groups.push(current);
+  if (current.length >= 4) groups.push({ lines: current, pmLine: pendingPmLine });
 
   const bars: TabBar[] = [];
 
   for (const group of groups) {
-    const parsedStrings = group.map((line, idx) => {
+    const parsedStrings = group.lines.map((line, idx) => {
       const m = STRING_LINE_RE.exec(line);
       const letter = m?.[1];
       const body = (m?.[2] ?? '').replace(/\|\*|\*\|/g, '|').replace(/\|:+|:+\|/g, '|').replace(/\|{2,}/g, '|');
@@ -240,16 +396,22 @@ export function parseAsciiTabToBars(ascii: string): TabBar[] {
     });
 
     const barCount = Math.max(...parsedStrings.map((s) => s.segments.length), 0);
+    const pmSegments = group.pmLine
+      ? splitPmSegments(group.pmLine, group.lines[0] ?? '', barCount)
+      : [];
+
     for (let b = 0; b < barCount; b++) {
       const segs = parsedStrings.map((s) => ({
         stringIndex: s.stringIndex,
         text: s.segments[b] ?? '',
       }));
+      const pmSeg = pmSegments[b] ?? '';
       const maxLen = Math.max(...segs.map((s) => s.text.length), 0);
       if (maxLen === 0) continue;
 
-      const rawEvents: { charCol: number; notes: TabNote[] }[] = [];
+      const rawEvents: { charCol: number; notes: TabNote[]; isPm: boolean }[] = [];
       for (let c = 0; c < maxLen; c++) {
+        const colIsPm = isCharColPalmMuted(pmSeg, c);
         const notes: TabNote[] = [];
         for (const s of segs) {
           const hit = readFretAt(s.text, c);
@@ -259,11 +421,12 @@ export function parseAsciiTabToBars(ascii: string): TabBar[] {
             stringIndex: s.stringIndex,
             fret: hit.fret,
             midiNote: openMidi + hit.fret,
-            technique: hit.technique,
+            ...(hit.tied ? { tied: true } : {}),
+            technique: hit.tied ? undefined : (hit.technique ?? (colIsPm ? 'pm' : undefined)),
           });
         }
         if (notes.length > 0) {
-          rawEvents.push({ charCol: c, notes });
+          rawEvents.push({ charCol: c, notes, isPm: colIsPm });
         }
       }
 
@@ -273,6 +436,7 @@ export function parseAsciiTabToBars(ascii: string): TabBar[] {
       const stepsPerBar = rawEvents.length > 8 ? 16 : 8;
       const barIndex = bars.length;
       const colMap = new Map<number, TabNote[]>();
+      const pmMap = new Map<number, boolean>();
 
       for (const ev of rawEvents) {
         let slot = Math.min(stepsPerBar - 1, Math.round((ev.charCol / Math.max(1, maxLen - 1)) * (stepsPerBar - 1)));
@@ -282,14 +446,29 @@ export function parseAsciiTabToBars(ascii: string): TabBar[] {
         }
         const existing = colMap.get(slot) ?? [];
         colMap.set(slot, [...existing, ...ev.notes]);
+        if (ev.isPm) pmMap.set(slot, true);
       }
 
-      const columns: TabColumn[] = Array.from({ length: stepsPerBar }, (_, stepInBar) => ({
-        id: `b${barIndex}-s${stepInBar}`,
-        barIndex,
-        stepInBar,
-        notes: colMap.get(stepInBar) ?? [],
-      }));
+      const activeSlots = Array.from(colMap.keys()).sort((a, b) => a - b);
+      for (let idx = 0; idx < activeSlots.length; idx++) {
+        const slot = activeSlots[idx]!;
+        const nextSlot = activeSlots[idx + 1] ?? stepsPerBar;
+        const dur = Math.max(1, nextSlot - slot);
+        for (const n of colMap.get(slot)!) {
+          if (n.durationSteps === undefined) n.durationSteps = dur;
+        }
+      }
+
+      const columns: TabColumn[] = Array.from({ length: stepsPerBar }, (_, stepInBar) => {
+        const notes = colMap.get(stepInBar) ?? [];
+        return {
+          id: `b${barIndex}-s${stepInBar}`,
+          barIndex,
+          stepInBar,
+          notes,
+          isPalmMuted: Boolean(pmMap.get(stepInBar) || notes.some((n) => n.technique === 'pm')),
+        };
+      });
 
       bars.push({ index: barIndex, stepsPerBar, columns });
     }

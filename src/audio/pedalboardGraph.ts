@@ -37,17 +37,29 @@ function makeClippingCurve(drive: number, asymmetry = 0.15, hardClip = false): F
   return curve;
 }
 
+export interface GuitarPluckOptions {
+  durationSec?: number;
+  palmMuted?: boolean;
+  legato?: boolean;
+}
+
 /**
  * Generates a realistic electric-guitar DI plucked-string buffer tuned to concert pitch
- * with fractional-delay waveguide synthesis, smooth plucked string displacement,
- * magnetic pickup comb & RLC resonant voicing, and NAM-calibrated DI output level.
+ * with fractional-delay waveguide synthesis, distinct open vs physical palm-mute damping,
+ * crisp steel-string pick transient, magnetic pickup comb & RLC resonance, and NAM-calibrated DI level.
  */
 export function synthesizeGuitarPluckBuffer(
   ctx: AudioContext,
   midiNote: number,
   pickup: GuitarPickupId,
-  durationSec = 1.8,
+  optsOrDuration: number | GuitarPluckOptions = 1.8,
 ): AudioBuffer {
+  const opts: GuitarPluckOptions =
+    typeof optsOrDuration === 'number' ? { durationSec: optsOrDuration } : optsOrDuration;
+  const palmMuted = Boolean(opts.palmMuted);
+  const legato = Boolean(opts.legato) && !palmMuted;
+  const durationSec = palmMuted ? Math.min(opts.durationSec ?? 0.35, 0.38) : (opts.durationSec ?? 1.8);
+
   const sr = ctx.sampleRate;
   const freq = midiToHz(midiNote);
   const length = Math.max(2048, Math.floor(sr * durationSec));
@@ -61,44 +73,63 @@ export function synthesizeGuitarPluckBuffer(
   const bufSize = intPeriod + 4;
   const ring = new Float32Array(bufSize);
 
-  // Realistic guitar string pluck excitation:
-  // Blend a smooth triangular pluck shape (fundamental + natural odd/even string harmonics)
-  // with band-limited plectrum noise so it sounds like a real steel string, not raw white noise.
-  const pluckRatio = pickup === 'humbucker-bridge' ? 0.17 : pickup === 'single-coil' ? 0.22 : 0.30;
+  // Bridge-side pluck geometry gives bright steel-string upper harmonics required by NAM amps
+  const pluckRatio = pickup === 'humbucker-bridge' ? 0.12 : pickup === 'single-coil' ? 0.17 : 0.24;
   const pickIndex = Math.max(1, Math.min(intPeriod - 1, Math.round(intPeriod * pluckRatio)));
   const excitation = new Float32Array(intPeriod);
   let noiseLp = 0;
-  const noiseBright = pickup === 'humbucker-neck' ? 0.24 : pickup === 'single-coil' ? 0.45 : 0.36;
+  let noisePrev = 0;
+  const noiseMix = legato ? 0.08 : palmMuted ? 0.32 : 0.34;
 
   for (let i = 0; i < intPeriod; i++) {
-    // Triangular plucked displacement wave
     const tri =
       i <= pickIndex
         ? i / pickIndex
         : (intPeriod - i) / Math.max(1, intPeriod - pickIndex);
     const centeredTri = tri * 2 - 1;
-    // Soft band-limited plectrum texture
+    // High-passed crisp steel-string plectrum texture (removes low-end noise mud)
     const white = Math.random() * 2 - 1;
-    noiseLp = noiseLp + noiseBright * (white - noiseLp);
-    excitation[i] = centeredTri * 0.78 + noiseLp * 0.22;
+    const hpWhite = white - 0.65 * noisePrev;
+    noisePrev = white;
+    noiseLp = noiseLp + 0.62 * (hpWhite - noiseLp);
+    excitation[i] = centeredTri * (1 - noiseMix) + noiseLp * noiseMix;
   }
 
   // Magnetic pickup position comb filter (simulates where pickup coils sense the vibrating string)
-  const pickupPos = pickup === 'humbucker-bridge' ? 0.11 : pickup === 'single-coil' ? 0.19 : 0.27;
+  const pickupPos = pickup === 'humbucker-bridge' ? 0.11 : pickup === 'single-coil' ? 0.18 : 0.26;
   const pickupDelay = Math.max(1, Math.round(intPeriod * pickupPos));
   for (let i = 0; i < intPeriod; i++) {
     const delayed = excitation[(i - pickupDelay + intPeriod) % intPeriod]!;
-    ring[i] = excitation[i]! - delayed * 0.55;
+    ring[i] = excitation[i]! - delayed * 0.62;
   }
 
-  // Frequency-dependent string damping: high overtones decay warmly while fundamental sustains
-  const decayFactor = midiNote < 48 ? 0.9978 : midiNote < 60 ? 0.9968 : 0.9952;
-  const dampAlpha = pickup === 'humbucker-neck' ? 0.34 : pickup === 'humbucker-bridge' ? 0.46 : 0.52;
+  // Pitch-normalized per-period decay: tight percussive bridge choke for palm mutes vs natural sustain for open notes
+  const targetDecaySec = palmMuted
+    ? midiNote < 48
+      ? 0.13
+      : 0.10
+    : midiNote < 48
+      ? 2.2
+      : midiNote < 62
+        ? 1.7
+        : 1.3;
+  const decayFactor = Math.max(
+    0.86,
+    Math.min(0.9988, Math.pow(palmMuted ? 0.012 : 0.02, exactPeriod / (sr * targetDecaySec))),
+  );
+  // Open strings keep rich 2-5 kHz harmonic bite; palm mutes heavily damp upper overtones inside the loop
+  const dampAlpha = palmMuted
+    ? 0.24
+    : pickup === 'humbucker-neck'
+      ? 0.56
+      : pickup === 'humbucker-bridge'
+        ? 0.76
+        : 0.82;
 
-  // 2nd-order RLC magnetic pickup resonant low-pass filter (gives unmistakable electric guitar DI voice!)
+  // 2nd-order RLC magnetic pickup resonant low-pass filter
   const pickupResHz =
-    pickup === 'single-coil' ? 3700 : pickup === 'humbucker-bridge' ? 2750 : 2100;
-  const pickupQ = pickup === 'single-coil' ? 2.1 : pickup === 'humbucker-bridge' ? 1.85 : 1.45;
+    pickup === 'single-coil' ? 4100 : pickup === 'humbucker-bridge' ? 3100 : 2400;
+  const pickupQ = pickup === 'single-coil' ? 2.2 : pickup === 'humbucker-bridge' ? 1.9 : 1.5;
   const w0 = (2 * Math.PI * pickupResHz) / sr;
   const cosW0 = Math.cos(w0);
   const alpha = Math.sin(w0) / (2 * pickupQ);
@@ -114,30 +145,46 @@ export function synthesizeGuitarPluckBuffer(
   const na1 = a1 / a0;
   const na2 = a2 / a0;
 
+  // Pre-NAM high-pass filter coefficient (~85 Hz open, ~105 Hz palm mute) to prevent sub-bass mud
+  const hpHz = palmMuted ? 105 : 85;
+  const hpCoeff = Math.exp((-2 * Math.PI * hpHz) / sr);
+
+  const pickBurstSamples = Math.floor(sr * (palmMuted ? 0.007 : 0.0045));
+  const pickBurstGain = legato ? 0.02 : palmMuted ? 0.26 : 0.14;
+
   let writePtr = 0;
   let lpPrev = 0;
+  let pickPrev = 0;
+  let pickLp = 0;
   let x1 = 0;
   let x2 = 0;
   let y1 = 0;
   let y2 = 0;
-  let dcX = 0;
-  let dcY = 0;
+  let hpX = 0;
+  let hpY = 0;
 
   for (let i = 0; i < length; i++) {
-    // Fractional linear interpolation read from waveguide delay line
     const readA = (writePtr - intPeriod + bufSize) % bufSize;
     const readB = (writePtr - intPeriod - 1 + bufSize) % bufSize;
     const delayedSample = ring[readA]! * (1 - frac) + ring[readB]! * frac;
 
-    // One-pole string damping filter inside feedback loop
     const damped = decayFactor * (dampAlpha * delayedSample + (1 - dampAlpha) * lpPrev);
     lpPrev = damped;
     ring[writePtr] = damped;
     writePtr = (writePtr + 1) % bufSize;
 
-    // Subtle plectrum attack in first 3 ms
-    const attackEnv = i < sr * 0.003 ? 1 - i / (sr * 0.003) : 0;
-    const rawString = delayedSample + attackEnv * (Math.random() * 2 - 1) * 0.06;
+    // Band-limited plectrum attack click (gives unmistakable metal palm-mute "chug" & pick definition)
+    let pickClick = 0;
+    if (i < pickBurstSamples) {
+      const env = 1 - i / pickBurstSamples;
+      const w = Math.random() * 2 - 1;
+      const hp = w - 0.72 * pickPrev;
+      pickPrev = w;
+      pickLp = pickLp + 0.48 * (hp - pickLp);
+      pickClick = pickLp * env * env * pickBurstGain;
+    }
+
+    const rawString = delayedSample + pickClick;
 
     // Magnetic pickup RLC biquad coloration
     const picked = nb0 * rawString + nb1 * x1 + nb2 * x2 - na1 * y1 - na2 * y2;
@@ -146,19 +193,19 @@ export function synthesizeGuitarPluckBuffer(
     y2 = y1;
     y1 = picked;
 
-    // DC blocker
-    dcY = picked - dcX + 0.995 * dcY;
-    dcX = picked;
-    out[i] = dcY;
+    // Tight high-pass / DC blocker
+    hpY = hpCoeff * (hpY + picked - hpX);
+    hpX = picked;
+    out[i] = hpY;
   }
 
-  // Calibrate to realistic electric guitar DI level for NAM (~0.24 single-coil, ~0.32 humbucker peak)
+  // Calibrate to authentic electric guitar DI level for NAM (-15 to -12 dBFS peak)
   let peak = 0;
   for (let i = 0; i < length; i++) {
     const a = Math.abs(out[i]!);
     if (a > peak) peak = a;
   }
-  const targetPeak = pickup === 'single-coil' ? 0.24 : 0.32;
+  const targetPeak = palmMuted ? 0.25 : pickup === 'single-coil' ? 0.19 : 0.23;
   if (peak > 1e-4) {
     const scale = targetPeak / peak;
     for (let i = 0; i < length; i++) out[i] = out[i]! * scale;
@@ -228,29 +275,29 @@ function buildPedalNodes(ctx: AudioContext, pedal: PedalInstance): NodeChainPair
     }
 
     case 'ts808': {
-      const drive = (p.drive ?? 35) / 100;
-      const tone = (p.tone ?? 60) / 100;
-      const level = (p.level ?? 75) / 100;
+      const drive = (p.drive ?? 25) / 100;
+      const tone = (p.tone ?? 65) / 100;
+      const level = (p.level ?? 70) / 100;
 
-      // Iconic TS808 low-cut + 720 Hz mid-hump before soft clipping
+      // Iconic TS808 low-cut + mid-focus tighten before NAM (clean tightener at low drive, warm clip at high drive)
       const hp = ctx.createBiquadFilter();
       hp.type = 'highpass';
-      hp.frequency.value = 160;
+      hp.frequency.value = 210;
       const midHump = ctx.createBiquadFilter();
       midHump.type = 'peaking';
-      midHump.frequency.value = 740;
+      midHump.frequency.value = 780;
       midHump.Q.value = 1.1;
-      midHump.gain.value = 4.5 + drive * 3.5;
+      midHump.gain.value = 3.5 + drive * 3.0;
       const preGain = ctx.createGain();
-      preGain.gain.value = 1.2 + drive * 3.8;
+      preGain.gain.value = 1.0 + drive * 2.6;
       const shaper = ctx.createWaveShaper();
-      shaper.curve = makeClippingCurve(2.2 + drive * 9.5, 0.08, false);
+      shaper.curve = makeClippingCurve(0.8 + drive * 8.5, 0.08, false);
       shaper.oversample = '2x';
       const toneLp = ctx.createBiquadFilter();
       toneLp.type = 'lowpass';
-      toneLp.frequency.value = 1800 + tone * 4600;
+      toneLp.frequency.value = 2400 + tone * 5200;
       const out = ctx.createGain();
-      out.gain.value = 0.55 + level * 1.35;
+      out.gain.value = 0.55 + level * 0.72;
 
       hp.connect(midHump);
       midHump.connect(preGain);
@@ -539,7 +586,31 @@ function buildNamPostEqAndCabNodes(
     const conv = ctx.createConvolver();
     conv.normalize = true;
     conv.buffer = decodedIrBuffer;
-    nodes.push(conv);
+
+    // Studio cab-mic cleanup: remove sub-85 Hz rumble & 260 Hz cab boxiness, lift 2.9 kHz pick definition
+    const cabHp = ctx.createBiquadFilter();
+    cabHp.type = 'highpass';
+    cabHp.frequency.value = 85;
+    cabHp.Q.value = 0.71;
+
+    const mudCut = ctx.createBiquadFilter();
+    mudCut.type = 'peaking';
+    mudCut.frequency.value = 260;
+    mudCut.Q.value = 1.1;
+    mudCut.gain.value = -2.6;
+
+    const presence = ctx.createBiquadFilter();
+    presence.type = 'peaking';
+    presence.frequency.value = 2900;
+    presence.Q.value = 0.85;
+    presence.gain.value = 2.0;
+
+    const cabLp = ctx.createBiquadFilter();
+    cabLp.type = 'lowpass';
+    cabLp.frequency.value = 8400;
+    cabLp.Q.value = 0.71;
+
+    nodes.push(conv, cabHp, mudCut, presence, cabLp);
   } else if (nam.cabEnabled) {
     // Gentle safety rolloff while the .wav cabinet IR decodes asynchronously
     const safetyLp = ctx.createBiquadFilter();

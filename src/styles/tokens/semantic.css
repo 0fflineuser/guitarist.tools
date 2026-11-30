@@ -145,6 +145,5 @@
 
     --focus-ring: var(--accent-primary);
     accent-color: var(--accent-primary);
-    scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
   }
 }

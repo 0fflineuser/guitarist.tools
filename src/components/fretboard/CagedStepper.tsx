@@ -52,6 +52,7 @@ export function CagedStepper({ config, autoListen = false, onAllShapesCompleted 
     const canonical = matchPlayedMidiToShape(midi, targetMidiSet);
     if (canonical === null) return;
 
+    // Lock in a played note after 18ms (~2 consecutive 100Hz AM4 CoreAudio frames)
     const timerId = window.setTimeout(() => {
       setPlayedMidi((prev) => {
         if (prev.has(midi) && prev.has(canonical)) return prev;
@@ -75,7 +76,7 @@ export function CagedStepper({ config, autoListen = false, onAllShapesCompleted 
         }
         return next;
       });
-    }, 35);
+    }, 18);
 
     return () => window.clearTimeout(timerId);
   }, [listenEnabled, pitch.midiNote, targetMidiSet, autoAdvance, activeShape, shapes.length]);
@@ -198,9 +199,10 @@ export function CagedStepper({ config, autoListen = false, onAllShapesCompleted 
 
           {listenEnabled && (
             <>
+              {pitch.driverLabel && <Badge tone="neutral">{pitch.driverLabel}</Badge>}
               <Badge tone={pitch.noteName ? (liveIsWrong ? 'danger' : 'success') : 'neutral'}>
                 {pitch.noteName
-                  ? `Playing ${pitch.noteName} (${pitch.frequency} Hz) · ${liveIsWrong ? 'Outside Shape' : 'In Shape ✓'}`
+                  ? `Playing ${pitch.noteName} (${pitch.frequency.toFixed(1)} Hz) · ${liveIsWrong ? 'Outside Shape' : 'In Shape ✓'}`
                   : 'Play a note on your guitar…'}
               </Badge>
               <Badge tone={playedCanonical.size >= targetMidiSet.size ? 'success' : 'accent'}>

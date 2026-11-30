@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { TabBar, TabColumn, TabNote } from '../../domain/tabModel';
+import type { TabBar, TabColumn } from '../../domain/tabModel';
 import {
   normalizeLoopRange,
   type TabLoopRange,
@@ -9,6 +9,7 @@ import styles from './TabPlayer.module.css';
 
 const STRING_LABELS = ['e', 'B', 'G', 'D', 'A', 'E'] as const;
 const BARS_PER_SYSTEM = 4;
+const LOOP_DRAG_THRESHOLD_PX = 6;
 
 interface TabSheetViewProps {
   bars: readonly TabBar[];
@@ -20,7 +21,6 @@ interface TabSheetViewProps {
   isPlaying: boolean;
   onLoopRangeChange: (next: TabLoopRange) => void;
   onJumpToPos: (pos: TabPos) => void;
-  onPreviewNote: (note: TabNote) => void;
 }
 
 interface CachedMeasureBox {
@@ -77,30 +77,62 @@ function getBarLoopSlice(
   return [s, e];
 }
 
-/** Renders authentic beamed eighth/sixteenth rhythm stems & flags below each measure (UG engraved style). */
+/**
+ * Renders duration-accurate beamed 16th/8th/quarter/half/whole rhythm stems & flags
+ * below each measure (Guitar Pro / Ultimate Guitar engraved style).
+ */
 const MeasureRhythmSvg = memo(function MeasureRhythmSvg({
   columns,
   stepsPerBar,
+  beats = 4,
 }: {
   columns: readonly TabColumn[];
   stepsPerBar: number;
+  beats?: number;
 }) {
   const n = Math.max(1, columns.length);
   const viewW = n * 24;
   const viewH = 22;
-  const beatSteps = Math.max(1, Math.round(stepsPerBar / 4));
-  const isSixteenthGrid = stepsPerBar >= 16;
+  const sixteenthsPerStep = (beats * 4) / Math.max(1, stepsPerBar);
+  const beatSteps = Math.max(1, stepsPerBar / Math.max(1, beats));
 
-  const beatGroups: number[][] = [];
-  for (let b = 0; b < 4; b++) {
-    const start = b * beatSteps;
-    const end = Math.min(n, start + beatSteps);
-    const activeSteps: number[] = [];
-    for (let s = start; s < end; s++) {
-      if ((columns[s]?.notes.length ?? 0) > 0) activeSteps.push(s);
-    }
-    if (activeSteps.length > 0) beatGroups.push(activeSteps);
+  // Build normalized note events with duration in 16th-note units (1=16th, 2=8th, 4=quarter, 8=half, 16=whole)
+  const events: Array<{ step: number; sixteenths: number }> = [];
+  for (let i = 0; i < columns.length; i++) {
+    const col = columns[i]!;
+    if (col.notes.length === 0) continue;
+    const minDurSteps = col.notes.reduce(
+      (acc, note) => Math.min(acc, note.durationSteps ?? 1),
+      Infinity,
+    );
+    events.push({ step: i, sixteenths: Math.max(1, minDurSteps) * sixteenthsPerStep });
   }
+
+  // Group beamable notes (8ths & 16ths: sixteenths <= 2.5) by beat (or half-bar for pure 8th-note bars)
+  const isPureEighthBar = events.every((e) => e.sixteenths >= 1.8 && e.sixteenths <= 2.5);
+  const groupSpanSteps = isPureEighthBar && beats === 4 ? beatSteps * 2 : beatSteps;
+  const beamGroups: Array<Array<{ step: number; sixteenths: number }>> = [];
+  let curGroup: Array<{ step: number; sixteenths: number }> = [];
+  let curBucket = -1;
+
+  for (const ev of events) {
+    if (ev.sixteenths > 2.5) {
+      if (curGroup.length > 0) {
+        beamGroups.push(curGroup);
+        curGroup = [];
+      }
+      curBucket = -1;
+      continue;
+    }
+    const bucket = Math.floor(ev.step / groupSpanSteps);
+    if (curGroup.length > 0 && bucket !== curBucket) {
+      beamGroups.push(curGroup);
+      curGroup = [];
+    }
+    curBucket = bucket;
+    curGroup.push(ev);
+  }
+  if (curGroup.length > 0) beamGroups.push(curGroup);
 
   return (
     <svg
@@ -109,14 +141,17 @@ const MeasureRhythmSvg = memo(function MeasureRhythmSvg({
       preserveAspectRatio="none"
       aria-hidden="true"
     >
-      {columns.map((col, idx) => {
-        if (col.notes.length === 0) return null;
-        const x = idx * 24 + 12;
+      {events.map((ev) => {
+        // Whole notes (>= 14 sixteenths) have no stem
+        if (ev.sixteenths >= 14) return null;
+        const x = ev.step * 24 + 12;
+        // Half notes (>= 7 sixteenths) get a classic shorter stem
+        const yTop = ev.sixteenths >= 7 ? 8 : 2;
         return (
           <line
-            key={col.id}
+            key={ev.step}
             x1={x}
-            y1={2}
+            y1={yTop}
             x2={x}
             y2={18}
             stroke="currentColor"
@@ -124,33 +159,75 @@ const MeasureRhythmSvg = memo(function MeasureRhythmSvg({
           />
         );
       })}
-      {beatGroups.map((group, gIdx) => {
+
+      {beamGroups.map((group, gIdx) => {
         if (group.length >= 2) {
-          const x1 = group[0]! * 24 + 12;
-          const x2 = group[group.length - 1]! * 24 + 12;
+          const x1 = group[0]!.step * 24 + 12;
+          const x2 = group[group.length - 1]!.step * 24 + 12;
+
+          // Compute exact secondary 16th-beam segments ONLY across consecutive 16th notes
+          const sixteenthSegments: Array<[number, number]> = [];
+          let segStart = -1;
+          for (let i = 0; i < group.length; i++) {
+            const is16th = group[i]!.sixteenths <= 1.25;
+            if (is16th) {
+              if (segStart < 0) segStart = i;
+            } else if (segStart >= 0) {
+              const sx1 = group[segStart]!.step * 24 + 12;
+              const sx2 =
+                i - 1 > segStart
+                  ? group[i - 1]!.step * 24 + 12
+                  : sx1 + 10; // partial 16th beam stub
+              sixteenthSegments.push([sx1, sx2]);
+              segStart = -1;
+            }
+          }
+          if (segStart >= 0) {
+            const lastIdx = group.length - 1;
+            const sx2 = group[lastIdx]!.step * 24 + 12;
+            const sx1 = lastIdx > segStart ? group[segStart]!.step * 24 + 12 : sx2 - 10;
+            sixteenthSegments.push([sx1, sx2]);
+          }
+
           return (
             <g key={gIdx}>
               <line x1={x1} y1={18} x2={x2} y2={18} stroke="currentColor" strokeWidth={2.6} />
-              {isSixteenthGrid && group.length >= 3 && (
-                <line x1={x1} y1={14} x2={x2} y2={14} stroke="currentColor" strokeWidth={2.0} />
-              )}
+              {sixteenthSegments.map(([sx1, sx2], sIdx) => (
+                <line
+                  key={sIdx}
+                  x1={sx1}
+                  y1={14}
+                  x2={sx2}
+                  y2={14}
+                  stroke="currentColor"
+                  strokeWidth={2.0}
+                />
+              ))}
             </g>
           );
         }
-        const s = group[0]!;
-        if (s % beatSteps !== 0) {
-          const x = s * 24 + 12;
-          return (
+
+        // Single isolated eighth or sixteenth flag
+        const single = group[0]!;
+        const x = single.step * 24 + 12;
+        return (
+          <g key={gIdx}>
             <path
-              key={gIdx}
               d={`M ${x} 18 Q ${x + 7} 15 ${x + 5} 9`}
               fill="none"
               stroke="currentColor"
               strokeWidth={1.5}
             />
-          );
-        }
-        return null;
+            {single.sixteenths <= 1.25 && (
+              <path
+                d={`M ${x} 14 Q ${x + 7} 11 ${x + 5} 5`}
+                fill="none"
+                stroke="currentColor"
+                strokeWidth={1.4}
+              />
+            )}
+          </g>
+        );
       })}
     </svg>
   );
@@ -180,10 +257,10 @@ const MeasureArticulationRow = memo(function MeasureArticulationRow({
         return (
           <div key={col.id} className={styles.articulationCell}>
             {bend && (
-              <svg className={styles.bendSvg} viewBox="0 0 22 24">
+              <svg className={styles.bendSvg} viewBox="0 -4 22 28">
                 <path d="M 4 23 Q 15 22 15 7" fill="none" stroke="currentColor" strokeWidth="1.4" />
                 <path d="M 12 10 L 15 5 L 18 10" fill="none" stroke="currentColor" strokeWidth="1.4" />
-                <text x="15" y="4" textAnchor="middle" fontSize="6.5" fill="currentColor">
+                <text x="15" y="3" textAnchor="middle" fontSize="6.5" fill="currentColor">
                   1
                 </text>
               </svg>
@@ -206,8 +283,86 @@ const MeasureArticulationRow = memo(function MeasureArticulationRow({
   );
 });
 
+/** Draws authentic curved Guitar Pro tie arcs for intra-bar and cross-barline sustained notes `(7)`. */
+const MeasureTieArcsSvg = memo(function MeasureTieArcsSvg({
+  bar,
+  nextBarFirstCol,
+}: {
+  bar: TabBar;
+  nextBarFirstCol?: TabColumn;
+}) {
+  const n = Math.max(1, bar.columns.length);
+  const viewW = n * 24;
+  const viewH = 120; // 6 strings × 20 units each (centers at 10, 30, 50, 70, 90, 110)
+  const paths: string[] = [];
+
+  for (let s = 0; s < 6; s++) {
+    const y = s * 20 + 6;
+    for (let i = 0; i < bar.columns.length; i++) {
+      const note = bar.columns[i]!.notes.find((nt) => nt.stringIndex === s);
+      if (!note) continue;
+      const x1 = i * 24 + 12;
+
+      // Incoming tie from previous bar into step 0
+      if (i === 0 && note.tied) {
+        paths.push(`M 0 ${y - 2} Q ${(x1 - 5) / 2} ${y - 9} ${Math.max(2, x1 - 6)} ${y}`);
+      }
+
+      // Look for next note on this same string inside this bar
+      let nextInBarIdx = -1;
+      for (let j = i + 1; j < bar.columns.length; j++) {
+        if (bar.columns[j]!.notes.some((nt) => nt.stringIndex === s)) {
+          nextInBarIdx = j;
+          break;
+        }
+      }
+
+      if (nextInBarIdx >= 0) {
+        const nextNote = bar.columns[nextInBarIdx]!.notes.find((nt) => nt.stringIndex === s);
+        if (nextNote?.tied && nextNote.fret === note.fret) {
+          const x2 = nextInBarIdx * 24 + 12;
+          const midX = (x1 + x2) / 2;
+          paths.push(`M ${x1 + 5} ${y} Q ${midX} ${y - 10} ${x2 - 5} ${y}`);
+        }
+      } else if (nextBarFirstCol) {
+        // Outgoing cross-barline tie into next bar step 0
+        const nextBarNote = nextBarFirstCol.notes.find(
+          (nt) => nt.stringIndex === s && nt.tied && nt.fret === note.fret,
+        );
+        if (nextBarNote) {
+          const midX = (x1 + 5 + viewW) / 2;
+          paths.push(`M ${x1 + 5} ${y} Q ${midX} ${y - 10} ${viewW} ${y - 2}`);
+        }
+      }
+    }
+  }
+
+  if (paths.length === 0) return null;
+
+  return (
+    <svg
+      className={styles.tieArcsSvg}
+      viewBox={`0 0 ${viewW} ${viewH}`}
+      preserveAspectRatio="none"
+      aria-hidden="true"
+    >
+      {paths.map((d, idx) => (
+        <path
+          key={idx}
+          d={d}
+          fill="none"
+          stroke="currentColor"
+          strokeWidth={1.35}
+          strokeLinecap="round"
+        />
+      ))}
+    </svg>
+  );
+});
+
 interface MemoMeasureProps {
   bar: TabBar;
+  nextBarFirstCol?: TabColumn;
   isLastBarOfSong: boolean;
   systemHasArticulations: boolean;
   activeStep: number;
@@ -218,10 +373,9 @@ interface MemoMeasureProps {
   hasLoopEndHandle: boolean;
   barMatchStates: string;
   isPlaying: boolean;
-  onStartNewDrag: (pos: TabPos) => void;
+  onStartNewDrag: (pos: TabPos, clientX: number, clientY: number) => void;
   onStartResizeDrag: (edge: 'start' | 'end') => void;
   onJumpToPos: (pos: TabPos) => void;
-  onPreviewNote: (note: TabNote) => void;
 }
 
 /**
@@ -230,6 +384,7 @@ interface MemoMeasureProps {
  */
 const TabMeasureView = memo(function TabMeasureView({
   bar,
+  nextBarFirstCol,
   isLastBarOfSong,
   systemHasArticulations,
   activeStep,
@@ -243,12 +398,27 @@ const TabMeasureView = memo(function TabMeasureView({
   onStartNewDrag,
   onStartResizeDrag,
   onJumpToPos,
-  onPreviewNote,
 }: MemoMeasureProps) {
-  const hasPalmMutes = useMemo(
-    () => bar.columns.some((c) => c.notes.some((n) => n.technique === 'pm')),
-    [bar.columns],
-  );
+  const pmSpans = useMemo(() => {
+    const spans: Array<{ start: number; end: number }> = [];
+    let spanStart = -1;
+    let spanEnd = -1;
+    for (let i = 0; i < bar.columns.length; i++) {
+      const col = bar.columns[i]!;
+      if (col.notes.length === 0) continue;
+      const muted = Boolean(col.isPalmMuted || col.notes.some((n) => n.technique === 'pm'));
+      if (muted) {
+        if (spanStart < 0) spanStart = i;
+        spanEnd = i;
+      } else if (spanStart >= 0) {
+        spans.push({ start: spanStart, end: spanEnd });
+        spanStart = -1;
+        spanEnd = -1;
+      }
+    }
+    if (spanStart >= 0) spans.push({ start: spanStart, end: spanEnd });
+    return spans;
+  }, [bar.columns]);
   const colGridStyle = useMemo(
     () => ({ gridTemplateColumns: `repeat(${bar.columns.length}, minmax(0, 1fr))` }),
     [bar.columns.length],
@@ -264,11 +434,20 @@ const TabMeasureView = memo(function TabMeasureView({
           className={`${styles.measureNumBtn} mono-tabular`}
           onClick={() => onJumpToPos({ bar: bar.index, step: 0 })}
           title={
-            isPlaying ? `Jump playback to measure ${bar.index + 1}` : `Start from measure ${bar.index + 1}`
+            isPlaying
+              ? `Jump playback to measure ${bar.barNumber ?? bar.index + 1}`
+              : `Move cursor to measure ${bar.barNumber ?? bar.index + 1}`
           }
         >
-          {bar.index + 1}
+          {bar.barNumber ?? bar.index + 1}
         </button>
+        {(bar.section || bar.bpm) && (
+          <span className={styles.measureSectionTag}>
+            {bar.section ?? ''}
+            {bar.section && bar.bpm ? ' · ' : ''}
+            {bar.bpm ? `♩=${bar.bpm}` : ''}
+          </span>
+        )}
         <MeasureArticulationRow columns={bar.columns} />
       </div>
 
@@ -277,6 +456,7 @@ const TabMeasureView = memo(function TabMeasureView({
         data-measure-bar={bar.index}
         data-measure-steps={bar.columns.length}
       >
+        <MeasureTieArcsSvg bar={bar} nextBarFirstCol={nextBarFirstCol} />
         <div className={styles.columnOverlayGrid} style={colGridStyle}>
           {bar.columns.map((col, idx) => {
             const isActiveCol = activeStep === col.stepInBar;
@@ -290,7 +470,7 @@ const TabMeasureView = memo(function TabMeasureView({
                 key={col.id}
                 className={[
                   styles.colLane,
-                  loopEnabled ? styles.colLaneInteractive : '',
+                  loopEnabled ? styles.colLaneLoopMode : '',
                   inLoop ? styles.colLaneLooped : '',
                   isActiveCol ? styles.colLaneActive : '',
                   matchChar === 'h' ? styles.colLaneHit : '',
@@ -298,10 +478,20 @@ const TabMeasureView = memo(function TabMeasureView({
                 ]
                   .filter(Boolean)
                   .join(' ')}
+                title={
+                  loopEnabled
+                    ? `Bar ${bar.index + 1}.${col.stepInBar + 1} — ${isPlaying ? 'click to jump playback' : 'click to move cursor'}, drag to set loop`
+                    : `Bar ${bar.index + 1}.${col.stepInBar + 1} — ${isPlaying ? 'click to jump playback here' : 'click to move cursor here'}`
+                }
                 onPointerDown={(e) => {
-                  if (!loopEnabled) return;
+                  if (e.button !== 0 || !loopEnabled) return;
                   e.preventDefault();
-                  onStartNewDrag({ bar: bar.index, step: col.stepInBar });
+                  onStartNewDrag({ bar: bar.index, step: col.stepInBar }, e.clientX, e.clientY);
+                }}
+                onClick={() => {
+                  if (!loopEnabled) {
+                    onJumpToPos({ bar: bar.index, step: col.stepInBar });
+                  }
                 }}
               >
                 {isLoopStart && (
@@ -345,23 +535,21 @@ const TabMeasureView = memo(function TabMeasureView({
                 return (
                   <div key={col.id} className={styles.noteSlot}>
                     {note && (
-                      <button
-                        type="button"
+                      <span
                         className={[
                           styles.engravedFret,
                           'mono-tabular',
+                          note.tied ? styles.fretTied : '',
                           isActiveCol ? styles.fretActive : '',
                           matchChar === 'h' ? styles.fretHit : '',
                           matchChar === 'm' ? styles.fretMiss : '',
                         ]
                           .filter(Boolean)
                           .join(' ')}
-                        onClick={() => onPreviewNote(note)}
-                        title={`String ${sIdx + 1} (${strLabel}), Fret ${note.fret} — click to preview`}
                       >
-                        {note.fret}
-                        {note.technique === 's' ? '/' : ''}
-                      </button>
+                        {note.tied ? `(${note.fret})` : note.fret}
+                        {!note.tied && note.technique === 's' ? '/' : ''}
+                      </span>
                     )}
                   </div>
                 );
@@ -372,11 +560,19 @@ const TabMeasureView = memo(function TabMeasureView({
       </div>
 
       <div className={styles.measureFooter}>
-        <MeasureRhythmSvg columns={bar.columns} stepsPerBar={bar.stepsPerBar} />
-        {hasPalmMutes && (
-          <div className={`${styles.pmRail} mono-tabular`} aria-label="Palm muted">
-            <span>P.M.</span>
-            <span className={styles.pmDashLine} />
+        <MeasureRhythmSvg columns={bar.columns} stepsPerBar={bar.stepsPerBar} beats={bar.beats} />
+        {pmSpans.length > 0 && (
+          <div className={styles.pmGrid} style={colGridStyle} aria-label="Palm muted spans">
+            {pmSpans.map((span) => (
+              <div
+                key={`${span.start}-${span.end}`}
+                className={`${styles.pmRail} ${span.start === span.end ? styles.pmRailSingle : ''} mono-tabular`}
+                style={{ gridColumn: `${span.start + 1} / ${span.end + 2}` }}
+              >
+                <span>P.M.</span>
+                {span.end > span.start && <span className={styles.pmDashLine} />}
+              </div>
+            ))}
           </div>
         )}
       </div>
@@ -399,19 +595,21 @@ export function TabSheetView({
   isPlaying,
   onLoopRangeChange,
   onJumpToPos,
-  onPreviewNote,
 }: TabSheetViewProps) {
   const sheetRef = useRef<HTMLDivElement | null>(null);
   const activeSystemRef = useRef<HTMLDivElement | null>(null);
 
-  // Drag state kept local to TabSheetView so TabPlayer & audio engine never re-render per frame
+  // Pointer & drag state kept local to TabSheetView so TabPlayer & audio engine never re-render per frame
   const dragAnchorRef = useRef<TabPos | null>(null);
+  const pointerDownOriginRef = useRef<{ x: number; y: number } | null>(null);
+  const hasDraggedRef = useRef(false);
   const cachedBoxesRef = useRef<CachedMeasureBox[]>([]);
   const lastHoveredRef = useRef<TabPos | null>(null);
   const latestDraftRef = useRef<TabLoopRange | null>(null);
   const rafIdRef = useRef<number | null>(null);
   const pendingPointerRef = useRef<{ x: number; y: number } | null>(null);
 
+  const [isPointerTracking, setIsPointerTracking] = useState(false);
   const [isDraggingLoop, setIsDraggingLoop] = useState(false);
   const [draftLoop, setDraftLoop] = useState<TabLoopRange | null>(null);
 
@@ -453,7 +651,7 @@ export function TabSheetView({
   }, []);
 
   useEffect(() => {
-    if (!isDraggingLoop) return;
+    if (!isPointerTracking) return;
 
     const flushDragFrame = () => {
       rafIdRef.current = null;
@@ -462,8 +660,18 @@ export function TabSheetView({
       if (!pt || !anchor) return;
       const hovered = resolvePosFromBoxes(cachedBoxesRef.current, pt.x + window.scrollX, pt.y + window.scrollY);
       if (!hovered) return;
+
+      if (!hasDraggedRef.current) {
+        const origin = pointerDownOriginRef.current;
+        const dist = origin ? Math.hypot(pt.x - origin.x, pt.y - origin.y) : Infinity;
+        const movedToOtherStep = hovered.bar !== anchor.bar || hovered.step !== anchor.step;
+        if (dist < LOOP_DRAG_THRESHOLD_PX && !movedToOtherStep) return;
+        hasDraggedRef.current = true;
+        setIsDraggingLoop(true);
+      }
+
       const prev = lastHoveredRef.current;
-      if (prev && prev.bar === hovered.bar && prev.step === hovered.step) return;
+      if (prev && prev.bar === hovered.bar && prev.step === hovered.step && latestDraftRef.current) return;
       lastHoveredRef.current = hovered;
       const nextRange = normalizeLoopRange(anchor, hovered);
       latestDraftRef.current = nextRange;
@@ -477,47 +685,57 @@ export function TabSheetView({
       }
     };
 
-    const onPointerUp = () => {
+    const onPointerEnd = (e: PointerEvent) => {
       if (rafIdRef.current !== null) {
         window.cancelAnimationFrame(rafIdRef.current);
         rafIdRef.current = null;
       }
+      const wasDrag = hasDraggedRef.current;
+      const anchor = dragAnchorRef.current;
       const committed = latestDraftRef.current;
       dragAnchorRef.current = null;
+      pointerDownOriginRef.current = null;
+      hasDraggedRef.current = false;
       lastHoveredRef.current = null;
       pendingPointerRef.current = null;
       cachedBoxesRef.current = [];
+      setIsPointerTracking(false);
       setIsDraggingLoop(false);
       setDraftLoop(null);
-      if (committed) {
-        onLoopRangeChange(committed);
+
+      if (wasDrag) {
+        if (committed) {
+          onLoopRangeChange(committed);
+        }
+      } else if (e.type === 'pointerup' && anchor) {
+        onJumpToPos(anchor);
       }
     };
 
     window.addEventListener('pointermove', onPointerMove, { passive: true });
-    window.addEventListener('pointerup', onPointerUp);
-    window.addEventListener('pointercancel', onPointerUp);
+    window.addEventListener('pointerup', onPointerEnd);
+    window.addEventListener('pointercancel', onPointerEnd);
     return () => {
       if (rafIdRef.current !== null) {
         window.cancelAnimationFrame(rafIdRef.current);
         rafIdRef.current = null;
       }
       window.removeEventListener('pointermove', onPointerMove);
-      window.removeEventListener('pointerup', onPointerUp);
-      window.removeEventListener('pointercancel', onPointerUp);
+      window.removeEventListener('pointerup', onPointerEnd);
+      window.removeEventListener('pointercancel', onPointerEnd);
     };
-  }, [isDraggingLoop, onLoopRangeChange]);
+  }, [isPointerTracking, onLoopRangeChange, onJumpToPos]);
 
   const startNewLoopDrag = useCallback(
-    (pos: TabPos) => {
+    (pos: TabPos, clientX: number, clientY: number) => {
       if (!loopEnabled) return;
       snapshotMeasureBoxes();
       dragAnchorRef.current = pos;
+      pointerDownOriginRef.current = { x: clientX, y: clientY };
+      hasDraggedRef.current = false;
       lastHoveredRef.current = pos;
-      const initial = normalizeLoopRange(pos, pos);
-      latestDraftRef.current = initial;
-      setDraftLoop(initial);
-      setIsDraggingLoop(true);
+      latestDraftRef.current = null;
+      setIsPointerTracking(true);
     },
     [loopEnabled, snapshotMeasureBoxes],
   );
@@ -531,6 +749,8 @@ export function TabSheetView({
         edge === 'start'
           ? { bar: current.endBar, step: current.endStep }
           : { bar: current.startBar, step: current.startStep };
+      pointerDownOriginRef.current = null;
+      hasDraggedRef.current = true;
       lastHoveredRef.current =
         edge === 'start'
           ? { bar: current.startBar, step: current.startStep }
@@ -538,6 +758,7 @@ export function TabSheetView({
       latestDraftRef.current = current;
       setDraftLoop(current);
       setIsDraggingLoop(true);
+      setIsPointerTracking(true);
     },
     [loopEnabled, loopRange, snapshotMeasureBoxes],
   );
@@ -660,6 +881,7 @@ export function TabSheetView({
                   <TabMeasureView
                     key={bar.index}
                     bar={bar}
+                    nextBarFirstCol={bars[bar.index + 1]?.columns[0]}
                     isLastBarOfSong={bar.index === bars.length - 1}
                     systemHasArticulations={sys.hasArticulations}
                     activeStep={activeBarIdx === bar.index ? (activeCursor?.step ?? -1) : -1}
@@ -673,7 +895,6 @@ export function TabSheetView({
                     onStartNewDrag={startNewLoopDrag}
                     onStartResizeDrag={startResizeLoopDrag}
                     onJumpToPos={onJumpToPos}
-                    onPreviewNote={onPreviewNote}
                   />
                 );
               })}

@@ -22,7 +22,7 @@ export interface LivePitchState {
 }
 
 export interface LivePitchCallbacks {
-  onPitchSample?: (midiNote: number, compensatedAtMs: number) => void;
+  onPitchSample?: (midiNote: number, compensatedAtMs: number, frequencyHz: number) => void;
   onPickOnset?: (compensatedAtMs: number, peak: number) => void;
 }
 
@@ -115,7 +115,11 @@ export function useLivePitch(enabled: boolean, callbacks?: LivePitchCallbacks): 
                 );
                 return;
               }
-              cbRef.current?.onPitchSample?.(pitch.midiNote, performance.now() - pitchCompMs);
+              cbRef.current?.onPitchSample?.(
+                pitch.midiNote,
+                performance.now() - pitchCompMs,
+                pitch.frequency,
+              );
               const name = `${NOTES[((pitch.midiNote % 12) + 12) % 12] ?? ''}${Math.floor(pitch.midiNote / 12) - 1}`;
               setState({
                 isConnecting: false,
@@ -163,7 +167,7 @@ export function useLivePitch(enabled: boolean, callbacks?: LivePitchCallbacks): 
       const snap = tunerEngine.getSnapshot();
       const pitch = snap.pitch;
       if (pitch) {
-        cbRef.current?.onPitchSample?.(pitch.midiNote, performance.now() - 28);
+        cbRef.current?.onPitchSample?.(pitch.midiNote, performance.now() - 28, pitch.frequency);
       }
       const name = pitch
         ? `${NOTES[((pitch.midiNote % 12) + 12) % 12] ?? ''}${Math.floor(pitch.midiNote / 12) - 1}`

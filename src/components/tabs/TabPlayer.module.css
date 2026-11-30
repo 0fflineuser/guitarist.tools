@@ -8,7 +8,8 @@
   .controlsCard {
     display: flex;
     flex-direction: column;
-    gap: var(--space-4);
+    gap: var(--space-3);
+    padding: var(--space-3) var(--space-4);
   }
 
   .transportRow {
@@ -16,7 +17,7 @@
     flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
-    gap: var(--space-3);
+    gap: var(--space-2);
   }
 
   .leftTransport,
@@ -27,18 +28,77 @@
     gap: var(--space-2);
   }
 
+  /* Compact, uniform-height Studio Precision toolbar buttons */
+  .toolBtn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.35rem;
+    block-size: 2rem;
+    min-block-size: 2rem;
+    padding-inline: 0.7rem;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-strong);
+    background: var(--surface-elevated);
+    color: var(--text-primary);
+    font-size: var(--text-xs);
+    font-weight: var(--weight-semibold);
+    line-height: 1;
+    white-space: nowrap;
+    transition: background-color var(--duration-fast) var(--ease-standard),
+      border-color var(--duration-fast) var(--ease-standard),
+      color var(--duration-fast) var(--ease-standard);
+  }
+
+  .toolBtn :global(.material-symbols-outlined) {
+    font-size: 1rem;
+  }
+
+  .toolBtn:hover:not(:disabled) {
+    border-color: var(--accent-primary);
+  }
+
+  .toolBtnPrimary {
+    background: var(--accent-primary);
+    border-color: var(--accent-primary);
+    color: var(--accent-contrast);
+  }
+
+  .toolBtnPrimary:hover:not(:disabled) {
+    background: var(--accent-hover);
+    border-color: var(--accent-hover);
+  }
+
+  .toolBtnActive {
+    background: var(--accent-soft);
+    border-color: var(--accent-primary);
+    color: var(--accent-primary);
+  }
+
+  .toolBtnGhost {
+    background: transparent;
+    border-color: transparent;
+    color: var(--text-secondary);
+  }
+
+  .toolBtnGhost:hover:not(:disabled) {
+    background: var(--surface-elevated);
+    border-color: var(--border-subtle);
+    color: var(--text-primary);
+  }
+
   .settingsGrid {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr));
     gap: var(--space-4);
-    padding-block-start: var(--space-3);
+    padding-block-start: var(--space-2);
     border-block-start: 1px solid var(--border-subtle);
   }
 
   .controlBlock {
     display: flex;
     flex-direction: column;
-    gap: var(--space-2);
+    gap: var(--space-1);
   }
 
   .blockHead {
@@ -46,33 +106,56 @@
     align-items: center;
     justify-content: space-between;
     gap: var(--space-2);
-    font-size: var(--text-xs);
+    font-size: 0.72rem;
     font-weight: var(--weight-semibold);
     color: var(--text-secondary);
   }
 
-  .chipRow {
+  .speedBarRow {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: var(--space-1);
+    gap: var(--space-2);
   }
 
-  .chip {
-    padding: var(--space-1) var(--space-2);
+  .slimRange {
+    flex: 1 1 7rem;
+    min-inline-size: 6rem;
+    block-size: 1.25rem;
+  }
+
+  /* Compact segmented capsule for speed presets (no oversized individual buttons) */
+  .speedCapsule {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px;
     border-radius: var(--radius-sm);
+    background: var(--surface-sunken);
     border: 1px solid var(--border-subtle);
-    background: var(--surface-elevated);
+  }
+
+  .speedPill {
+    block-size: 1.45rem;
+    min-block-size: 1.45rem;
+    padding-inline: 0.42rem;
+    border-radius: var(--radius-xs);
     font-family: var(--font-mono);
-    font-size: var(--text-xs);
+    font-size: 0.68rem;
     font-weight: var(--weight-semibold);
     color: var(--text-secondary);
+    line-height: 1;
+    transition: background-color var(--duration-fast) var(--ease-standard),
+      color var(--duration-fast) var(--ease-standard);
   }
 
-  .chipActive {
-    background: var(--accent-soft);
-    border-color: var(--accent-primary);
+  .speedPill:hover {
+    color: var(--text-primary);
+  }
+
+  .speedPillActive {
+    background: var(--surface-panel);
     color: var(--accent-primary);
+    box-shadow: var(--shadow-sm);
   }
 
   .rigRow {
@@ -83,12 +166,12 @@
   }
 
   .rigChainPill {
-    flex: 1 1 10rem;
-    padding: var(--space-1) var(--space-2);
-    border-radius: var(--radius-sm);
+    flex: 1 1 12rem;
+    padding: 0.25rem var(--space-2);
+    border-radius: var(--radius-xs);
     border: 1px solid var(--border-subtle);
     background: var(--surface-sunken);
-    font-size: 0.72rem;
+    font-size: 0.7rem;
     color: var(--text-secondary);
     white-space: nowrap;
     overflow: hidden;
@@ -98,19 +181,36 @@
   .inlineBpm {
     display: inline-flex;
     align-items: center;
-    gap: var(--space-1);
-    font-size: var(--text-xs);
+    gap: 0.3rem;
+    font-size: 0.7rem;
     color: var(--text-secondary);
-    margin-inline-start: var(--space-1);
   }
 
   .inlineBpm input {
-    inline-size: 4rem;
+    inline-size: 3.3rem;
+    block-size: 1.6rem;
+    min-block-size: 1.6rem;
+    padding-block: 0;
     text-align: center;
     font-family: var(--font-mono);
+    font-size: 0.72rem;
     background: var(--surface-sunken);
     border: 1px solid var(--border-strong);
     border-radius: var(--radius-xs);
+    color: var(--text-primary);
+  }
+
+  @media (pointer: coarse) {
+    .toolBtn {
+      block-size: 2.5rem;
+      min-block-size: 2.5rem;
+    }
+
+    .speedPill {
+      block-size: 2rem;
+      min-block-size: 2rem;
+      padding-inline: 0.55rem;
+    }
   }
 
   .loopSelectors {
@@ -228,6 +328,8 @@
   }
 
   .clefHeaderSpacer {
+    box-sizing: border-box;
+    flex-shrink: 0;
     block-size: 1.25rem;
   }
 
@@ -236,6 +338,8 @@
   }
 
   .clefStaff {
+    box-sizing: border-box;
+    flex-shrink: 0;
     position: relative;
     display: flex;
     align-items: center;
@@ -262,6 +366,8 @@
   }
 
   .clefLine {
+    box-sizing: border-box;
+    flex-shrink: 0;
     position: relative;
     block-size: var(--staff-row);
   }
@@ -352,6 +458,8 @@
   }
 
   .measureMetaRow {
+    box-sizing: border-box;
+    flex-shrink: 0;
     display: flex;
     align-items: flex-end;
     block-size: 1.25rem;
@@ -376,6 +484,16 @@
 
   .measureNumBtn:hover {
     color: var(--accent-primary);
+  }
+
+  .measureSectionTag {
+    font-size: 0.64rem;
+    font-weight: var(--weight-bold);
+    color: var(--accent-primary);
+    line-height: 1;
+    white-space: nowrap;
+    margin-inline-end: 0.3rem;
+    flex-shrink: 0;
   }
 
   .articulationTrack {
@@ -415,9 +533,12 @@
   }
 
   .measureStaff {
+    box-sizing: border-box;
+    flex-shrink: 0;
     position: relative;
     display: flex;
     flex-direction: column;
+    block-size: calc(6 * var(--staff-row));
     padding-inline: 0.35rem;
   }
 
@@ -464,13 +585,31 @@
     z-index: 3;
   }
 
+  .tieArcsSvg {
+    position: absolute;
+    inset-block: 0;
+    inset-inline: 0.35rem;
+    inline-size: calc(100% - 0.7rem);
+    block-size: 100%;
+    color: var(--text-secondary);
+    pointer-events: none;
+    z-index: 2;
+    overflow: visible;
+  }
+
   .colLane {
     position: relative;
     block-size: 100%;
+    pointer-events: auto;
+    cursor: pointer;
+    transition: background-color 80ms ease;
   }
 
-  .colLaneInteractive {
-    pointer-events: auto;
+  .colLane:hover {
+    background: color-mix(in srgb, var(--accent-primary) 10%, transparent);
+  }
+
+  .colLaneLoopMode {
     cursor: crosshair;
   }
 
@@ -524,6 +663,8 @@
   }
 
   .continuousStringLine {
+    box-sizing: border-box;
+    flex-shrink: 0;
     position: relative;
     display: flex;
     align-items: center;
@@ -590,6 +731,12 @@
     color: var(--status-danger);
   }
 
+  .fretTied {
+    color: var(--text-muted);
+    font-weight: var(--weight-medium);
+    font-size: 0.72rem;
+  }
+
   .measureFooter {
     display: flex;
     flex-direction: column;
@@ -606,20 +753,34 @@
     display: block;
   }
 
+  .pmGrid {
+    display: grid;
+    align-items: center;
+    inline-size: 100%;
+    min-block-size: 0.72rem;
+  }
+
   .pmRail {
     display: flex;
     align-items: center;
-    gap: 0.25rem;
-    font-size: 0.62rem;
+    gap: 0.18rem;
+    font-size: 0.58rem;
     font-weight: var(--weight-bold);
     color: var(--text-secondary);
     line-height: 1;
+    white-space: nowrap;
+    min-inline-size: 0;
+  }
+
+  .pmRailSingle {
+    justify-content: center;
   }
 
   .pmDashLine {
     flex: 1;
+    min-inline-size: 0.25rem;
     border-block-end: 1px dashed var(--text-muted);
     border-inline-end: 1px solid var(--text-muted);
-    block-size: 0.32rem;
+    block-size: 0.3rem;
   }
 }

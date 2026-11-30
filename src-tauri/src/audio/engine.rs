@@ -660,18 +660,18 @@ fn build_input_stream(
     let mut ch_peaks = [0.0_f32; 4];
     let mut acc_samples: u32 = 0;
     let frame_emit_interval = (sr / 75.0).round() as u32; // ~75Hz smooth waveform stream
-    // Dedicated ring buffer for low-latency YIN pitch tracking (~60Hz, 32ms window, dispatched off audio thread)
+    // Dedicated ring buffer for ultra-low-latency YIN pitch tracking (100Hz hop, 32ms window, off audio thread)
     const PITCH_WIN: usize = 1536;
     let mut pitch_ring = [0.0_f32; PITCH_WIN];
     let mut pitch_pos: usize = 0;
     let mut pitch_hop: usize = 0;
-    let pitch_hop_size: usize = (sr / 60.0).round() as usize;
+    let pitch_hop_size: usize = (sr / 100.0).round() as usize;
     let (pitch_tx, pitch_rx) = bounded::<Vec<f32>>(4);
     let pitch_event_tx = tx.clone();
     thread::spawn(move || {
         let mut last_had_pitch = false;
         while let Ok(buf) = pitch_rx.recv() {
-            let detected = detect_guitar_pitch(&buf, sr, 0.0035);
+            let detected = detect_guitar_pitch(&buf, sr, 0.0025);
             if detected.is_some() || last_had_pitch {
                 last_had_pitch = detected.is_some();
                 let _ = pitch_event_tx.try_send(AudioEvent::Pitch(detected));
