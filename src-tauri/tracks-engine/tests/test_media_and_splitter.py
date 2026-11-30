@@ -1,0 +1,125 @@
+"""Behavioral tests for FFmpeg media ingestion, stem output mapping, and guitar splitting."""
+
+from __future__ import annotations
+
+import subprocess
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from app.engines.ensemble import map_separator_outputs
+from app.engines.guitar_splitter import separate_lead_and_rhythm
+from app.errors import UnsupportedMediaError
+from app.services.media import extract_normalized_wav, probe_media, validate_filename
+
+ALLOWED = frozenset({".mp3", ".mp4", ".wav"})
+
+
+def _generate_fixture(command: list[str]) -> None:
+    subprocess.run(command, check=True, capture_output=True)
+
+
+def test_should_accept_supported_audio_and_video_extensions() -> None:
+    assert validate_filename("song.MP3", ALLOWED) == ".mp3"
+    assert validate_filename("clip.mp4", ALLOWED) == ".mp4"
+    assert validate_filename("master.wav", ALLOWED) == ".wav"
+
+
+def test_should_reject_unsupported_extensions() -> None:
+    with pytest.raises(UnsupportedMediaError):
+        validate_filename("notes.txt", ALLOWED)
+    with pytest.raises(UnsupportedMediaError):
+        validate_filename("", ALLOWED)
+
+
+def test_should_extract_normalized_stereo_wav_from_mp4_with_audio(tmp_path: Path) -> None:
+    mp4_path = tmp_path / "video_song.mp4"
+    _generate_fixture(
+        [
+            "ffmpeg",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=black:s=64x64:d=1.5",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:duration=1.5",
+            "-c:v",
+            "libx264",
+            "-c:a",
+            "aac",
+            "-shortest",
+            str(mp4_path),
+        ]
+    )
+
+    probe = probe_media(mp4_path)
+    out_wav = extract_normalized_wav(mp4_path, tmp_path / "normalized.wav", sample_rate=44100)
+    out_probe = probe_media(out_wav)
+
+    assert probe.has_audio is True
+    assert probe.duration_seconds == pytest.approx(1.5, abs=0.25)
+    assert out_probe.channels == 2
+    assert out_probe.sample_rate == 44100
+
+
+def test_should_reject_mp4_without_audio_stream(tmp_path: Path) -> None:
+    silent_video = tmp_path / "video_only.mp4"
+    _generate_fixture(
+        [
+            "ffmpeg",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=blue:s=64x64:d=1",
+            "-c:v",
+            "libx264",
+            str(silent_video),
+        ]
+    )
+
+    with pytest.raises(UnsupportedMediaError, match="No audio track"):
+        probe_media(silent_video)
+
+
+def test_should_preserve_energy_and_separate_center_lead_from_wide_rhythm() -> None:
+    sample_rate = 44100
+    t = np.linspace(0.0, 2.0, sample_rate * 2, endpoint=False, dtype=np.float32)
+
+    # Center-panned high melodic lead (880 Hz)
+    lead_signal = 0.35 * np.sin(2.0 * np.pi * 880.0 * t)
+    # Wide-panned low chordal rhythm (opposite phase in L/R -> pure Side channel)
+    rhythm_signal = 0.25 * np.sin(2.0 * np.pi * 150.0 * t) + 0.2 * np.sin(2.0 * np.pi * 225.0 * t)
+
+    left = lead_signal + rhythm_signal
+    right = lead_signal - rhythm_signal
+    stereo_mix = np.stack([left, right], axis=1).astype(np.float32)
+
+    lead_est, rhythm_est = separate_lead_and_rhythm(stereo_mix, sample_rate)
+
+    # Soft masks sum to 1, so lead + rhythm closely reconstructs the original guitar track
+    reconstruction_error = float(np.mean(np.abs((lead_est + rhythm_est) - stereo_mix)))
+    assert reconstruction_error < 0.01
+
+    # Center melodic component should have higher correlation with lead_est than rhythm_est
+    lead_mid = 0.5 * (lead_est[:, 0] + lead_est[:, 1])
+    rhythm_side = 0.5 * (rhythm_est[:, 0] - rhythm_est[:, 1])
+    assert float(np.sqrt(np.mean(lead_mid**2))) > 0.20
+    assert float(np.sqrt(np.mean(rhythm_side**2))) > 0.18
+
+
+def test_should_map_audio_separator_filenames_to_canonical_stems(tmp_path: Path) -> None:
+    files = [
+        "normalized_(Vocals)_model_bs_roformer_ep_317.wav",
+        "normalized_(Instrumental)_model_bs_roformer_ep_317.wav",
+        str(tmp_path / "song_(Instrumental)_bs_roformer_(Guitar)_htdemucs_6s.wav"),
+        "song_(Vocals Cover)_(Drums)_htdemucs_6s.wav",
+    ]
+    mapped = map_separator_outputs(tmp_path, files)
+
+    assert set(mapped.keys()) == {"vocals", "instrumental", "guitar", "drums"}
+    assert mapped["guitar"] == tmp_path / "song_(Instrumental)_bs_roformer_(Guitar)_htdemucs_6s.wav"

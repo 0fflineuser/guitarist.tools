@@ -49,9 +49,38 @@ export function saveNativeAudioPrefs(prefs: Partial<NativeAudioPreferences>): vo
       ...loadNativeAudioPrefs(),
       ...prefs,
     };
-    window.localStorage.setItem(AUDIO_PREFS_KEY, JSON.stringify(merged));
+    const serialized = JSON.stringify(merged);
+    window.localStorage.setItem(AUDIO_PREFS_KEY, serialized);
+    if (isTauriRuntime()) {
+      void getInvoke()
+        .then((invoke) =>
+          invoke('write_desktop_document', { docKey: 'audio-prefs', jsonContent: serialized }),
+        )
+        .catch(() => {});
+    }
   } catch {
     // Ignore storage quota errors
+  }
+}
+
+/** Hydrates saved audio preferences from the Desktop data folder (`audio-prefs.json`) if present. */
+export async function hydrateNativeAudioPrefsFromDesktop(): Promise<NativeAudioPreferences> {
+  const local = loadNativeAudioPrefs();
+  if (!isTauriRuntime()) return local;
+  try {
+    const invoke = await getInvoke();
+    const raw = await invoke<string | null>('read_desktop_document', { docKey: 'audio-prefs' });
+    if (!raw) return local;
+    const parsed = JSON.parse(raw) as Partial<NativeAudioPreferences>;
+    const hydrated: NativeAudioPreferences = {
+      inputDevice: typeof parsed.inputDevice === 'string' && parsed.inputDevice ? parsed.inputDevice : null,
+      outputDevice: typeof parsed.outputDevice === 'string' && parsed.outputDevice ? parsed.outputDevice : null,
+      channelMode: typeof parsed.channelMode === 'string' && parsed.channelMode ? parsed.channelMode : 'auto',
+    };
+    window.localStorage.setItem(AUDIO_PREFS_KEY, JSON.stringify(hydrated));
+    return hydrated;
+  } catch {
+    return local;
   }
 }
 

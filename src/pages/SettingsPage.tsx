@@ -5,11 +5,13 @@ import { parseBackup, serializeBackup } from '../domain/backup';
 import { getExerciseStats } from '../domain/progress';
 import { getRuntimeCapabilities } from '../audio/runtimeCapabilities';
 import { createInitialPracticeData } from '../state/storage';
+import { loadTabLibrary, saveTabLibrary } from '../state/tabLibraryDb';
 import { usePractice } from '../state/store';
 import { useTheme } from '../state/useTheme';
 import { Badge, Button, Card, ModalDialog, SegmentedControl } from '../components/ui/Primitives';
 import { BpmSparkline } from '../components/ui/BpmSparkline';
 import { AudioInterfaceSettingsCard } from '../components/settings/AudioInterfaceSettingsCard';
+import { DesktopStorageCard } from '../components/settings/DesktopStorageCard';
 import styles from './SettingsPage.module.css';
 
 export default function SettingsPage() {
@@ -20,8 +22,9 @@ export default function SettingsPage() {
   const [statusMessage, setStatusMessage] = useState<{ tone: 'success' | 'danger'; text: string } | null>(null);
   const [confirmResetOpen, setConfirmResetOpen] = useState(false);
 
-  const handleExport = () => {
-    const json = serializeBackup(data);
+  const handleExport = async () => {
+    const tabLibrary = await loadTabLibrary();
+    const json = serializeBackup(data, tabLibrary);
     const blob = new Blob([json], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const dateStamp = new Date().toISOString().slice(0, 10);
@@ -30,7 +33,10 @@ export default function SettingsPage() {
     link.download = `guitarist-tools-backup-${dateStamp}.json`;
     link.click();
     URL.revokeObjectURL(url);
-    setStatusMessage({ tone: 'success', text: 'Backup downloaded as JSON.' });
+    setStatusMessage({
+      tone: 'success',
+      text: `Backup downloaded as JSON (includes practice data + ${tabLibrary.tabs.length} custom Tab Builder tabs).`,
+    });
   };
 
   const handleImportFile = async (file: File | undefined) => {
@@ -42,7 +48,15 @@ export default function SettingsPage() {
       return;
     }
     replaceAllData(result.data);
-    setStatusMessage({ tone: 'success', text: 'Backup restored successfully!' });
+    if (result.tabLibrary) {
+      await saveTabLibrary(result.tabLibrary);
+    }
+    setStatusMessage({
+      tone: 'success',
+      text: result.tabLibrary
+        ? `Backup restored successfully (including ${result.tabLibrary.tabs.length} Tab Builder tabs & folders)!`
+        : 'Backup restored successfully!',
+    });
   };
 
   const loggedExercises = EXERCISES.map((ex) => ({
@@ -80,19 +94,20 @@ export default function SettingsPage() {
       </Card>
 
       {isDesktopApp && <AudioInterfaceSettingsCard />}
+      {isDesktopApp && <DesktopStorageCard />}
 
       <Card className={styles.section}>
         <div className={styles.rowBetween}>
           <div>
-            <h2 className={styles.sectionTitle}>Local-First Backup (JSON)</h2>
+            <h2 className={styles.sectionTitle}>Portable JSON Snapshot</h2>
             <p className={styles.sectionSub}>
-              Export your BPM progression, curriculum progress, custom routines, and personal pasted song tabs to move
-              seamlessly between desktop and phone.
+              Export your BPM progression, curriculum progress, custom routines, pedalboard, and Tab Builder folders &amp;
+              tabs into a single JSON snapshot to move seamlessly between Desktop and Web.
             </p>
           </div>
 
           <div className={styles.btnGroup}>
-            <Button variant="primary" icon="download" onClick={handleExport}>
+            <Button variant="primary" icon="download" onClick={() => void handleExport()}>
               Export JSON
             </Button>
             <Button variant="secondary" icon="upload" onClick={() => fileInputRef.current?.click()}>

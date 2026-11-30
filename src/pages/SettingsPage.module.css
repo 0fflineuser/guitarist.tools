@@ -66,9 +66,56 @@
     color: var(--text-secondary);
   }
 
-  .audioField select {
+  .audioField select,
+  .audioField input[type='text'] {
     inline-size: 100%;
     font-size: var(--text-xs);
+  }
+
+  .storageStats {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(10.5rem, 1fr));
+    gap: var(--space-2);
+  }
+
+  .storageStat {
+    display: flex;
+    flex-direction: column;
+    gap: 0.15rem;
+    padding: var(--space-3);
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-subtle);
+    background: var(--surface-elevated);
+  }
+
+  .storageStatLabel {
+    font-size: var(--text-2xs);
+    color: var(--text-muted);
+  }
+
+  .storageStat strong {
+    font-size: var(--text-sm);
+    color: var(--text-primary);
+  }
+
+  .storagePathRow {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-3);
+    align-items: flex-end;
+  }
+
+  .checkboxInline {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-2);
+    font-size: var(--text-xs);
+    color: var(--text-secondary);
+    cursor: pointer;
+  }
+
+  .checkboxInline input[type='checkbox'] {
+    accent-color: var(--accent-primary);
   }
 
   .banner {

@@ -1,0 +1,184 @@
+"""HTTP and SSE endpoints for uploading songs, tracking jobs, and streaming stems."""
+
+from __future__ import annotations
+
+import asyncio
+import uuid
+from pathlib import Path
+from typing import AsyncIterator
+
+from fastapi import APIRouter, Form, Request, UploadFile, status
+from fastapi.responses import FileResponse, StreamingResponse
+
+from app.config import AppSettings
+from app.errors import FileTooLargeError
+from app.models import JobRecord, JobStatus, OutputFormat, SeparationMode
+from app.services.media import validate_filename
+from app.services.store import JobStore
+from app.services.worker import EventBroker, JobWorker
+
+UPLOAD_CHUNK_BYTES = 1024 * 1024  # 1 MiB
+SSE_HEARTBEAT_SECONDS = 15.0
+TERMINAL_STATUSES = frozenset({JobStatus.COMPLETED, JobStatus.FAILED})
+MEDIA_TYPE_BY_FORMAT = {
+    OutputFormat.WAV: "audio/wav",
+    OutputFormat.MP3: "audio/mpeg",
+}
+
+
+def build_jobs_router(
+    settings: AppSettings,
+    store: JobStore,
+    worker: JobWorker,
+    broker: EventBroker,
+) -> APIRouter:
+    """Create the /api/jobs router with injected dependencies."""
+    router = APIRouter(prefix="/api", tags=["jobs"])
+
+    @router.get("/health")
+    def health_check() -> dict[str, str]:
+        """Verify the backend service is running and report runtime accelerator info."""
+        return {
+            "status": "ok",
+            "accelerator": _detect_accelerator_label(),
+            "storage_dir": str(settings.storage_dir),
+            "models_cache_dir": str(settings.models_cache_dir),
+        }
+
+    @router.get("/jobs", response_model=list[JobRecord])
+    def list_jobs() -> list[JobRecord]:
+        """List recent stem separation jobs."""
+        return store.list_jobs()
+
+    @router.post("/jobs", response_model=JobRecord, status_code=status.HTTP_202_ACCEPTED)
+    async def create_job(
+        file: UploadFile,
+        mode: SeparationMode = Form(SeparationMode.ENSEMBLE),
+        output_format: OutputFormat = Form(OutputFormat.WAV),
+        split_guitar: bool = Form(True),
+    ) -> JobRecord:
+        """Accept an MP3, MP4, or WAV upload and queue it for stem separation."""
+        original_name = Path(file.filename or "").name
+        extension = validate_filename(original_name, settings.allowed_extensions)
+        job_id = uuid.uuid4().hex[:12]
+
+        record = store.create_job(
+            job_id=job_id,
+            original_filename=original_name,
+            mode=mode,
+            output_format=output_format,
+            split_guitar=split_guitar,
+        )
+        uploaded_path = store.job_dir(job_id) / f"source{extension}"
+        try:
+            await _save_upload_with_limit(file, uploaded_path, settings.max_upload_bytes)
+        except Exception:
+            store.delete_job(job_id)
+            raise
+
+        worker.enqueue(job_id, uploaded_path)
+        return record
+
+    @router.get("/jobs/{job_id}", response_model=JobRecord)
+    def get_job(job_id: str) -> JobRecord:
+        """Return the current state and stems of a single job."""
+        return store.get_job(job_id)
+
+    @router.delete("/jobs/{job_id}", status_code=status.HTTP_204_NO_CONTENT)
+    def delete_job(job_id: str) -> None:
+        """Delete a job and all associated audio files."""
+        store.delete_job(job_id)
+
+    @router.get("/jobs/{job_id}/events")
+    async def stream_job_events(job_id: str, request: Request) -> StreamingResponse:
+        """Stream real-time Server-Sent Events for job progress updates."""
+        initial = store.get_job(job_id)
+        return StreamingResponse(
+            _job_event_stream(initial, broker, request),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+
+    @router.get("/jobs/{job_id}/stems/{stem_id}")
+    def download_stem(job_id: str, stem_id: str, download: bool = False) -> FileResponse:
+        """Stream or download an individual extracted audio stem with Range support."""
+        stem, stem_path = store.resolve_stem_path(job_id, stem_id)
+        job = store.get_job(job_id)
+        download_name = f"{Path(job.original_filename).stem}_{stem.filename}"
+        return FileResponse(
+            path=stem_path,
+            media_type=MEDIA_TYPE_BY_FORMAT[stem.format],
+            filename=download_name if download else None,
+        )
+
+    @router.get("/jobs/{job_id}/download")
+    def download_all_stems(job_id: str) -> FileResponse:
+        """Download a ZIP archive containing all extracted stems for a job."""
+        zip_path = store.build_stems_zip(job_id)
+        return FileResponse(
+            path=zip_path,
+            media_type="application/zip",
+            filename=zip_path.name,
+        )
+
+    return router
+
+
+async def _save_upload_with_limit(
+    upload: UploadFile, destination: Path, max_bytes: int
+) -> None:
+    total_bytes = 0
+    with destination.open("wb") as handle:
+        while True:
+            chunk = await upload.read(UPLOAD_CHUNK_BYTES)
+            if not chunk:
+                break
+            total_bytes += len(chunk)
+            if total_bytes > max_bytes:
+                raise FileTooLargeError(
+                    f"File exceeds the maximum allowed upload size of {max_bytes // (1024 * 1024)} MB."
+                )
+            handle.write(chunk)
+
+
+async def _job_event_stream(
+    initial: JobRecord, broker: EventBroker, request: Request
+) -> AsyncIterator[str]:
+    yield _format_sse(initial)
+    if initial.status in TERMINAL_STATUSES:
+        return
+
+    subscriber_queue = broker.subscribe(initial.id)
+    try:
+        while not await request.is_disconnected():
+            try:
+                update = await asyncio.wait_for(
+                    subscriber_queue.get(), timeout=SSE_HEARTBEAT_SECONDS
+                )
+            except asyncio.TimeoutError:
+                yield ": heartbeat\n\n"
+                continue
+            yield _format_sse(update)
+            if update.status in TERMINAL_STATUSES:
+                return
+    finally:
+        broker.unsubscribe(initial.id, subscriber_queue)
+
+
+def _format_sse(record: JobRecord) -> str:
+    return f"event: progress\ndata: {record.model_dump_json()}\n\n"
+
+
+def _detect_accelerator_label() -> str:
+    import platform
+
+    if platform.system() == "Darwin" and platform.machine() == "arm64":
+        return "MPS · CoreML"
+    try:
+        import torch  # type: ignore[import-not-found]
+
+        if torch.cuda.is_available():
+            return "CUDA GPU"
+    except Exception:
+        pass
+    return "CPU"

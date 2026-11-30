@@ -8,6 +8,7 @@ interface NavItem {
   label: string;
   icon: string;
   end?: boolean;
+  desktopOnly?: boolean;
 }
 
 interface NavGroup {
@@ -35,6 +36,7 @@ const NAV_GROUPS: readonly NavGroup[] = [
     label: 'Studio',
     items: [
       { to: '/tab-builder', label: 'Tab Builder', icon: 'queue_music' },
+      { to: '/track-extraction', label: 'Track Extraction', icon: 'equalizer', desktopOnly: true },
       { to: '/tools', label: 'Tools', icon: 'straighten' },
       { to: '/settings', label: 'Settings', icon: 'settings' },
     ],
@@ -47,7 +49,7 @@ const MOBILE_TABS: readonly NavItem[] = [
 ];
 
 export function AppShell({ children }: { children: ReactNode }) {
-  const { engineBadgeLabel } = getRuntimeCapabilities();
+  const { engineBadgeLabel, isDesktopApp } = getRuntimeCapabilities();
 
   return (
     <div className={styles.shell}>
@@ -83,7 +85,10 @@ export function AppShell({ children }: { children: ReactNode }) {
                     <span className="material-symbols-outlined" aria-hidden="true">
                       {item.icon}
                     </span>
-                    <span>{item.label}</span>
+                    <span className={styles.sideLinkLabel}>{item.label}</span>
+                    {item.desktopOnly && !isDesktopApp && (
+                      <span className={styles.desktopTag}>Desktop</span>
+                    )}
                   </NavLink>
                 ))}
               </div>

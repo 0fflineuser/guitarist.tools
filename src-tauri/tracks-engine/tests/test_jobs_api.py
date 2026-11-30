@@ -1,0 +1,142 @@
+"""End-to-end HTTP API tests using a lightweight fake separator."""
+
+from __future__ import annotations
+
+import shutil
+import subprocess
+import time
+import zipfile
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+
+from app.config import AppSettings
+from app.engines.base import ProgressCallback
+from app.engines.guitar_splitter import split_guitar_wav
+from app.main import create_app
+from app.models import JobStatus, SeparationRequest
+
+
+class FakeStemSeparator:
+    """Fast deterministic separator producing 6 stems plus real lead/rhythm guitar splitting."""
+
+    def separate(
+        self, request: SeparationRequest, on_progress: ProgressCallback
+    ) -> dict[str, Path]:
+        source = Path(request.normalized_wav_path)
+        raw_dir = Path(request.output_dir) / "raw"
+        raw_dir.mkdir(parents=True, exist_ok=True)
+
+        on_progress(JobStatus.SEPARATING_INSTRUMENTS, 50, "Separating stems...")
+        stems: dict[str, Path] = {}
+        for stem_id in ("vocals", "drums", "bass", "guitar", "piano", "other"):
+            target = raw_dir / f"{stem_id}.wav"
+            shutil.copyfile(source, target)
+            stems[stem_id] = target
+
+        if request.split_guitar:
+            on_progress(JobStatus.SPLITTING_GUITAR, 75, "Splitting guitar...")
+            lead_path, rhythm_path = split_guitar_wav(
+                stems["guitar"], raw_dir / "lead_guitar.wav", raw_dir / "rhythm_guitar.wav"
+            )
+            stems["lead_guitar"] = lead_path
+            stems["rhythm_guitar"] = rhythm_path
+
+        return stems
+
+
+def _make_mp3(path: Path) -> Path:
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:duration=1.0",
+            "-c:a",
+            "libmp3lame",
+            str(path),
+        ],
+        check=True,
+        capture_output=True,
+    )
+    return path
+
+
+def _wait_until_terminal(client: TestClient, job_id: str, timeout_s: float = 10.0) -> dict:
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        response = client.get(f"/api/jobs/{job_id}")
+        payload = response.json()
+        if payload["status"] in (JobStatus.COMPLETED.value, JobStatus.FAILED.value):
+            return payload
+        time.sleep(0.05)
+    raise AssertionError(f"Job {job_id} did not finish within {timeout_s}s")
+
+
+def test_should_process_mp3_upload_and_serve_all_stems_and_zip(tmp_path: Path) -> None:
+    settings = AppSettings(
+        storage_dir=tmp_path / "storage",
+        models_cache_dir=tmp_path / "models",
+        database_path=tmp_path / "storage" / "jobs.sqlite3",
+    )
+    sample_mp3 = _make_mp3(tmp_path / "demo_rock.mp3")
+    app = create_app(settings=settings, separator=FakeStemSeparator())
+
+    with TestClient(app) as client:
+        with sample_mp3.open("rb") as handle:
+            create_resp = client.post(
+                "/api/jobs",
+                files={"file": ("demo_rock.mp3", handle, "audio/mpeg")},
+                data={"mode": "ensemble", "output_format": "wav", "split_guitar": "true"},
+            )
+        assert create_resp.status_code == 202
+        job_id = create_resp.json()["id"]
+
+        final_job = _wait_until_terminal(client, job_id)
+        assert final_job["status"] == "completed"
+        stem_ids = [s["id"] for s in final_job["stems"]]
+        assert stem_ids == [
+            "vocals",
+            "drums",
+            "bass",
+            "guitar",
+            "lead_guitar",
+            "rhythm_guitar",
+            "piano",
+            "other",
+        ]
+
+        stem_resp = client.get(f"/api/jobs/{job_id}/stems/lead_guitar")
+        assert stem_resp.status_code == 200
+        assert stem_resp.headers["content-type"].startswith("audio/wav")
+        assert len(stem_resp.content) > 1000
+
+        zip_resp = client.get(f"/api/jobs/{job_id}/download")
+        assert zip_resp.status_code == 200
+        zip_path = tmp_path / "downloaded.zip"
+        zip_path.write_bytes(zip_resp.content)
+        with zipfile.ZipFile(zip_path) as archive:
+            assert set(archive.namelist()) == {f"{sid}.wav" for sid in stem_ids}
+
+        delete_resp = client.delete(f"/api/jobs/{job_id}")
+        assert delete_resp.status_code == 204
+        assert client.get(f"/api/jobs/{job_id}").status_code == 404
+
+
+def test_should_reject_unsupported_file_extension_immediately(tmp_path: Path) -> None:
+    settings = AppSettings(
+        storage_dir=tmp_path / "storage",
+        models_cache_dir=tmp_path / "models",
+        database_path=tmp_path / "storage" / "jobs.sqlite3",
+    )
+    app = create_app(settings=settings, separator=FakeStemSeparator())
+
+    with TestClient(app) as client:
+        resp = client.post(
+            "/api/jobs",
+            files={"file": ("lyrics.txt", b"hello world", "text/plain")},
+        )
+        assert resp.status_code == 400
+        assert "Unsupported file format" in resp.json()["detail"]

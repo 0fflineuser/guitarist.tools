@@ -1,14 +1,19 @@
 mod audio;
+mod storage;
+mod tracks;
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use audio::engine::{
     AudioDeviceList, CoreAudioEngine, EngineParamPatch, EngineStartConfig, EngineStatusSnapshot,
 };
 use audio::loopback::LoopbackTestResult;
-use tauri::{AppHandle, State};
+use storage::{DesktopStorage, DesktopStorageInfo};
+use tauri::{AppHandle, Manager, RunEvent, State};
+use tracks::{TracksEngineManager, TracksEngineStatus};
 
-/// Non-blocking CoreAudio device enumeration (off main UI thread to prevent tab-switch freezes).
+/// Non-blocking native audio device enumeration (off main UI thread to prevent tab-switch freezes).
 #[tauri::command]
 async fn list_audio_devices(
     engine: State<'_, Arc<CoreAudioEngine>>,
@@ -19,7 +24,7 @@ async fn list_audio_devices(
         .map_err(|e| format!("Audio device scan failed: {e}"))?
 }
 
-/// Non-blocking CoreAudio dual-stream startup (runs on background worker pool).
+/// Non-blocking native dual-stream audio startup (runs on background worker pool).
 #[tauri::command]
 async fn start_audio_engine(
     app: AppHandle,
@@ -66,10 +71,169 @@ async fn run_loopback_test(
         .map_err(|e| format!("Loopback test failed: {e}"))?
 }
 
+// ---------------------------------------------------------------------------
+// Portable Desktop Filesystem Storage Commands
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+async fn get_desktop_storage_info(
+    storage: State<'_, Arc<DesktopStorage>>,
+) -> Result<DesktopStorageInfo, String> {
+    let storage = Arc::clone(storage.inner());
+    tauri::async_runtime::spawn_blocking(move || storage.info())
+        .await
+        .map_err(|e| format!("Failed to inspect desktop storage: {e}"))
+}
+
+#[tauri::command]
+async fn read_desktop_document(
+    storage: State<'_, Arc<DesktopStorage>>,
+    doc_key: String,
+) -> Result<Option<String>, String> {
+    let storage = Arc::clone(storage.inner());
+    tauri::async_runtime::spawn_blocking(move || storage.read_document(&doc_key))
+        .await
+        .map_err(|e| format!("Failed to read desktop document: {e}"))?
+}
+
+#[tauri::command]
+async fn write_desktop_document(
+    storage: State<'_, Arc<DesktopStorage>>,
+    doc_key: String,
+    json_content: String,
+) -> Result<(), String> {
+    let storage = Arc::clone(storage.inner());
+    tauri::async_runtime::spawn_blocking(move || storage.write_document(&doc_key, &json_content))
+        .await
+        .map_err(|e| format!("Failed to write desktop document: {e}"))?
+}
+
+#[tauri::command]
+async fn set_desktop_data_dir(
+    storage: State<'_, Arc<DesktopStorage>>,
+    tracks_mgr: State<'_, Arc<TracksEngineManager>>,
+    new_dir: Option<String>,
+    migrate_existing: bool,
+) -> Result<DesktopStorageInfo, String> {
+    let storage = Arc::clone(storage.inner());
+    let tracks_mgr = Arc::clone(tracks_mgr.inner());
+    tauri::async_runtime::spawn_blocking(move || {
+        // Stop sidecar first so SQLite locks are released before migrating or switching folders
+        tracks_mgr.stop();
+        storage.set_custom_data_dir(new_dir, migrate_existing)
+    })
+    .await
+    .map_err(|e| format!("Failed to update desktop data directory: {e}"))?
+}
+
+#[tauri::command]
+async fn reveal_desktop_data_dir(
+    storage: State<'_, Arc<DesktopStorage>>,
+    subpath: Option<String>,
+) -> Result<(), String> {
+    let storage = Arc::clone(storage.inner());
+    tauri::async_runtime::spawn_blocking(move || {
+        let base = storage.data_dir();
+        let target: PathBuf = match subpath.as_deref() {
+            None | Some("") => base,
+            Some("tracks") => storage.tracks_dir(),
+            Some("models") => storage.models_cache_dir(),
+            Some(job_id)
+                if job_id
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') =>
+            {
+                let stems = storage.tracks_dir().join(job_id).join("stems");
+                if stems.is_dir() {
+                    stems
+                } else {
+                    storage.tracks_dir().join(job_id)
+                }
+            }
+            Some(invalid) => {
+                return Err(format!("Invalid storage subpath requested: '{invalid}'"));
+            }
+        };
+        storage::reveal_path_in_os(&target)
+    })
+    .await
+    .map_err(|e| format!("Failed to open folder: {e}"))?
+}
+
+// ---------------------------------------------------------------------------
+// Local AI Track Extraction Sidecar Commands
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+async fn get_tracks_engine_status(
+    app: AppHandle,
+    storage: State<'_, Arc<DesktopStorage>>,
+    tracks_mgr: State<'_, Arc<TracksEngineManager>>,
+) -> Result<TracksEngineStatus, String> {
+    let storage = Arc::clone(storage.inner());
+    let tracks_mgr = Arc::clone(tracks_mgr.inner());
+    tauri::async_runtime::spawn_blocking(move || tracks_mgr.status(&app, &storage))
+        .await
+        .map_err(|e| format!("Failed to query Track Extraction engine: {e}"))
+}
+
+#[tauri::command]
+async fn start_tracks_engine(
+    app: AppHandle,
+    storage: State<'_, Arc<DesktopStorage>>,
+    tracks_mgr: State<'_, Arc<TracksEngineManager>>,
+) -> Result<TracksEngineStatus, String> {
+    let storage = Arc::clone(storage.inner());
+    let tracks_mgr = Arc::clone(tracks_mgr.inner());
+    tauri::async_runtime::spawn_blocking(move || tracks_mgr.ensure_started(&app, &storage))
+        .await
+        .map_err(|e| format!("Failed to start Track Extraction engine: {e}"))?
+}
+
+#[tauri::command]
+async fn setup_tracks_engine(
+    app: AppHandle,
+    storage: State<'_, Arc<DesktopStorage>>,
+    tracks_mgr: State<'_, Arc<TracksEngineManager>>,
+) -> Result<TracksEngineStatus, String> {
+    let storage = Arc::clone(storage.inner());
+    let tracks_mgr = Arc::clone(tracks_mgr.inner());
+    tauri::async_runtime::spawn_blocking(move || tracks_mgr.setup_engine(&app, &storage))
+        .await
+        .map_err(|e| format!("Failed to set up Track Extraction engine: {e}"))?
+}
+
+#[tauri::command]
+async fn stop_tracks_engine(
+    tracks_mgr: State<'_, Arc<TracksEngineManager>>,
+) -> Result<(), String> {
+    let tracks_mgr = Arc::clone(tracks_mgr.inner());
+    tauri::async_runtime::spawn_blocking(move || tracks_mgr.stop())
+        .await
+        .map_err(|e| format!("Failed to stop Track Extraction engine: {e}"))
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let tracks_manager = Arc::new(TracksEngineManager::new());
+    let tracks_manager_for_exit = Arc::clone(&tracks_manager);
+
+    let app = tauri::Builder::default()
+        .setup(|app| {
+            let config_dir = app
+                .path()
+                .app_config_dir()
+                .map_err(|e| format!("Unable to resolve OS config directory: {e}"))?;
+            let default_data_dir = app
+                .path()
+                .app_data_dir()
+                .map_err(|e| format!("Unable to resolve OS data directory: {e}"))?;
+            let storage = Arc::new(DesktopStorage::new(config_dir, default_data_dir)?);
+            app.manage(storage);
+            Ok(())
+        })
         .manage(Arc::new(CoreAudioEngine::new()))
+        .manage(tracks_manager)
         .invoke_handler(tauri::generate_handler![
             list_audio_devices,
             start_audio_engine,
@@ -78,7 +242,22 @@ pub fn run() {
             update_audio_params,
             get_audio_status,
             run_loopback_test,
+            get_desktop_storage_info,
+            read_desktop_document,
+            write_desktop_document,
+            set_desktop_data_dir,
+            reveal_desktop_data_dir,
+            get_tracks_engine_status,
+            start_tracks_engine,
+            setup_tracks_engine,
+            stop_tracks_engine,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Guitarist Tools desktop application");
+        .build(tauri::generate_context!())
+        .expect("error while building Guitarist Tools desktop application");
+
+    app.run(move |_app_handle, event| {
+        if matches!(event, RunEvent::Exit) {
+            tracks_manager_for_exit.stop();
+        }
+    });
 }

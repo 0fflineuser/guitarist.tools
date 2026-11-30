@@ -1,0 +1,305 @@
+import { useCallback, useEffect, useState } from 'react';
+import { getRuntimeCapabilities } from '../audio/runtimeCapabilities';
+import { revealDesktopDataDir } from '../state/desktopStorage';
+import {
+  deleteTrackJob,
+  fetchTracksHealth,
+  getTrackJob,
+  getTracksEngineStatus,
+  listTrackJobs,
+  setupTracksEngine,
+  startTracksEngine,
+  subscribeToTrackJob,
+  subscribeTracksSetupLogs,
+  uploadTrackForExtraction,
+} from '../tracks/tracksApi';
+import type {
+  TrackJobRecord,
+  TracksEngineStatus,
+  TracksHealthInfo,
+  TrackUploadOptions,
+} from '../tracks/types';
+import { StemMixer } from '../components/tracks/StemMixer';
+import { TrackExtractionWebGate } from '../components/tracks/TrackExtractionWebGate';
+import { TrackJobProgress } from '../components/tracks/TrackJobProgress';
+import { TrackLibrarySidebar } from '../components/tracks/TrackLibrarySidebar';
+import { TrackUploadDropzone } from '../components/tracks/TrackUploadDropzone';
+import { Badge, Button, ModalDialog } from '../components/ui/Primitives';
+import styles from './TrackExtractionPage.module.css';
+
+function upsertJob(jobs: readonly TrackJobRecord[], updated: TrackJobRecord): TrackJobRecord[] {
+  const exists = jobs.some((job) => job.id === updated.id);
+  if (!exists) return [updated, ...jobs];
+  return jobs.map((job) => (job.id === updated.id ? updated : job));
+}
+
+export default function TrackExtractionPage() {
+  const { isTrackExtractionAvailable } = getRuntimeCapabilities();
+  if (!isTrackExtractionAvailable) {
+    return <TrackExtractionWebGate />;
+  }
+  return <DesktopTrackExtractionStudio />;
+}
+
+function DesktopTrackExtractionStudio() {
+  const [engineStatus, setEngineStatus] = useState<TracksEngineStatus | null>(null);
+  const [health, setHealth] = useState<TracksHealthInfo | null>(null);
+  const [booting, setBooting] = useState(true);
+  const [setupLog, setSetupLog] = useState<string | null>(null);
+  const [engineError, setEngineError] = useState<string | null>(null);
+
+  const [jobs, setJobs] = useState<TrackJobRecord[]>([]);
+  const [selectedJobId, setSelectedJobId] = useState<string | null>(null);
+  const [pendingDelete, setPendingDelete] = useState<TrackJobRecord | null>(null);
+  const [isUploading, setIsUploading] = useState(false);
+  const [uploadError, setUploadError] = useState<string | null>(null);
+
+  const apiBaseUrl = engineStatus?.running ? engineStatus.apiUrl : null;
+  const selectedJob = jobs.find((job) => job.id === selectedJobId) ?? null;
+
+  const hydrateFromEngine = useCallback(async (status: TracksEngineStatus) => {
+    setEngineStatus(status);
+    if (!status.running || !status.apiUrl) return;
+    try {
+      const [nextHealth, initialJobs] = await Promise.all([
+        fetchTracksHealth(status.apiUrl),
+        listTrackJobs(status.apiUrl),
+      ]);
+      setHealth(nextHealth);
+      setJobs(initialJobs);
+      setEngineError(null);
+    } catch (err) {
+      setEngineError(err instanceof Error ? err.message : String(err));
+    }
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    let unsubLogs: (() => void) | null = null;
+
+    void subscribeTracksSetupLogs((line) => {
+      if (active) setSetupLog(line);
+    }).then((fn) => {
+      unsubLogs = fn;
+    });
+
+    const init = async () => {
+      try {
+        const current = await getTracksEngineStatus();
+        if (!active || !current) return;
+        setEngineStatus(current);
+        if (current.running && current.apiUrl) {
+          await hydrateFromEngine(current);
+        } else if (current.pythonReady) {
+          const started = await startTracksEngine();
+          if (active) await hydrateFromEngine(started);
+        }
+      } catch (err) {
+        if (active) setEngineError(err instanceof Error ? err.message : String(err));
+      } finally {
+        if (active) setBooting(false);
+      }
+    };
+    void init();
+
+    return () => {
+      active = false;
+      unsubLogs?.();
+    };
+  }, [hydrateFromEngine]);
+
+  useEffect(() => {
+    if (!apiBaseUrl || !selectedJob) return;
+    if (selectedJob.status === 'completed' || selectedJob.status === 'failed') return;
+
+    return subscribeToTrackJob(
+      apiBaseUrl,
+      selectedJob.id,
+      (updated) => setJobs((prev) => upsertJob(prev, updated)),
+      () => {
+        void getTrackJob(apiBaseUrl, selectedJob.id)
+          .then((latest) => setJobs((prev) => upsertJob(prev, latest)))
+          .catch(() => {});
+      },
+    );
+  }, [apiBaseUrl, selectedJob]);
+
+  const handleStartOrSetup = async () => {
+    setBooting(true);
+    setEngineError(null);
+    setSetupLog(null);
+    try {
+      const next = engineStatus?.pythonReady
+        ? await startTracksEngine()
+        : await setupTracksEngine();
+      await hydrateFromEngine(next);
+    } catch (err) {
+      setEngineError(err instanceof Error ? err.message : String(err));
+      const refreshed = await getTracksEngineStatus().catch(() => null);
+      if (refreshed) setEngineStatus(refreshed);
+    } finally {
+      setBooting(false);
+    }
+  };
+
+  const handleUpload = useCallback(
+    async (file: File, options: TrackUploadOptions) => {
+      if (!apiBaseUrl) return;
+      setIsUploading(true);
+      setUploadError(null);
+      try {
+        const created = await uploadTrackForExtraction(apiBaseUrl, file, options);
+        setJobs((prev) => upsertJob(prev, created));
+        setSelectedJobId(created.id);
+      } catch (error) {
+        setUploadError(error instanceof Error ? error.message : 'Upload failed.');
+      } finally {
+        setIsUploading(false);
+      }
+    },
+    [apiBaseUrl],
+  );
+
+  const handleConfirmDelete = async () => {
+    if (!apiBaseUrl || !pendingDelete) return;
+    const targetId = pendingDelete.id;
+    setPendingDelete(null);
+    try {
+      await deleteTrackJob(apiBaseUrl, targetId);
+      setJobs((prev) => prev.filter((job) => job.id !== targetId));
+      setSelectedJobId((current) => (current === targetId ? null : current));
+    } catch (error) {
+      setUploadError(error instanceof Error ? error.message : 'Failed to delete extracted track.');
+    }
+  };
+
+  const handleNewSong = () => {
+    setSelectedJobId(null);
+    setUploadError(null);
+  };
+
+  return (
+    <div className={styles.page}>
+      <header className={styles.header}>
+        <div>
+          <span className={styles.kicker}>Studio · Local AI Stem Separation</span>
+          <h1 className={styles.title}>Track Extraction</h1>
+          <p className={styles.subtitle}>
+            Isolate vocals, drums, bass, full guitar, lead &amp; rhythm guitar, piano, and other instruments directly on
+            your machine and store stems in your portable Desktop data folder.
+          </p>
+        </div>
+
+        <div className={styles.headerActions}>
+          {health?.accelerator && <Badge tone="success">{health.accelerator}</Badge>}
+          <Button
+            variant="secondary"
+            size="sm"
+            icon="folder_open"
+            onClick={() => void revealDesktopDataDir('tracks')}
+          >
+            Open Stems Folder
+          </Button>
+        </div>
+      </header>
+
+      {(!apiBaseUrl || !engineStatus?.ffmpegReady || engineError) && (
+        <section className={styles.engineBanner} aria-label="Track extraction engine status">
+          <div className={styles.engineBannerInfo}>
+            <div className={styles.engineBannerTitle}>
+              <span
+                className={`${styles.statusDot} ${
+                  apiBaseUrl ? '' : booting ? styles.statusDotLive : styles.statusDotErr
+                }`}
+                aria-hidden="true"
+              />
+              <span>
+                {booting
+                  ? 'Starting Local Track Extraction Engine…'
+                  : !engineStatus?.pythonReady
+                    ? 'Local AI Extraction Runtime Not Installed Yet'
+                    : !engineStatus?.ffmpegReady
+                      ? 'FFmpeg Required for Audio/Video Decoding'
+                      : 'Local Track Extraction Engine Offline'}
+              </span>
+            </div>
+            <p className={styles.engineBannerSub}>
+              {engineError ??
+                (!engineStatus?.pythonReady
+                  ? 'Install the isolated Python stem-separation environment into your Desktop data folder (one-time setup).'
+                  : !engineStatus?.ffmpegReady
+                    ? 'Install FFmpeg (e.g. `brew install ffmpeg` on macOS) so MP3/MP4/WAV tracks can be decoded and encoded.'
+                    : 'Start the local FastAPI + HT-Demucs / BS-RoFormer worker to extract stems.' )}
+            </p>
+          </div>
+
+          <Button
+            variant="primary"
+            size="sm"
+            icon={engineStatus?.pythonReady ? 'play_arrow' : 'download'}
+            disabled={booting}
+            onClick={() => void handleStartOrSetup()}
+          >
+            {booting
+              ? 'Working…'
+              : engineStatus?.pythonReady
+                ? 'Start Engine'
+                : 'Install Extraction Engine'}
+          </Button>
+        </section>
+      )}
+
+      {setupLog && (
+        <div className={styles.setupLog} role="status" aria-live="polite">
+          {setupLog}
+        </div>
+      )}
+
+      <div className={styles.studioGrid}>
+        <TrackLibrarySidebar
+          jobs={jobs}
+          selectedJobId={selectedJobId}
+          onNewSong={handleNewSong}
+          onSelectJob={setSelectedJobId}
+          onRequestDeleteJob={setPendingDelete}
+        />
+
+        <div className={styles.workspaceCol}>
+          {!selectedJob ? (
+            <TrackUploadDropzone
+              isUploading={isUploading}
+              isEngineReady={Boolean(apiBaseUrl) && Boolean(engineStatus?.ffmpegReady)}
+              errorMessage={uploadError}
+              onSubmit={(file, options) => void handleUpload(file, options)}
+            />
+          ) : selectedJob.status === 'completed' && apiBaseUrl ? (
+            <StemMixer key={selectedJob.id} apiBaseUrl={apiBaseUrl} job={selectedJob} />
+          ) : (
+            <TrackJobProgress job={selectedJob} onReset={handleNewSong} />
+          )}
+        </div>
+      </div>
+
+      <ModalDialog
+        open={pendingDelete !== null}
+        title="Delete extracted track?"
+        onClose={() => setPendingDelete(null)}
+        footer={
+          <>
+            <Button variant="danger" onClick={() => void handleConfirmDelete()}>
+              Delete Track &amp; Stems
+            </Button>
+            <Button variant="secondary" autoFocus onClick={() => setPendingDelete(null)}>
+              Cancel
+            </Button>
+          </>
+        }
+      >
+        <p className={styles.subtitle}>
+          This permanently removes <strong>{pendingDelete?.original_filename}</strong> and its extracted audio stems
+          from your Desktop data folder.
+        </p>
+      </ModalDialog>
+    </div>
+  );
+}

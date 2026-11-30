@@ -70,54 +70,58 @@ export function createInitialPracticeData(): PracticeData {
   };
 }
 
-export function loadPracticeData(): PracticeData {
+/** Normalizes partial or legacy persisted PracticeData against current defaults. */
+export function normalizePracticeData(parsed: Partial<PracticeData> | null | undefined): PracticeData {
   const defaults = createInitialPracticeData();
+  if (!parsed || parsed.version !== 2) return defaults;
+  return {
+    ...defaults,
+    ...parsed,
+    songProgress: { ...defaults.songProgress, ...(parsed.songProgress ?? {}) },
+    stageOverrides: parsed.stageOverrides ?? {},
+    lastBpmByExercise: parsed.lastBpmByExercise ?? {},
+    bpmLogs: Array.isArray(parsed.bpmLogs) ? parsed.bpmLogs : [],
+    sessions: Array.isArray(parsed.sessions) ? parsed.sessions : [],
+    customWorkouts: Array.isArray(parsed.customWorkouts) ? parsed.customWorkouts : defaults.customWorkouts,
+    tabSongs: Array.isArray(parsed.tabSongs)
+      ? repairExistingTabSongs(parsed.tabSongs).songs
+      : defaults.tabSongs,
+    pedalboard:
+      parsed.pedalboard && Array.isArray(parsed.pedalboard.pedals)
+        ? {
+            pickup: parsed.pedalboard.pickup ?? defaults.pedalboard.pickup,
+            pedals: parsed.pedalboard.pedals,
+            nam: {
+              ...createDefaultNamConfig(),
+              ...(parsed.pedalboard.nam ?? {}),
+              // Migrate legacy starter IDs to real bundled TONE3000 NAM captures
+              activeProfileId:
+                parsed.pedalboard.nam?.activeProfileId &&
+                !parsed.pedalboard.nam.activeProfileId.startsWith('builtin-nam-')
+                  ? parsed.pedalboard.nam.activeProfileId
+                  : defaults.pedalboard.nam.activeProfileId,
+              activeProfileName:
+                parsed.pedalboard.nam?.activeProfileId &&
+                !parsed.pedalboard.nam.activeProfileId.startsWith('builtin-nam-')
+                  ? parsed.pedalboard.nam.activeProfileName
+                  : defaults.pedalboard.nam.activeProfileName,
+              activeIrId: parsed.pedalboard.nam?.activeIrId ?? defaults.pedalboard.nam.activeIrId,
+              activeIrName: parsed.pedalboard.nam?.activeIrName ?? defaults.pedalboard.nam.activeIrName,
+              cabEnabled: parsed.pedalboard.nam?.cabEnabled ?? true,
+              enabled: parsed.pedalboard.nam?.enabled ?? true,
+            },
+          }
+        : defaults.pedalboard,
+  };
+}
+
+export function loadPracticeData(): PracticeData {
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (!raw) return defaults;
-    const parsed = JSON.parse(raw) as Partial<PracticeData>;
-    if (!parsed || parsed.version !== 2) return defaults;
-    return {
-      ...defaults,
-      ...parsed,
-      songProgress: { ...defaults.songProgress, ...(parsed.songProgress ?? {}) },
-      stageOverrides: parsed.stageOverrides ?? {},
-      lastBpmByExercise: parsed.lastBpmByExercise ?? {},
-      bpmLogs: Array.isArray(parsed.bpmLogs) ? parsed.bpmLogs : [],
-      sessions: Array.isArray(parsed.sessions) ? parsed.sessions : [],
-      customWorkouts: Array.isArray(parsed.customWorkouts) ? parsed.customWorkouts : defaults.customWorkouts,
-      tabSongs: Array.isArray(parsed.tabSongs)
-        ? repairExistingTabSongs(parsed.tabSongs).songs
-        : defaults.tabSongs,
-      pedalboard:
-        parsed.pedalboard && Array.isArray(parsed.pedalboard.pedals)
-          ? {
-              pickup: parsed.pedalboard.pickup ?? defaults.pedalboard.pickup,
-              pedals: parsed.pedalboard.pedals,
-              nam: {
-                ...createDefaultNamConfig(),
-                ...(parsed.pedalboard.nam ?? {}),
-                // Migrate legacy starter IDs to real bundled TONE3000 NAM captures
-                activeProfileId:
-                  parsed.pedalboard.nam?.activeProfileId &&
-                  !parsed.pedalboard.nam.activeProfileId.startsWith('builtin-nam-')
-                    ? parsed.pedalboard.nam.activeProfileId
-                    : defaults.pedalboard.nam.activeProfileId,
-                activeProfileName:
-                  parsed.pedalboard.nam?.activeProfileId &&
-                  !parsed.pedalboard.nam.activeProfileId.startsWith('builtin-nam-')
-                    ? parsed.pedalboard.nam.activeProfileName
-                    : defaults.pedalboard.nam.activeProfileName,
-                activeIrId: parsed.pedalboard.nam?.activeIrId ?? defaults.pedalboard.nam.activeIrId,
-                activeIrName: parsed.pedalboard.nam?.activeIrName ?? defaults.pedalboard.nam.activeIrName,
-                cabEnabled: parsed.pedalboard.nam?.cabEnabled ?? true,
-                enabled: parsed.pedalboard.nam?.enabled ?? true,
-              },
-            }
-          : defaults.pedalboard,
-    };
+    if (!raw) return createInitialPracticeData();
+    return normalizePracticeData(JSON.parse(raw) as Partial<PracticeData>);
   } catch {
-    return defaults;
+    return createInitialPracticeData();
   }
 }
 

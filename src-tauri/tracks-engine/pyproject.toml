@@ -1,0 +1,26 @@
+[project]
+name = "tracks-backend"
+version = "0.1.0"
+description = "Audio stem separation backend with BS-RoFormer + Demucs ensemble and lead/rhythm guitar splitting"
+requires-python = ">=3.11,<3.14"
+dependencies = [
+    "fastapi>=0.115.0",
+    "uvicorn[standard]>=0.32.0",
+    "python-multipart>=0.0.12",
+    "soundfile>=0.12.1",
+    "scipy>=1.14.0",
+    "numpy>=1.26.0",
+    "audioread>=3.0.0",
+    "audio-separator[cpu]>=0.28.0",
+    "demucs>=4.0.1",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.3.0",
+    "httpx>=0.28.0",
+]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]

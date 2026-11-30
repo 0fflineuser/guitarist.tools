@@ -1,0 +1,135 @@
+import type { CSSProperties } from 'react';
+import { formatTrackFileSize } from '../../tracks/audioWaveforms';
+import { stemAudioUrl } from '../../tracks/tracksApi';
+import type { StemMetadata, TrackMixState } from '../../tracks/types';
+import { Badge } from '../ui/Primitives';
+import { WaveformCanvas } from './WaveformCanvas';
+import styles from '../../pages/TrackExtractionPage.module.css';
+
+interface StemTrackRowProps {
+  readonly apiBaseUrl: string;
+  readonly jobId: string;
+  readonly stem: StemMetadata;
+  readonly peaks: Float32Array | undefined;
+  readonly mixState: TrackMixState;
+  readonly isDimmed: boolean;
+  readonly progressRatio: number;
+  readonly onVolumeChange: (volume: number) => void;
+  readonly onToggleMute: () => void;
+  readonly onToggleSolo: () => void;
+  readonly onSeekRatio: (ratio: number) => void;
+}
+
+const STEM_COLORS: Readonly<Record<string, string>> = {
+  vocals: '#f472b6',
+  drums: '#fbbf24',
+  bass: '#a78bfa',
+  guitar: '#34d399',
+  lead_guitar: '#2dd4bf',
+  rhythm_guitar: '#38bdf8',
+  piano: '#7a85ff',
+  other: '#71717a',
+};
+
+export function StemTrackRow({
+  apiBaseUrl,
+  jobId,
+  stem,
+  peaks,
+  mixState,
+  isDimmed,
+  progressRatio,
+  onVolumeChange,
+  onToggleMute,
+  onToggleSolo,
+  onSeekRatio,
+}: StemTrackRowProps) {
+  const accent = STEM_COLORS[stem.id] ?? '#7a85ff';
+  const volumePercent = Math.round(mixState.volume * 100);
+  const sliderId = `stem-volume-${jobId}-${stem.id}`;
+  const sliderVars = {
+    '--attr-min': 0,
+    '--attr-max': 150,
+    '--control-value': volumePercent,
+    '--slider-fill-color': accent,
+  } as CSSProperties;
+
+  return (
+    <li className={`${styles.stemRow} ${isDimmed ? styles.stemRowDimmed : ''}`}>
+      <div className={styles.stemIdentity}>
+        <span className={styles.stemBar} style={{ backgroundColor: accent }} aria-hidden="true" />
+        <div className={styles.stemTitles}>
+          <div className={styles.stemNameLine}>
+            <span className={styles.stemName}>{stem.label}</span>
+            {stem.is_experimental && <Badge tone="neutral">Stage 2</Badge>}
+          </div>
+          <span className={`${styles.stemMeta} mono-tabular`}>
+            {stem.format.toUpperCase()} &middot; {formatTrackFileSize(stem.size_bytes)}
+          </span>
+        </div>
+      </div>
+
+      <div className={styles.stemControls}>
+        <button
+          type="button"
+          className={`${styles.mixBtn} ${mixState.isMuted ? styles.mixBtnMute : ''}`}
+          aria-pressed={mixState.isMuted}
+          aria-label={`Mute ${stem.label}`}
+          onClick={onToggleMute}
+        >
+          M
+        </button>
+
+        <button
+          type="button"
+          className={`${styles.mixBtn} ${mixState.isSolo ? styles.mixBtnSolo : ''}`}
+          aria-pressed={mixState.isSolo}
+          aria-label={`Solo ${stem.label}`}
+          onClick={onToggleSolo}
+        >
+          S
+        </button>
+
+        <div className={styles.volGroup}>
+          <label htmlFor={sliderId} className="sr-only">
+            {stem.label} volume
+          </label>
+          <input
+            id={sliderId}
+            type="range"
+            className={styles.studioSlider}
+            style={sliderVars}
+            min={0}
+            max={150}
+            value={volumePercent}
+            aria-valuetext={`${volumePercent} percent`}
+            onChange={(event) => onVolumeChange(Number(event.target.value) / 100)}
+          />
+          <span className={`${styles.volValue} mono-tabular`}>{volumePercent}%</span>
+        </div>
+      </div>
+
+      <div className={styles.waveformLane}>
+        <WaveformCanvas
+          peaks={peaks}
+          progressRatio={progressRatio}
+          color={accent}
+          isInactive={isDimmed}
+          onSeekRatio={onSeekRatio}
+        />
+      </div>
+
+      <a
+        href={stemAudioUrl(apiBaseUrl, jobId, stem.id, true)}
+        download
+        className={styles.stemDownloadLink}
+        aria-label={`Download ${stem.label} stem`}
+        title={`Download ${stem.label}`}
+      >
+        <span className="material-symbols-outlined" aria-hidden="true">
+          download
+        </span>
+      </a>
+    </li>
+  );
+}

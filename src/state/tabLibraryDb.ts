@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useState } from 'react';
+import { isTauriRuntime } from '../audio/nativeRhythmBridge';
 import {
   createDefaultTabLibrary,
   type CustomTabDocument,
   type TabFolder,
   type TabLibraryState,
 } from '../domain/tabBuilder';
+import { readDesktopDocument, writeDesktopDocument } from './desktopStorage';
 
 const DB_NAME = 'guitarist_tools_tab_library_v1';
 const STORE_NAME = 'library';
@@ -55,9 +57,24 @@ function writeLocalFallback(state: TabLibraryState): void {
   }
 }
 
-/** Loads the nested folder & custom tabs collection from IndexedDB (with localStorage fallback). */
+/** Loads the nested folder & custom tabs collection from Desktop disk (or IndexedDB + localStorage on web). */
 export async function loadTabLibrary(): Promise<TabLibraryState> {
   if (memoryCache) return memoryCache;
+
+  if (isTauriRuntime()) {
+    try {
+      const rawDisk = await readDesktopDocument('tab-library');
+      if (rawDisk) {
+        const parsed = JSON.parse(rawDisk) as Partial<TabLibraryState>;
+        if (parsed && parsed.version === 1 && Array.isArray(parsed.folders) && Array.isArray(parsed.tabs)) {
+          memoryCache = parsed as TabLibraryState;
+          return memoryCache;
+        }
+      }
+    } catch {
+      // Fall through to IndexedDB / localStorage migration
+    }
+  }
 
   const db = await openLibraryDb();
   if (db) {
@@ -81,6 +98,9 @@ export async function loadTabLibrary(): Promise<TabLibraryState> {
     db.close();
     if (fromIdb) {
       memoryCache = fromIdb;
+      if (isTauriRuntime()) {
+        void writeDesktopDocument('tab-library', JSON.stringify(fromIdb)).catch(() => {});
+      }
       return fromIdb;
     }
   }
@@ -92,10 +112,14 @@ export async function loadTabLibrary(): Promise<TabLibraryState> {
   return resolved;
 }
 
-/** Persists the tab library to IndexedDB + mirrors to localStorage fallback and notifies open views. */
+/** Persists the tab library to Desktop disk (when native), IndexedDB, and localStorage fallback. */
 export async function saveTabLibrary(state: TabLibraryState): Promise<void> {
   memoryCache = state;
   writeLocalFallback(state);
+
+  if (isTauriRuntime()) {
+    await writeDesktopDocument('tab-library', JSON.stringify(state)).catch(() => {});
+  }
 
   const db = await openLibraryDb();
   if (db) {

@@ -11,6 +11,11 @@ node_modules
 dist
 dist-ssr
 src-tauri/target
+src-tauri/tracks-engine/.venv
+src-tauri/tracks-engine/models_cache
+__pycache__/
+*.pyc
+.pytest_cache/
 *.local
 
 # Editor directories and files

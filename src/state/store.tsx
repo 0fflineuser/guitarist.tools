@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type {
   BpmLogEntry,
   MetronomeSound,
@@ -13,9 +13,12 @@ import type {
 import type { UploadedTabSong } from '../domain/tabModel';
 import type { PedalboardConfig } from '../domain/pedalboard';
 import { MASTERY_STAGES } from '../data/stages';
+import { isTauriRuntime } from '../audio/nativeRhythmBridge';
+import { readDesktopDocument, writeDesktopDocument } from './desktopStorage';
 import {
   createInitialPracticeData,
   loadPracticeData,
+  normalizePracticeData,
   repairExistingTabSongs,
   savePracticeData,
 } from './storage';
@@ -30,6 +33,7 @@ function makeId(prefix: string): string {
 
 export function PracticeProvider({ children }: { children: ReactNode }) {
   const [rawData, setData] = useState<PracticeData>(() => loadPracticeData());
+  const desktopHydratedRef = useRef(!isTauriRuntime());
 
   // Automatically upgrade legacy saved Seek And Destroy / Run To The Hills tabs (including across live HMR)
   const data = useMemo(() => {
@@ -37,8 +41,40 @@ export function PracticeProvider({ children }: { children: ReactNode }) {
     return changed ? { ...rawData, tabSongs: songs } : rawData;
   }, [rawData]);
 
+  // On Desktop, hydrate from portable practice.json (or migrate existing WebView storage to disk on first launch)
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    let active = true;
+    void readDesktopDocument('practice')
+      .then((raw) => {
+        if (!active) return;
+        desktopHydratedRef.current = true;
+        if (raw) {
+          try {
+            const parsed = JSON.parse(raw) as Partial<PracticeData>;
+            setData(normalizePracticeData(parsed));
+            return;
+          } catch {
+            // Fall through to re-write valid local snapshot
+          }
+        }
+        void writeDesktopDocument('practice', JSON.stringify(loadPracticeData())).catch(() => {});
+      })
+      .catch(() => {
+        desktopHydratedRef.current = true;
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
   useEffect(() => {
     savePracticeData(data);
+    if (!isTauriRuntime() || !desktopHydratedRef.current) return;
+    const timer = window.setTimeout(() => {
+      void writeDesktopDocument('practice', JSON.stringify(data)).catch(() => {});
+    }, 220);
+    return () => window.clearTimeout(timer);
   }, [data]);
 
   const setActiveStage = useCallback((stageId: string) => {

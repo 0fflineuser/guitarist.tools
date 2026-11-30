@@ -136,6 +136,25 @@
     opacity: 1;
   }
 
+  .sideLinkLabel {
+    flex: 1;
+    min-inline-size: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .desktopTag {
+    font-family: var(--font-mono);
+    font-size: 0.58rem;
+    padding: 0.08rem 0.32rem;
+    border-radius: var(--radius-xs);
+    border: 1px solid var(--border-subtle);
+    color: var(--text-muted);
+    background: var(--surface-panel);
+    flex-shrink: 0;
+  }
+
   .sidebarFooter {
     display: flex;
     align-items: center;

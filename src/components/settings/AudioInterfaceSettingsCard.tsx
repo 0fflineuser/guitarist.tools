@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
+  hydrateNativeAudioPrefsFromDesktop,
   listNativeAudioDevices,
   loadNativeAudioPrefs,
   saveNativeAudioPrefs,
@@ -34,6 +35,9 @@ export function AudioInterfaceSettingsCard() {
 
   useEffect(() => {
     let cancelled = false;
+    void hydrateNativeAudioPrefsFromDesktop().then((hydrated) => {
+      if (!cancelled) setPrefs(hydrated);
+    });
     listNativeAudioDevices()
       .then((list) => {
         if (!cancelled) {
