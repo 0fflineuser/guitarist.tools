@@ -3,6 +3,7 @@ import { NOTES } from '../domain/music';
 import {
   isTauriRuntime,
   listNativeAudioDevices,
+  loadNativeAudioPrefs,
   startNativeAudioEngine,
   stopNativeAudioEngine,
   subscribeNativeAudioEvents,
@@ -115,12 +116,20 @@ export function useLivePitch(enabled: boolean, callbacks?: LivePitchCallbacks): 
         try {
           const list = await listNativeAudioDevices();
           if (cancelled) return;
-          const recIn = list.recommendedInput ?? list.inputs[0]?.name ?? null;
-          const recOut = list.recommendedOutput ?? list.outputs[0]?.name ?? null;
+          const prefs = loadNativeAudioPrefs();
+          const hasSavedIn = prefs.inputDevice && list.inputs.some((d) => d.name === prefs.inputDevice);
+          const hasSavedOut = prefs.outputDevice && list.outputs.some((d) => d.name === prefs.outputDevice);
+          const recIn = (hasSavedIn ? prefs.inputDevice : null) ?? list.recommendedInput ?? list.inputs[0]?.name ?? null;
+          const recOut = (hasSavedOut ? prefs.outputDevice : null) ?? list.recommendedOutput ?? list.outputs[0]?.name ?? null;
           const inMeta = list.inputs.find((d) => d.name === recIn);
-          const chMode = inMeta && inMeta.channels >= 3 ? 'ch3-4' : 'auto';
+          const chMode =
+            prefs.channelMode !== 'auto'
+              ? prefs.channelMode
+              : inMeta?.isFractal && inMeta.channels >= 3
+                ? 'ch3-4'
+                : 'auto';
 
-          // Match Gallop's lowest-latency 32-frame CoreAudio driver configuration on AM4
+          // Cross-platform low-latency native audio (CoreAudio / WASAPI / ALSA) for any interface or amp modeler
           const status = await startNativeAudioEngine({
             inputDevice: recIn,
             outputDevice: recOut,
@@ -140,12 +149,11 @@ export function useLivePitch(enabled: boolean, callbacks?: LivePitchCallbacks): 
           const inputLatencyMs = status.hal?.inputTotalMs ?? 4.0;
           // Half of the 1536-sample YIN window (~16ms) + HAL hardware input latency
           const pitchCompMs = inputLatencyMs + 16;
-          const shortDev = (status.hal?.inputDeviceName ?? recIn ?? 'CoreAudio').replace(
-            /Fractal Audio Systems\s*/i,
-            '',
-          );
+          const rawDev = status.hal?.inputDeviceName ?? recIn ?? (status.hal?.driverBackend ?? 'Native Audio');
+          const shortDev = rawDev.length > 26 ? `${rawDev.slice(0, 25)}…` : rawDev;
           const bufFrames = status.hal?.bufferFrames ?? 32;
-          const driverLabel = `${shortDev} (${chMode === 'ch3-4' ? 'Ch 3–4 DI' : 'Auto'}) · ${bufFrames}f · ${inputLatencyMs.toFixed(1)}ms`;
+          const chTag = chMode === 'auto' ? 'Auto' : chMode.toUpperCase();
+          const driverLabel = `${shortDev} (${chTag}) · ${bufFrames}f · ${inputLatencyMs.toFixed(1)}ms`;
 
           unsubEvents = await subscribeNativeAudioEvents({
             onAttack: (attack) => {

@@ -15,11 +15,26 @@ Focused **Metal & Blues** guitar practice studio (Standard E) built as an offlin
 
 ```bash
 npm install
-npm run dev        # Start web PWA dev server
-npm run tauri:dev  # Launch native macOS Rust CoreAudio desktop app (64-sample / 1.33ms + Fractal AM4 Ch 3-4 Dry DI)
-npm run tauri:build# Build native macOS .app bundle
-npm run test       # Run Vitest domain test suite
-npm run typecheck  # Strict TypeScript check
-npm run lint       # ESLint check
-npm run build      # Typecheck + production Vite bundle
+npm run dev         # Start web PWA dev server
+npm run tauri:dev   # Launch cross-platform Rust desktop app (CoreAudio / WASAPI / ALSA — any interface or amp modeler)
+npm run tauri:build # Build desktop installer locally for your current OS
+npm run test        # Run Vitest domain test suite
+npm run typecheck   # Strict TypeScript check
+npm run lint        # ESLint check
+npm run build       # Typecheck + production Vite bundle
 ```
+
+## Releases & GitHub Pages Deployment
+
+```bash
+npm run release -- patch         # Bump patch version across package.json, tauri.conf.json & Cargo.toml, tag vX.Y.Z, and push
+npm run release -- minor         # Cut a minor release (or `major`, or explicit `2.1.0`)
+npm run release -- --dry-run     # Preview the release without modifying files or pushing
+npm run deploy:pages             # Deploy the web app to GitHub Pages without cutting a desktop release
+```
+
+Pushing a `v*.*.*` tag via `npm run release` automatically runs `.github/workflows/release.yml` to:
+1. Verify all frontend and Rust tests.
+2. Build native desktop installers with the Rust low-latency audio backend for **macOS (Apple Silicon & Intel)**, **Windows (x64 MSI/EXE)**, and **Linux (x64 AppImage/deb/rpm)**.
+3. Cut and publish the **GitHub Release** with all binaries attached.
+4. Deploy the updated web app to **GitHub Pages**.

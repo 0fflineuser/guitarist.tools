@@ -1,0 +1,171 @@
+name: Release Desktop Binaries & Deploy Pages
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Release tag to publish (e.g. v2.0.1). Leave empty to use package.json version.'
+        required: false
+        type: string
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: "release-${{ github.ref }}"
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: Verify Web & Rust Tests
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.resolve_tag.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: 'npm'
+
+      - name: Resolve release tag
+        id: resolve_tag
+        shell: bash
+        run: |
+          if [ "${{ github.ref_type }}" = "tag" ]; then
+            TAG="${{ github.ref_name }}"
+          elif [ -n "${{ inputs.release_tag }}" ]; then
+            TAG="${{ inputs.release_tag }}"
+          else
+            PKG_VER=$(node -p "require('./package.json').version")
+            TAG="v${PKG_VER}"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "Resolved release tag: ${TAG}"
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Lint, typecheck, test, and build web app
+        run: npm run lint && npm run test && npm run build
+
+  deploy-pages:
+    name: Deploy GitHub Pages
+    needs: verify
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: 'npm'
+
+      - run: npm ci
+      - run: npm run build
+
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: './dist'
+
+      - id: deployment
+        uses: actions/deploy-pages@v4
+
+  build-desktop:
+    name: Build Desktop (${{ matrix.label }})
+    needs: verify
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: macOS Apple Silicon (ARM64)
+            platform: macos-latest
+            target: aarch64-apple-darwin
+            args: --target aarch64-apple-darwin
+          - label: macOS Intel (x64)
+            platform: macos-latest
+            target: x86_64-apple-darwin
+            args: --target x86_64-apple-darwin
+          - label: Windows (x64)
+            platform: windows-latest
+            target: x86_64-pc-windows-msvc
+            args: --target x86_64-pc-windows-msvc
+          - label: Linux (x64)
+            platform: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            args: --target x86_64-unknown-linux-gnu
+
+    runs-on: ${{ matrix.platform }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: 'npm'
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Cache Rust build artifacts
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: './src-tauri -> target'
+
+      - name: Install Linux Tauri & ALSA audio dependencies
+        if: matrix.platform == 'ubuntu-22.04'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libappindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            libasound2-dev \
+            libssl-dev \
+            pkg-config
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Run Rust audio backend unit tests
+        if: matrix.target != 'x86_64-apple-darwin'
+        run: cargo test --manifest-path src-tauri/Cargo.toml
+
+      - name: Build Tauri bundle & publish GitHub Release
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tagName: ${{ needs.verify.outputs.tag }}
+          releaseName: "Guitarist Tools ${{ needs.verify.outputs.tag }}"
+          releaseBody: |
+            ## Guitarist Tools ${{ needs.verify.outputs.tag }}
+
+            ### Desktop Installers (Native Rust Low-Latency Audio)
+            Includes the full native Rust audio backend (**CoreAudio** on macOS, **WASAPI** on Windows, **ALSA** on Linux) supporting any guitar amp modeler or USB audio interface (Fractal, Line 6 Helix, Neural DSP Quad Cortex, Kemper, Boss Katana, Focusrite Scarlett, Universal Audio, Audient, MOTU, Behringer, etc.), plus offline PDF tab parsing and local IndexedDB Tab Builder storage.
+
+            - **macOS (Apple Silicon)**: `*_aarch64.dmg`
+            - **macOS (Intel)**: `*_x64.dmg`
+            - **Windows (64-bit)**: `*_x64-setup.exe` or `*_x64_en-US.msi`
+            - **Linux (64-bit)**: `*.AppImage`, `*.deb`, or `*.rpm`
+
+            ### Web App (GitHub Pages)
+            Live browser version (real 48 kHz DI + NAM WASM playback, Tab Builder, and `getUserMedia` pitch/onset drills): https://guitarist.tools
+          releaseDraft: false
+          prerelease: false
+          args: ${{ matrix.args }}

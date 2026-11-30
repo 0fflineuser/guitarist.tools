@@ -1,7 +1,7 @@
 [package]
 name = "guitarist-tools-desktop"
 version = "2.0.0"
-description = "Ultra-low-latency Rust CoreAudio desktop companion for guitarist.tools"
+description = "Cross-platform low-latency Rust audio desktop companion for guitarist.tools (CoreAudio / WASAPI / ALSA)"
 edition = "2021"
 
 [lib]

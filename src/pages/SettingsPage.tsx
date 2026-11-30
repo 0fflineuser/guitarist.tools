@@ -3,16 +3,19 @@ import type { ThemePreference } from '../domain/types';
 import { EXERCISES } from '../data/exercises';
 import { parseBackup, serializeBackup } from '../domain/backup';
 import { getExerciseStats } from '../domain/progress';
+import { getRuntimeCapabilities } from '../audio/runtimeCapabilities';
 import { createInitialPracticeData } from '../state/storage';
 import { usePractice } from '../state/store';
 import { useTheme } from '../state/useTheme';
 import { Badge, Button, Card, ModalDialog, SegmentedControl } from '../components/ui/Primitives';
 import { BpmSparkline } from '../components/ui/BpmSparkline';
+import { AudioInterfaceSettingsCard } from '../components/settings/AudioInterfaceSettingsCard';
 import styles from './SettingsPage.module.css';
 
 export default function SettingsPage() {
   const { data, replaceAllData, resetAllData } = usePractice();
   const { preference, systemPrefersDark, setPreference } = useTheme();
+  const { isDesktopApp } = getRuntimeCapabilities();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [statusMessage, setStatusMessage] = useState<{ tone: 'success' | 'danger'; text: string } | null>(null);
   const [confirmResetOpen, setConfirmResetOpen] = useState(false);
@@ -75,6 +78,8 @@ export default function SettingsPage() {
           />
         </div>
       </Card>
+
+      {isDesktopApp && <AudioInterfaceSettingsCard />}
 
       <Card className={styles.section}>
         <div className={styles.rowBetween}>

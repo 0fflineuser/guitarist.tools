@@ -49,7 +49,7 @@ export default function ExercisesPage() {
           <h1 className={styles.title}>Exercises</h1>
           <p className={styles.subtitle}>
             {isDesktopApp
-              ? 'Ultra-low-latency Fractal AM4 CoreAudio drills for picking sync, bend intonation, legato hammer-on/pull-off control, and all five CAGED shapes.'
+              ? 'Ultra-low-latency native audio drills for any guitar interface or amp modeler — picking sync, bend intonation, legato control, and all five CAGED shapes.'
               : 'Real-time Web Audio microphone (getUserMedia) drills for picking sync, bend intonation, legato hammer-on/pull-off control, and all five CAGED shapes.'}
           </p>
         </div>

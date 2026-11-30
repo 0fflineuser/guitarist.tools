@@ -2,13 +2,13 @@ import { describe, expect, it } from 'vitest';
 import { getRuntimeCapabilities } from './runtimeCapabilities';
 
 describe('runtimeCapabilities (Desktop Tauri+Rust vs Web fallback)', () => {
-  it('enables CoreAudio and PDF tab upload in Desktop Tauri mode', () => {
+  it('enables native Rust audio and PDF tab upload in Desktop Tauri mode', () => {
     const caps = getRuntimeCapabilities(true);
     expect(caps.isDesktopApp).toBe(true);
-    expect(caps.audioBackend).toBe('coreaudio');
+    expect(caps.audioBackend).toBe('native');
     expect(caps.isTabUploadAvailable).toBe(true);
-    expect(caps.inputShortLabel).toBe('AM4');
-    expect(caps.engineBadgeLabel).toContain('CoreAudio');
+    expect(caps.inputShortLabel).toBe('Interface');
+    expect(caps.engineBadgeLabel).toContain('Native Audio');
   });
 
   it('falls back to Web Audio getUserMedia and disables PDF tab upload in Web mode', () => {

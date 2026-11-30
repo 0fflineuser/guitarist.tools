@@ -2,17 +2,61 @@ export interface NativeAudioDeviceInfo {
   name: string;
   channels: number;
   isDefault: boolean;
+  isAudioInterface?: boolean;
   isFractal: boolean;
 }
 
 export interface NativeAudioDeviceList {
+  driverBackend?: string;
   inputs: NativeAudioDeviceInfo[];
   outputs: NativeAudioDeviceInfo[];
   recommendedInput: string | null;
   recommendedOutput: string | null;
 }
 
+export interface NativeAudioPreferences {
+  inputDevice: string | null;
+  outputDevice: string | null;
+  channelMode: string;
+}
+
+const AUDIO_PREFS_KEY = 'guitarist_tools_native_audio_prefs_v1';
+
+/** Loads saved user preference for native audio interface & input channel routing. */
+export function loadNativeAudioPrefs(): NativeAudioPreferences {
+  if (typeof window === 'undefined') {
+    return { inputDevice: null, outputDevice: null, channelMode: 'auto' };
+  }
+  try {
+    const raw = window.localStorage.getItem(AUDIO_PREFS_KEY);
+    if (!raw) return { inputDevice: null, outputDevice: null, channelMode: 'auto' };
+    const parsed = JSON.parse(raw) as Partial<NativeAudioPreferences>;
+    return {
+      inputDevice: typeof parsed.inputDevice === 'string' && parsed.inputDevice ? parsed.inputDevice : null,
+      outputDevice: typeof parsed.outputDevice === 'string' && parsed.outputDevice ? parsed.outputDevice : null,
+      channelMode: typeof parsed.channelMode === 'string' && parsed.channelMode ? parsed.channelMode : 'auto',
+    };
+  } catch {
+    return { inputDevice: null, outputDevice: null, channelMode: 'auto' };
+  }
+}
+
+/** Saves user-selected native audio interface & input channel routing for all drills & matchers. */
+export function saveNativeAudioPrefs(prefs: Partial<NativeAudioPreferences>): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const merged: NativeAudioPreferences = {
+      ...loadNativeAudioPrefs(),
+      ...prefs,
+    };
+    window.localStorage.setItem(AUDIO_PREFS_KEY, JSON.stringify(merged));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
 export interface HalLatencyReport {
+  driverBackend?: string;
   sampleRate: number;
   bufferFrames: number;
   bufferMs: number;

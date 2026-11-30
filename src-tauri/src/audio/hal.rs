@@ -1,9 +1,27 @@
 use serde::Serialize;
 
-/// Exact CoreAudio HAL latency telemetry queried directly from macOS audio drivers.
+/// Returns the active OS native audio driver name (CoreAudio / WASAPI / ALSA).
+pub fn native_driver_name() -> &'static str {
+    #[cfg(target_os = "macos")]
+    {
+        "CoreAudio"
+    }
+    #[cfg(target_os = "windows")]
+    {
+        "WASAPI"
+    }
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
+    {
+        "ALSA"
+    }
+}
+
+/// Hardware audio latency telemetry queried from the OS driver (CoreAudio HAL on macOS,
+/// buffer-based estimates on Windows WASAPI and Linux ALSA).
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HalLatencyReport {
+    pub driver_backend: String,
     pub sample_rate: u32,
     pub buffer_frames: u32,
     pub buffer_ms: f64,
@@ -214,6 +232,7 @@ pub fn query_hal_latency(
     let round_trip_hardware_ms = round2(input_total_ms + output_total_ms);
 
     HalLatencyReport {
+        driver_backend: native_driver_name().to_string(),
         sample_rate,
         buffer_frames,
         buffer_ms,

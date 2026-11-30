@@ -1,15 +1,15 @@
 import { isTauriRuntime } from './nativeRhythmBridge';
 
-export type AudioBackendKind = 'coreaudio' | 'web-audio';
+export type AudioBackendKind = 'native' | 'web-audio';
 
 export interface RuntimeCapabilities {
-  /** True when running inside the Tauri macOS desktop app with the Rust CoreAudio backend. */
+  /** True when running inside the Tauri desktop app with the Rust native audio backend. */
   readonly isDesktopApp: boolean;
-  /** Audio capture backend: native Rust CoreAudio on desktop, `getUserMedia` Web Audio in browsers. */
+  /** Audio capture backend: cross-platform Rust native audio on desktop (CoreAudio/WASAPI/ALSA), `getUserMedia` on web. */
   readonly audioBackend: AudioBackendKind;
   /** PDF/Gemini tab upload is only available in the desktop app; web mode disables tab upload. */
   readonly isTabUploadAvailable: boolean;
-  /** Concise short label for audio connection buttons ("AM4" vs "Mic"). */
+  /** Concise short label for audio connection buttons ("Interface" vs "Mic"). */
   readonly inputShortLabel: string;
   /** Studio footer badge label describing the active audio engine. */
   readonly engineBadgeLabel: string;
@@ -23,9 +23,9 @@ export function getRuntimeCapabilities(isDesktopOverride?: boolean): RuntimeCapa
   const isDesktopApp = isDesktopOverride ?? isTauriRuntime();
   return {
     isDesktopApp,
-    audioBackend: isDesktopApp ? 'coreaudio' : 'web-audio',
+    audioBackend: isDesktopApp ? 'native' : 'web-audio',
     isTabUploadAvailable: isDesktopApp,
-    inputShortLabel: isDesktopApp ? 'AM4' : 'Mic',
-    engineBadgeLabel: isDesktopApp ? 'CoreAudio · 48 kHz DI' : 'Web Audio · 48 kHz DI',
+    inputShortLabel: isDesktopApp ? 'Interface' : 'Mic',
+    engineBadgeLabel: isDesktopApp ? 'Native Audio · 48 kHz' : 'Web Audio · 48 kHz DI',
   };
 }

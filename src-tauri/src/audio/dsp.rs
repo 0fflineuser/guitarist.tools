@@ -1,27 +1,44 @@
 use std::f32::consts::TAU;
 
-/// Channel selector for multi-channel USB-C audio interfaces like Fractal AM4.
+/// Channel selector for any single- or multi-channel USB audio interface or guitar amp modeler.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChannelSelect {
     Auto,
     Ch12,
     Ch34,
+    Ch56,
+    Ch78,
     Single(usize),
 }
 
 impl ChannelSelect {
-    /// Extracts the active audio sample without halving mono DI signals when the paired channel is silent.
+    /// Extracts the active audio sample without halving mono DI signals when a paired channel is silent.
+    /// In `Auto` mode, scans every active channel in the frame and picks the strongest signal so any
+    /// interface or modeler (Ch 1, Ch 2 Hi-Z, Ch 3-4 DI, Ch 5-6, Ch 7-8) works out of the box.
     pub fn extract(&self, frame: &[f32]) -> f32 {
         let len = frame.len();
         if len == 0 {
             return 0.0;
         }
         match *self {
+            Self::Auto => frame
+                .iter()
+                .copied()
+                .max_by(|a, b| a.abs().total_cmp(&b.abs()))
+                .unwrap_or(0.0),
+            Self::Ch78 if len >= 8 => pick_stronger(frame[6], frame[7]),
+            Self::Ch78 if len >= 7 => frame[6],
+            Self::Ch56 if len >= 6 => pick_stronger(frame[4], frame[5]),
+            Self::Ch56 if len >= 5 => frame[4],
             Self::Ch34 if len >= 4 => pick_stronger(frame[2], frame[3]),
             Self::Ch34 if len >= 3 => frame[2],
             Self::Ch12 if len >= 2 => pick_stronger(frame[0], frame[1]),
             Self::Single(idx) if idx < len => frame[idx],
-            _ => frame[0],
+            _ => frame
+                .iter()
+                .copied()
+                .max_by(|a, b| a.abs().total_cmp(&b.abs()))
+                .unwrap_or(0.0),
         }
     }
 }
@@ -278,6 +295,13 @@ mod tests {
         let frame = [0.6_f32, 0.5, -0.18, 0.0];
         assert!((ChannelSelect::Ch34.extract(&frame) - (-0.18)).abs() < 1e-6);
         assert!((ChannelSelect::Ch12.extract(&frame) - 0.6).abs() < 1e-6);
+
+        // Auto picks active guitar channel across any 2ch/4ch/8ch interface (e.g. Focusrite Ch 2, Helix Ch 7)
+        let focusrite_ch2 = [0.001_f32, -0.42];
+        assert!((ChannelSelect::Auto.extract(&focusrite_ch2) - (-0.42)).abs() < 1e-6);
+        let helix_ch7 = [0.0_f32, 0.0, 0.0, 0.0, 0.0, 0.0, 0.31, 0.0];
+        assert!((ChannelSelect::Auto.extract(&helix_ch7) - 0.31).abs() < 1e-6);
+        assert!((ChannelSelect::Ch78.extract(&helix_ch7) - 0.31).abs() < 1e-6);
     }
 
     #[test]

@@ -15,7 +15,9 @@ import {
 } from '../../domain/rhythm';
 import {
   listNativeAudioDevices,
+  loadNativeAudioPrefs,
   runNativeLoopbackTest,
+  saveNativeAudioPrefs,
   setNativeMetronomeRunning,
   startNativeAudioEngine,
   stopNativeAudioEngine,
@@ -58,8 +60,8 @@ export function NativeCoreAudioSync({ initialPatternId = 'gallop' }: { initialPa
   const [devices, setDevices] = useState<NativeAudioDeviceList | null>(null);
   const [inputDevice, setInputDevice] = useState<string>('');
   const [outputDevice, setOutputDevice] = useState<string>('');
-  const [bufferFrames, setBufferFrames] = useState<number>(32);
-  const [channelMode, setChannelMode] = useState<string>('ch3-4');
+  const [bufferFrames, setBufferFrames] = useState<number>(64);
+  const [channelMode, setChannelMode] = useState<string>('auto');
   const [clickSubdivision, setClickSubdivision] = useState<ClickSubdivision>('1/4');
   const [threshold, setThreshold] = useState<number>(0.015);
   const [fineTrimMs, setFineTrimMs] = useState<number>(0);
@@ -161,16 +163,24 @@ export function NativeCoreAudioSync({ initialPatternId = 'gallop' }: { initialPa
     [],
   );
 
-  // Discover CoreAudio devices & auto-connect to Fractal AM4 (Ch 3-4 Dry DI, 64 smp = 1.33ms)
+  // Discover native audio devices & auto-connect to saved preference or any connected guitar interface/modeler
   useEffect(() => {
     let active = true;
     void listNativeAudioDevices().then((list) => {
       if (!active) return;
       setDevices(list);
-      const recIn = list.recommendedInput ?? list.inputs[0]?.name ?? '';
-      const recOut = list.recommendedOutput ?? list.outputs[0]?.name ?? '';
+      const prefs = loadNativeAudioPrefs();
+      const hasSavedIn = prefs.inputDevice && list.inputs.some((d) => d.name === prefs.inputDevice);
+      const hasSavedOut = prefs.outputDevice && list.outputs.some((d) => d.name === prefs.outputDevice);
+      const recIn = (hasSavedIn ? prefs.inputDevice : null) ?? list.recommendedInput ?? list.inputs[0]?.name ?? '';
+      const recOut = (hasSavedOut ? prefs.outputDevice : null) ?? list.recommendedOutput ?? list.outputs[0]?.name ?? '';
       const inMeta = list.inputs.find((d) => d.name === recIn);
-      const bestCh = inMeta && inMeta.channels >= 3 ? 'ch3-4' : 'auto';
+      const bestCh =
+        prefs.channelMode !== 'auto'
+          ? prefs.channelMode
+          : inMeta?.isFractal && inMeta.channels >= 3
+            ? 'ch3-4'
+            : 'auto';
       setInputDevice(recIn);
       setOutputDevice(recOut);
       setChannelMode(bestCh);
@@ -397,7 +407,9 @@ export function NativeCoreAudioSync({ initialPatternId = 'gallop' }: { initialPa
         <div className={styles.patternHeader}>
           <div>
             <div className={styles.badges}>
-              <Badge tone="success">Native Rust CoreAudio</Badge>
+              <Badge tone="success">
+                Native Rust {hal?.driverBackend ?? devices?.driverBackend ?? 'Audio'}
+              </Badge>
               <Badge tone="neutral">Goal {pattern.graduationBpm} BPM</Badge>
               {exerciseStats.bestBpm && <Badge tone="accent">PB {exerciseStats.bestBpm} BPM</Badge>}
             </div>
@@ -417,8 +429,11 @@ export function NativeCoreAudioSync({ initialPatternId = 'gallop' }: { initialPa
         <Card className={styles.controlCard}>
           <div className={styles.cardTop}>
             <div>
-              <h3 className={styles.cardHeading}>CoreAudio Interface Routing</h3>
-              <p className={styles.cardHint}>Direct 48 kHz macOS CoreAudio — zero browser audio buffer.</p>
+              <h3 className={styles.cardHeading}>Audio Interface Routing</h3>
+              <p className={styles.cardHint}>
+                Direct native {hal?.driverBackend ?? devices?.driverBackend ?? 'Rust'} audio — works with any amp
+                modeler or USB interface.
+              </p>
             </div>
             <Badge tone={isConnecting ? 'accent' : engineRunning ? 'success' : 'danger'}>
               {isConnecting ? 'Connecting…' : engineRunning ? 'Live' : 'Stopped'}
@@ -431,10 +446,16 @@ export function NativeCoreAudioSync({ initialPatternId = 'gallop' }: { initialPa
             <>
               <label className={styles.inlineField}>
                 <span>Input Device</span>
-                <select value={inputDevice} onChange={(e) => handleRestartWith({ inDev: e.target.value })}>
+                <select
+                  value={inputDevice}
+                  onChange={(e) => {
+                    saveNativeAudioPrefs({ inputDevice: e.target.value });
+                    handleRestartWith({ inDev: e.target.value });
+                  }}
+                >
                   {devices.inputs.map((d) => (
                     <option key={d.name} value={d.name}>
-                      {d.name} ({d.channels}ch){d.isFractal ? ' ★' : ''}
+                      {d.name} ({d.channels}ch){d.isAudioInterface || d.isFractal ? ' ★' : ''}
                     </option>
                   ))}
                 </select>
@@ -442,10 +463,16 @@ export function NativeCoreAudioSync({ initialPatternId = 'gallop' }: { initialPa
 
               <label className={styles.inlineField}>
                 <span>Output Device</span>
-                <select value={outputDevice} onChange={(e) => handleRestartWith({ outDev: e.target.value })}>
+                <select
+                  value={outputDevice}
+                  onChange={(e) => {
+                    saveNativeAudioPrefs({ outputDevice: e.target.value });
+                    handleRestartWith({ outDev: e.target.value });
+                  }}
+                >
                   {devices.outputs.map((d) => (
                     <option key={d.name} value={d.name}>
-                      {d.name} ({d.channels}ch){d.isFractal ? ' ★' : ''}
+                      {d.name} ({d.channels}ch){d.isAudioInterface || d.isFractal ? ' ★' : ''}
                     </option>
                   ))}
                 </select>
@@ -459,15 +486,23 @@ export function NativeCoreAudioSync({ initialPatternId = 'gallop' }: { initialPa
               value={channelMode}
               onChange={(e) => {
                 setChannelMode(e.target.value);
+                saveNativeAudioPrefs({ channelMode: e.target.value });
                 void updateNativeAudioParams({ channelMode: e.target.value });
               }}
             >
-              <option value="ch3-4">Ch 3–4 (AM4 Dry DI — Cleanest Transients)</option>
-              <option value="ch1-2">Ch 1–2 (AM4 Wet Amp Output)</option>
-              <option value="ch3">Ch 3 Only (Dry DI L)</option>
-              <option value="ch4">Ch 4 Only (Dry DI R)</option>
-              <option value="ch1">Ch 1 Only (Wet L)</option>
-              <option value="ch2">Ch 2 Only (Wet R)</option>
+              <option value="auto">Auto (Strongest Active Channel — Any Interface)</option>
+              <option value="ch1-2">Ch 1–2 (Main / Hi-Z Inputs)</option>
+              <option value="ch3-4">Ch 3–4 (Dry DI / Aux Pair)</option>
+              <option value="ch5-6">Ch 5–6 (Multi-Ch DI Pair)</option>
+              <option value="ch7-8">Ch 7–8 (Helix / 8ch Dry DI)</option>
+              <option value="ch1">Ch 1 Only</option>
+              <option value="ch2">Ch 2 Only</option>
+              <option value="ch3">Ch 3 Only</option>
+              <option value="ch4">Ch 4 Only</option>
+              <option value="ch5">Ch 5 Only</option>
+              <option value="ch6">Ch 6 Only</option>
+              <option value="ch7">Ch 7 Only</option>
+              <option value="ch8">Ch 8 Only</option>
             </select>
           </label>
 
@@ -523,7 +558,7 @@ export function NativeCoreAudioSync({ initialPatternId = 'gallop' }: { initialPa
           <div className={styles.cardTop}>
             <div>
               <h3 className={styles.cardHeading}>Hardware Metronome Lock</h3>
-              <p className={styles.cardHint}>Rendered sample-accurately inside CoreAudio callback.</p>
+              <p className={styles.cardHint}>Rendered sample-accurately inside the native Rust audio callback.</p>
             </div>
             <div className={styles.soundChips} role="radiogroup" aria-label="Click sound">
               {SOUNDS.map((s) => (
@@ -654,7 +689,7 @@ export function NativeCoreAudioSync({ initialPatternId = 'gallop' }: { initialPa
         <div className={styles.scopeHeader}>
           <div>
             <div className={styles.badges}>
-              <h3 className={styles.cardHeading}>Live CoreAudio Waveform vs. Metronome Grid (1 Bar)</h3>
+              <h3 className={styles.cardHeading}>Live Waveform vs. Metronome Grid (1 Bar)</h3>
               {isPlaying && (
                 <Badge tone={barPhase.mode === 'rest' ? 'info' : 'success'}>
                   {barPhase.mode === 'rest'

@@ -63,7 +63,9 @@ export function LatencyTestBench({
       <div className={styles.header}>
         <div>
           <div className={styles.badges}>
-            <Badge tone="success">CoreAudio HAL Hardware Clock</Badge>
+            <Badge tone="success">
+              {hal?.driverBackend ?? 'Native'} Hardware Clock
+            </Badge>
             {hal && (
               <Badge tone="neutral">
                 {(hal.sampleRate / 1000).toFixed(1)} kHz · {hal.bufferFrames} smp ({hal.bufferMs.toFixed(2)} ms)
@@ -76,12 +78,12 @@ export function LatencyTestBench({
           </div>
           <h3 className={styles.title}>Latency Test Bench &amp; Zero-Offset Verification</h3>
           <p className={styles.sub}>
-            CoreAudio HAL automatically cancels hardware converter, stream, and buffer latency on the monotonic Mach
-            clock. Use the tests below to measure physical residual delay down to ~0.0 ms.
+            The native Rust engine compensates hardware converter, stream, and buffer latency on a monotonic clock
+            (CoreAudio / WASAPI / ALSA). Use the tests below to measure physical residual delay down to ~0.0 ms.
           </p>
         </div>
 
-        <div className={styles.bufferPicker} role="radiogroup" aria-label="CoreAudio buffer size">
+        <div className={styles.bufferPicker} role="radiogroup" aria-label="Native audio buffer size">
           {BUFFER_OPTIONS.map((size) => {
             const ms = ((size / (hal?.sampleRate ?? 48000)) * 1000).toFixed(2);
             return (
@@ -138,7 +140,7 @@ export function LatencyTestBench({
               <h4 className={styles.testTitle}>1. Physical Impulse Loopback Ping Test</h4>
               <p className={styles.testDesc}>
                 Fires 5 sharp 3 ms impulse pings to measure exact physical round-trip latency and jitter. Hold your
-                guitar pickup near your monitor/headphones or patch loopback on AM4.
+                guitar pickup near your monitor/headphones or patch a loopback on your audio interface.
               </p>
             </div>
             <Button
@@ -194,7 +196,7 @@ export function LatencyTestBench({
               <h4 className={styles.testTitle}>2. Live 8-Beat Click-Lock Verification</h4>
               <p className={styles.testDesc}>
                 Pluck 8 muted open-E quarter notes right on the click to verify real-world alignment (accounts for any
-                AM4 DSP modeling delay on Wet channels or speaker air distance).
+                amp modeler DSP delay on Wet channels or speaker air distance).
               </p>
             </div>
             <div className={styles.btnPair}>

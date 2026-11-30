@@ -4,14 +4,17 @@ use std::thread;
 use std::time::Duration;
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use cpal::{BufferSize, SampleRate, Stream, StreamConfig};
+use cpal::{BufferSize, SampleFormat, Stream, StreamConfig};
 use crossbeam_channel::{bounded, Receiver, Sender};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter};
 
 use crate::audio::clock::{now_secs, stream_instant_to_secs};
+use crate::audio::devices::{
+    is_fractal_device, is_guitar_interface_or_modeler, resolve_stream_spec, select_device,
+};
 use crate::audio::dsp::{click_tier_for_slot, summarize_latency_ms, ChannelSelect, ClickVoice, OnsetDetector};
-use crate::audio::hal::{query_hal_latency, HalLatencyReport};
+use crate::audio::hal::{native_driver_name, query_hal_latency, HalLatencyReport};
 use crate::audio::loopback::LoopbackTestResult;
 use crate::audio::pitch::{detect_guitar_pitch, NativePitchEvent};
 
@@ -21,12 +24,14 @@ pub struct AudioDeviceInfo {
     pub name: String,
     pub channels: u16,
     pub is_default: bool,
+    pub is_audio_interface: bool,
     pub is_fractal: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AudioDeviceList {
+    pub driver_backend: String,
     pub inputs: Vec<AudioDeviceInfo>,
     pub outputs: Vec<AudioDeviceInfo>,
     pub recommended_input: Option<String>,
@@ -128,7 +133,7 @@ impl SharedParams {
             metronome_playing: AtomicBool::new(false),
             bpm: AtomicU32::new(135),
             threshold_milli: AtomicU32::new(45),
-            channel_mode_code: AtomicU8::new(2), // Default Ch 3-4 Dry DI on 4ch devices
+            channel_mode_code: AtomicU8::new(0), // Default Auto (works on any 1–8ch interface/modeler)
             sound_kind: AtomicU8::new(0),
             click_subdivision_code: AtomicU8::new(1), // Default 1/4 quarter notes
             fine_trim_micros: AtomicI32::new(0),
@@ -148,6 +153,12 @@ impl SharedParams {
             4 => ChannelSelect::Single(1),
             5 => ChannelSelect::Single(2),
             6 => ChannelSelect::Single(3),
+            7 => ChannelSelect::Ch56,
+            8 => ChannelSelect::Ch78,
+            9 => ChannelSelect::Single(4),
+            10 => ChannelSelect::Single(5),
+            11 => ChannelSelect::Single(6),
+            12 => ChannelSelect::Single(7),
             _ => ChannelSelect::Auto,
         }
     }
@@ -160,6 +171,12 @@ impl SharedParams {
             "ch2" => 4,
             "ch3" => 5,
             "ch4" => 6,
+            "ch5-6" => 7,
+            "ch7-8" => 8,
+            "ch5" => 9,
+            "ch6" => 10,
+            "ch7" => 11,
+            "ch8" => 12,
             _ => 0,
         };
         self.channel_mode_code.store(code, Ordering::Relaxed);
@@ -294,11 +311,11 @@ impl CoreAudioEngine {
             for dev in devs {
                 if let Ok(name) = dev.name() {
                     let channels = dev.default_input_config().map(|c| c.channels()).unwrap_or(1);
-                    let is_fractal = name.to_uppercase().contains("AM4")
-                        || name.to_uppercase().contains("FRACTAL")
-                        || name.to_uppercase().contains("AXE-FX");
+                    let is_fractal = is_fractal_device(&name);
+                    let is_audio_interface = is_guitar_interface_or_modeler(&name);
                     inputs.push(AudioDeviceInfo {
                         is_default: default_in.as_deref() == Some(name.as_str()),
+                        is_audio_interface,
                         is_fractal,
                         name,
                         channels,
@@ -312,11 +329,11 @@ impl CoreAudioEngine {
             for dev in devs {
                 if let Ok(name) = dev.name() {
                     let channels = dev.default_output_config().map(|c| c.channels()).unwrap_or(2);
-                    let is_fractal = name.to_uppercase().contains("AM4")
-                        || name.to_uppercase().contains("FRACTAL")
-                        || name.to_uppercase().contains("AXE-FX");
+                    let is_fractal = is_fractal_device(&name);
+                    let is_audio_interface = is_guitar_interface_or_modeler(&name);
                     outputs.push(AudioDeviceInfo {
                         is_default: default_out.as_deref() == Some(name.as_str()),
+                        is_audio_interface,
                         is_fractal,
                         name,
                         channels,
@@ -327,17 +344,20 @@ impl CoreAudioEngine {
 
         let recommended_input = inputs
             .iter()
-            .find(|d| d.is_fractal)
+            .find(|d| d.is_audio_interface)
             .or_else(|| inputs.iter().find(|d| d.is_default))
+            .or_else(|| inputs.first())
             .map(|d| d.name.clone());
 
         let recommended_output = outputs
             .iter()
-            .find(|d| d.is_fractal)
+            .find(|d| d.is_audio_interface)
             .or_else(|| outputs.iter().find(|d| d.is_default))
+            .or_else(|| outputs.first())
             .map(|d| d.name.clone());
 
         Ok(AudioDeviceList {
+            driver_backend: native_driver_name().to_string(),
             inputs,
             outputs,
             recommended_input,
@@ -420,7 +440,7 @@ impl CoreAudioEngine {
             None => EngineStatusSnapshot {
                 running: false,
                 metronome_playing: false,
-                channel_mode: "ch3-4".into(),
+                channel_mode: "auto".into(),
                 fine_trim_ms: self.params.fine_trim_micros.load(Ordering::Relaxed) as f64 / 1000.0,
                 hal: None,
             },
@@ -432,7 +452,7 @@ impl CoreAudioEngine {
         let hal_rtt = {
             let guard = self.meta.lock().unwrap();
             let Some(ref running) = *guard else {
-                return Err("Start the CoreAudio engine first before running the latency test.".into());
+                return Err("Start the native audio engine first before running the latency test.".into());
             };
             running.hal.round_trip_hardware_ms
         };
@@ -477,7 +497,7 @@ impl CoreAudioEngine {
         if residual_pings_ms.is_empty() {
             return Ok(LoopbackTestResult {
                 success: false,
-                message: "No returning ping detected. Hold your guitar pickups near your speaker/headphones (or connect a loopback cable/routing on AM4) and lower the Pick Gate slightly.".into(),
+                message: "No returning ping detected. Hold your guitar pickups near your speaker/headphones (or patch a loopback on your audio interface) and lower the Pick Gate slightly.".into(),
                 pings_ms: vec![],
                 median_rtt_ms: hal_rtt,
                 jitter_ms: 0.0,
@@ -492,8 +512,9 @@ impl CoreAudioEngine {
         Ok(LoopbackTestResult {
             success: true,
             message: format!(
-                "Captured {}/5 loopback pings · Residual after CoreAudio HAL compensation: {:+.2} ms (jitter {:.2} ms).",
+                "Captured {}/5 loopback pings · Residual after {} driver compensation: {:+.2} ms (jitter {:.2} ms).",
                 residual_pings_ms.len(),
+                native_driver_name(),
                 median_residual_ms,
                 jitter_ms
             ),
@@ -518,36 +539,27 @@ fn open_streams(
         cfg.input_device.as_deref(),
         host.default_input_device(),
     )
-    .ok_or_else(|| "No CoreAudio input device found.".to_string())?;
+    .ok_or_else(|| format!("No {} audio input device found.", native_driver_name()))?;
 
     let output_device = select_device(
         host.output_devices().map_err(|e| e.to_string())?,
         cfg.output_device.as_deref(),
         host.default_output_device(),
     )
-    .ok_or_else(|| "No CoreAudio output device found.".to_string())?;
+    .ok_or_else(|| format!("No {} audio output device found.", native_driver_name()))?;
 
     let in_name = input_device.name().unwrap_or_else(|_| "Input".into());
     let out_name = output_device.name().unwrap_or_else(|_| "Output".into());
 
-    let in_default = input_device.default_input_config().map_err(|e| e.to_string())?;
-    let out_default = output_device.default_output_config().map_err(|e| e.to_string())?;
+    let in_spec = resolve_stream_spec(&input_device, true, cfg.buffer_frames)?;
+    let out_spec = resolve_stream_spec(&output_device, false, cfg.buffer_frames)?;
 
-    let sample_rate = out_default.sample_rate().0.max(44100);
-    let buffer_frames = cfg.buffer_frames.clamp(32, 512);
-    let in_channels = in_default.channels();
-    let out_channels = out_default.channels();
-
-    let in_config = StreamConfig {
-        channels: in_channels,
-        sample_rate: SampleRate(sample_rate),
-        buffer_size: BufferSize::Fixed(buffer_frames),
-    };
-    let out_config = StreamConfig {
-        channels: out_channels,
-        sample_rate: SampleRate(sample_rate),
-        buffer_size: BufferSize::Fixed(buffer_frames),
-    };
+    let sample_rate = in_spec.config.sample_rate.0.max(out_spec.config.sample_rate.0);
+    let buffer_frames = in_spec
+        .effective_buffer_frames
+        .max(out_spec.effective_buffer_frames);
+    let in_channels = in_spec.config.channels;
+    let out_channels = out_spec.config.channels;
 
     params.bpm.store(cfg.bpm.clamp(30, 300), Ordering::Relaxed);
     params
@@ -568,8 +580,20 @@ fn open_streams(
 
     let (tx, rx): (Sender<AudioEvent>, Receiver<AudioEvent>) = bounded(2048);
 
-    let input_stream = build_input_stream(&input_device, &in_config, Arc::clone(params), tx.clone())?;
-    let output_stream = build_output_stream(&output_device, &out_config, Arc::clone(params), tx)?;
+    let input_stream = open_input_stream_with_fallback(
+        &input_device,
+        &in_spec.config,
+        in_spec.sample_format,
+        Arc::clone(params),
+        tx.clone(),
+    )?;
+    let output_stream = open_output_stream_with_fallback(
+        &output_device,
+        &out_spec.config,
+        out_spec.sample_format,
+        Arc::clone(params),
+        tx,
+    )?;
 
     input_stream
         .play()
@@ -622,37 +646,90 @@ fn open_streams(
     ))
 }
 
-fn select_device<I: Iterator<Item = cpal::Device>>(
-    devices: I,
-    requested_name: Option<&str>,
-    fallback: Option<cpal::Device>,
-) -> Option<cpal::Device> {
-    let all: Vec<cpal::Device> = devices.collect();
-    if let Some(name) = requested_name {
-        if let Some(found) = all.into_iter().find(|d| d.name().ok().as_deref() == Some(name)) {
-            return Some(found);
+fn open_input_stream_with_fallback(
+    device: &cpal::Device,
+    config: &StreamConfig,
+    sample_format: SampleFormat,
+    params: Arc<SharedParams>,
+    tx: Sender<AudioEvent>,
+) -> Result<Stream, String> {
+    match build_input_stream_for_format(device, config, sample_format, Arc::clone(&params), tx.clone()) {
+        Ok(stream) => Ok(stream),
+        Err(first_err) if matches!(config.buffer_size, BufferSize::Fixed(_)) => {
+            // Windows WASAPI shared mode & some Linux ALSA backends reject fixed buffer sizes; retry Default
+            let fallback_cfg = StreamConfig {
+                buffer_size: BufferSize::Default,
+                ..*config
+            };
+            build_input_stream_for_format(device, &fallback_cfg, sample_format, params, tx)
+                .map_err(|e| format!("{first_err} (fallback Default buffer also failed: {e})"))
         }
-        return fallback;
+        Err(err) => Err(err),
     }
-    // Auto-prefer Fractal AM4 if plugged in
-    if let Some(fractal) = all.into_iter().find(|d| {
-        d.name()
-            .ok()
-            .map(|n| n.to_uppercase().contains("AM4") || n.to_uppercase().contains("FRACTAL"))
-            .unwrap_or(false)
-    }) {
-        return Some(fractal);
-    }
-    fallback
 }
 
-fn build_input_stream(
+fn open_output_stream_with_fallback(
+    device: &cpal::Device,
+    config: &StreamConfig,
+    sample_format: SampleFormat,
+    params: Arc<SharedParams>,
+    tx: Sender<AudioEvent>,
+) -> Result<Stream, String> {
+    match build_output_stream_for_format(device, config, sample_format, Arc::clone(&params), tx.clone()) {
+        Ok(stream) => Ok(stream),
+        Err(first_err) if matches!(config.buffer_size, BufferSize::Fixed(_)) => {
+            let fallback_cfg = StreamConfig {
+                buffer_size: BufferSize::Default,
+                ..*config
+            };
+            build_output_stream_for_format(device, &fallback_cfg, sample_format, params, tx)
+                .map_err(|e| format!("{first_err} (fallback Default buffer also failed: {e})"))
+        }
+        Err(err) => Err(err),
+    }
+}
+
+fn build_input_stream_for_format(
+    device: &cpal::Device,
+    config: &StreamConfig,
+    sample_format: SampleFormat,
+    params: Arc<SharedParams>,
+    tx: Sender<AudioEvent>,
+) -> Result<Stream, String> {
+    match sample_format {
+        SampleFormat::F32 => build_input_stream_typed::<f32>(device, config, params, tx),
+        SampleFormat::I16 => build_input_stream_typed::<i16>(device, config, params, tx),
+        SampleFormat::U16 => build_input_stream_typed::<u16>(device, config, params, tx),
+        other => Err(format!("Unsupported input sample format: {other:?}")),
+    }
+}
+
+fn build_output_stream_for_format(
+    device: &cpal::Device,
+    config: &StreamConfig,
+    sample_format: SampleFormat,
+    params: Arc<SharedParams>,
+    tx: Sender<AudioEvent>,
+) -> Result<Stream, String> {
+    match sample_format {
+        SampleFormat::F32 => build_output_stream_typed::<f32>(device, config, params, tx),
+        SampleFormat::I16 => build_output_stream_typed::<i16>(device, config, params, tx),
+        SampleFormat::U16 => build_output_stream_typed::<u16>(device, config, params, tx),
+        other => Err(format!("Unsupported output sample format: {other:?}")),
+    }
+}
+
+fn build_input_stream_typed<T>(
     device: &cpal::Device,
     config: &StreamConfig,
     params: Arc<SharedParams>,
     tx: Sender<AudioEvent>,
-) -> Result<Stream, String> {
-    let channels = config.channels as usize;
+) -> Result<Stream, String>
+where
+    T: cpal::SizedSample,
+    f32: cpal::FromSample<T>,
+{
+    let channels = config.channels.max(1) as usize;
     let sr = config.sample_rate.0 as f64;
     let mut detector = OnsetDetector::new(sr);
     let mut acc_sum_sq: f64 = 0.0;
@@ -679,10 +756,12 @@ fn build_input_stream(
         }
     });
 
+    let mut frame_f32 = vec![0.0_f32; channels];
+
     device
         .build_input_stream(
             config,
-            move |data: &[f32], info: &cpal::InputCallbackInfo| {
+            move |data: &[T], info: &cpal::InputCallbackInfo| {
                 let cb_now = now_secs();
                 let ts = info.timestamp();
                 let capture_start = stream_instant_to_secs(ts.capture, ts.callback, cb_now);
@@ -702,15 +781,19 @@ fn build_input_stream(
                     params.min_debounce_ms.load(Ordering::Relaxed) as f64 / 1000.0
                 };
 
-                for (frame_idx, frame) in data.chunks_exact(channels).enumerate() {
-                    for ch in 0..channels.min(4) {
-                        let a = frame[ch].abs();
-                        if a > ch_peaks[ch] {
-                            ch_peaks[ch] = a;
+                for (frame_idx, raw_frame) in data.chunks_exact(channels).enumerate() {
+                    for (ch, &raw_sample) in raw_frame.iter().enumerate() {
+                        let val: f32 = raw_sample.to_sample::<f32>();
+                        frame_f32[ch] = val;
+                        if ch < 4 {
+                            let a = val.abs();
+                            if a > ch_peaks[ch] {
+                                ch_peaks[ch] = a;
+                            }
                         }
                     }
 
-                    let s = channel_sel.extract(frame);
+                    let s = channel_sel.extract(&frame_f32);
                     pitch_ring[pitch_pos] = s;
                     pitch_pos = (pitch_pos + 1) % PITCH_WIN;
                     pitch_hop += 1;
@@ -761,19 +844,22 @@ fn build_input_stream(
                     }
                 }
             },
-            |err| eprintln!("CoreAudio input stream error: {err}"),
+            |err| eprintln!("Native audio input stream error: {err}"),
             None,
         )
         .map_err(|e| format!("Failed to open input stream: {e}"))
 }
 
-fn build_output_stream(
+fn build_output_stream_typed<T>(
     device: &cpal::Device,
     config: &StreamConfig,
     params: Arc<SharedParams>,
     tx: Sender<AudioEvent>,
-) -> Result<Stream, String> {
-    let channels = config.channels as usize;
+) -> Result<Stream, String>
+where
+    T: cpal::SizedSample + cpal::FromSample<f32>,
+{
+    let channels = config.channels.max(1) as usize;
     let sr = config.sample_rate.0 as f64;
     let sr_f32 = config.sample_rate.0 as f32;
 
@@ -788,7 +874,7 @@ fn build_output_stream(
     device
         .build_output_stream(
             config,
-            move |data: &mut [f32], info: &cpal::OutputCallbackInfo| {
+            move |data: &mut [T], info: &cpal::OutputCallbackInfo| {
                 let cb_now = now_secs();
                 let ts = info.timestamp();
                 let playback_start = stream_instant_to_secs(ts.playback, ts.callback, cb_now);
@@ -851,13 +937,13 @@ fn build_output_stream(
                         samples_until_next_slot -= 1.0;
                     }
 
-                    let out = click_voice.next_sample(sr_f32);
+                    let out = T::from_sample(click_voice.next_sample(sr_f32));
                     for ch_sample in frame.iter_mut() {
                         *ch_sample = out;
                     }
                 }
             },
-            |err| eprintln!("CoreAudio output stream error: {err}"),
+            |err| eprintln!("Native audio output stream error: {err}"),
             None,
         )
         .map_err(|e| format!("Failed to open output stream: {e}"))
