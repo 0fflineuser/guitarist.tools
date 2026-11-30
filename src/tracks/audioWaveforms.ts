@@ -1,7 +1,8 @@
 import { stemAudioUrl } from './tracksApi';
-import type { StemMetadata } from './types';
+import type { GuitarMixMode, StemMetadata, TrackMixState } from './types';
 
-const DEFAULT_PEAK_BARS = 140;
+/** High-resolution peak count per stem so up to 16x zoomed waveform sections stay crisp. */
+export const DEFAULT_PEAK_BARS = 2400;
 
 export interface DecodedStemSet {
   readonly buffers: Record<string, AudioBuffer>;
@@ -64,6 +65,68 @@ export function computeWaveformPeaks(buffer: AudioBuffer, bars = DEFAULT_PEAK_BA
     peaks[i] = (peaks[i] ?? 0) / maxPeak;
   }
   return peaks;
+}
+
+/**
+ * Combines decoded per-stem peaks into a single normalized full-song waveform graphic,
+ * honoring guitar mix mode (split vs. combined) and active mute/solo/volume states.
+ */
+export function computeMasterWaveformPeaks(
+  waveforms: Readonly<Record<string, Float32Array>>,
+  stems: readonly StemMetadata[],
+  guitarMode: GuitarMixMode,
+  hasSplitGuitar: boolean,
+  mixState?: Readonly<Record<string, TrackMixState>>,
+): Float32Array | undefined {
+  const included: { peaks: Float32Array; weight: number }[] = [];
+  const hasAnySolo = mixState ? stems.some((s) => mixState[s.id]?.isSolo) : false;
+
+  for (const stem of stems) {
+    const peaks = waveforms[stem.id];
+    if (!peaks || peaks.length === 0) continue;
+    const excludedByGuitar =
+      hasSplitGuitar &&
+      ((guitarMode === 'split' && stem.id === 'guitar') ||
+        (guitarMode === 'combined' && stem.is_sub_stem));
+    if (excludedByGuitar) continue;
+
+    let weight = 1;
+    if (mixState) {
+      const state = mixState[stem.id];
+      if (state) {
+        if (state.isMuted || (hasAnySolo && !state.isSolo)) {
+          weight = 0.08;
+        } else {
+          weight = Math.max(0.1, state.volume);
+        }
+      }
+    }
+    included.push({ peaks, weight });
+  }
+
+  if (included.length === 0) return undefined;
+  const length = included[0]!.peaks.length;
+  const combined = new Float32Array(length);
+  let maxVal = 0.001;
+
+  for (let i = 0; i < length; i++) {
+    let sumSq = 0;
+    let peakVal = 0;
+    for (const entry of included) {
+      const v = (entry.peaks[i] ?? 0) * entry.weight;
+      sumSq += v * v;
+      if (v > peakVal) peakVal = v;
+    }
+    // Blend RMS energy with transient peak so full-mix waveform shows both density & attacks
+    const blended = Math.sqrt(sumSq / included.length) * 0.65 + peakVal * 0.35;
+    combined[i] = blended;
+    if (blended > maxVal) maxVal = blended;
+  }
+
+  for (let i = 0; i < length; i++) {
+    combined[i] = (combined[i] ?? 0) / maxVal;
+  }
+  return combined;
 }
 
 export function formatTrackTime(seconds: number): string {

@@ -1,5 +1,7 @@
 import { useState } from 'react';
 import type { TabTrack, UploadedTabSong } from '../domain/tabModel';
+import { exportTabDocumentToPdf } from '../domain/pdf/exportTabPdf';
+import { uploadedSongToPdfDocument } from '../domain/pdf/types';
 import { getRuntimeCapabilities } from '../audio/runtimeCapabilities';
 import { usePractice } from '../state/store';
 import { Badge, Button, Card } from '../components/ui/Primitives';
@@ -72,9 +74,20 @@ export default function TabsPage() {
 
         <div className={styles.headerActions}>
           {activeSong && (
-            <Button variant="secondary" icon="arrow_back" onClick={() => setSelectedSongId(null)}>
-              All Songs
-            </Button>
+            <>
+              <Button variant="secondary" icon="arrow_back" onClick={() => setSelectedSongId(null)}>
+                All Songs
+              </Button>
+              <Button
+                variant="secondary"
+                size="sm"
+                icon="picture_as_pdf"
+                disabled={activeSong.tracks.length === 0}
+                onClick={() => void exportTabDocumentToPdf(uploadedSongToPdfDocument(activeSong))}
+              >
+                {activeSong.tracks.length > 1 ? 'Export Song PDF' : 'Export PDF'}
+              </Button>
+            </>
           )}
           <Button
             variant={isTabUploadAvailable ? 'primary' : 'secondary'}
@@ -168,6 +181,15 @@ export default function TabsPage() {
                   <Button variant="primary" size="sm" icon="play_arrow" onClick={() => openSong(song)}>
                     Open Player
                   </Button>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    icon="picture_as_pdf"
+                    disabled={song.tracks.length === 0}
+                    onClick={() => void exportTabDocumentToPdf(uploadedSongToPdfDocument(song))}
+                  >
+                    Export PDF
+                  </Button>
                   {isTabUploadAvailable && (
                     <Button variant="secondary" size="sm" icon="add" onClick={() => handleOpenUpload(song.id)}>
                       Add Track
@@ -231,7 +253,15 @@ export default function TabsPage() {
             </div>
           </Card>
 
-          {activeTrack && <TabPlayer key={activeTrack.id} track={activeTrack} onUpdateTrack={handleUpdateTrack} />}
+          {activeTrack && (
+            <TabPlayer
+              key={activeTrack.id}
+              track={activeTrack}
+              songTitle={activeSong.title}
+              songArtist={activeSong.artist}
+              onUpdateTrack={handleUpdateTrack}
+            />
+          )}
         </div>
       )}
 

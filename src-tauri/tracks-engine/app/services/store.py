@@ -10,8 +10,23 @@ import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 
-from app.errors import JobNotFoundError, StemNotFoundError
-from app.models import JobRecord, JobStatus, OutputFormat, SeparationMode, StemMetadata
+from app.errors import (
+    ArtworkNotFoundError,
+    BeatMapNotFoundError,
+    JobNotFoundError,
+    StemNotFoundError,
+)
+from app.models import (
+    BeatMap,
+    BeatMapOverridesPatch,
+    BeatMapStatus,
+    JobRecord,
+    JobStatus,
+    OutputFormat,
+    SeparationMode,
+    StemMetadata,
+)
+from app.services.artwork import extract_artwork
 
 CREATE_JOBS_TABLE_SQL = """
 CREATE TABLE IF NOT EXISTS jobs (
@@ -27,9 +42,22 @@ CREATE TABLE IF NOT EXISTS jobs (
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     error_message TEXT,
-    stems_json TEXT NOT NULL
+    stems_json TEXT NOT NULL,
+    beat_map_status TEXT NOT NULL DEFAULT 'none',
+    median_bpm REAL,
+    dominant_beats_per_bar INTEGER,
+    is_variable_tempo INTEGER NOT NULL DEFAULT 0,
+    has_artwork INTEGER NOT NULL DEFAULT 0
 )
 """
+
+SCHEMA_MIGRATIONS: tuple[tuple[str, str], ...] = (
+    ("beat_map_status", "TEXT NOT NULL DEFAULT 'none'"),
+    ("median_bpm", "REAL"),
+    ("dominant_beats_per_bar", "INTEGER"),
+    ("is_variable_tempo", "INTEGER NOT NULL DEFAULT 0"),
+    ("has_artwork", "INTEGER NOT NULL DEFAULT 0"),
+)
 
 
 def utc_now_iso() -> str:
@@ -114,6 +142,76 @@ class JobStore:
         """Return the final encoded stems directory for a given job."""
         return self.job_dir(job_id) / "stems"
 
+    def beat_map_path(self, job_id: str) -> Path:
+        """Return the JSON artifact path storing the BeatMap for a given job."""
+        return self.job_dir(job_id) / "beat_map.json"
+
+    def artwork_path(self, job_id: str) -> Path:
+        """Return the cached JPEG artwork path for a given job."""
+        return self.job_dir(job_id) / "artwork.jpg"
+
+    def resolve_artwork_path(self, job_id: str) -> Path:
+        """Return the artwork JPEG path, lazily extracting from source.* for legacy jobs."""
+        job = self.get_job(job_id)
+        art_path = self.artwork_path(job_id)
+        if art_path.is_file():
+            if not job.has_artwork:
+                self.update_job(job_id, has_artwork=True)
+            return art_path
+
+        for candidate in sorted(self.job_dir(job_id).glob("source.*")):
+            if candidate.is_file():
+                extracted = extract_artwork(candidate, art_path, job.duration_seconds)
+                if extracted is not None:
+                    self.update_job(job_id, has_artwork=True)
+                    return extracted
+        raise ArtworkNotFoundError(f"No embedded artwork available for job '{job_id}'.")
+
+    def backfill_existing_artwork(self) -> None:
+        """Extract cached artwork.jpg for already-completed legacy jobs that still have source.*."""
+        for job in self.list_jobs(limit=100):
+            if job.has_artwork and self.artwork_path(job.id).is_file():
+                continue
+            try:
+                self.resolve_artwork_path(job.id)
+            except ArtworkNotFoundError:
+                continue
+
+    def save_beat_map(self, job_id: str, beat_map: BeatMap) -> JobRecord:
+        """Persist a job's BeatMap JSON atomically and sync summary fields in SQLite."""
+        self.get_job(job_id)
+        path = self.beat_map_path(job_id)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = path.with_suffix(".json.tmp")
+        tmp_path.write_text(beat_map.model_dump_json(indent=2), encoding="utf-8")
+        tmp_path.replace(path)
+        return self.update_job(
+            job_id,
+            beat_map_status=BeatMapStatus.READY,
+            median_bpm=beat_map.median_bpm if beat_map.beats else None,
+            dominant_beats_per_bar=beat_map.dominant_beats_per_bar if beat_map.beats else None,
+            is_variable_tempo=beat_map.is_variable_tempo,
+        )
+
+    def load_beat_map(self, job_id: str) -> BeatMap:
+        """Load the persisted BeatMap for a job or raise BeatMapNotFoundError."""
+        self.get_job(job_id)
+        path = self.beat_map_path(job_id)
+        if not path.is_file():
+            raise BeatMapNotFoundError(f"Beat map has not been generated for job '{job_id}'.")
+        return BeatMap.model_validate_json(path.read_text(encoding="utf-8"))
+
+    def update_beat_map_overrides(
+        self, job_id: str, patch: BeatMapOverridesPatch
+    ) -> BeatMap:
+        """Apply partial user override updates to a persisted BeatMap."""
+        current = self.load_beat_map(job_id)
+        updates = patch.model_dump(exclude_none=True)
+        next_overrides = current.overrides.model_copy(update=updates)
+        updated = current.model_copy(update={"overrides": next_overrides})
+        self.save_beat_map(job_id, updated)
+        return updated
+
     def resolve_stem_path(self, job_id: str, stem_id: str) -> tuple[StemMetadata, Path]:
         """Resolve a stem ID to its metadata and verified path on disk."""
         job = self.get_job(job_id)
@@ -143,6 +241,12 @@ class JobStore:
     def _init_schema(self) -> None:
         with self._lock, self._connect() as conn:
             conn.execute(CREATE_JOBS_TABLE_SQL)
+            existing = {
+                row["name"] for row in conn.execute("PRAGMA table_info(jobs)").fetchall()
+            }
+            for col_name, col_def in SCHEMA_MIGRATIONS:
+                if col_name not in existing:
+                    conn.execute(f"ALTER TABLE jobs ADD COLUMN {col_name} {col_def}")
             conn.commit()
 
     def _connect(self) -> sqlite3.Connection:
@@ -158,8 +262,10 @@ class JobStore:
                 INSERT OR REPLACE INTO jobs (
                     id, original_filename, mode, output_format, split_guitar,
                     status, progress, stage_message, duration_seconds,
-                    created_at, updated_at, error_message, stems_json
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    created_at, updated_at, error_message, stems_json,
+                    beat_map_status, median_bpm, dominant_beats_per_bar,
+                    is_variable_tempo, has_artwork
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     record.id,
@@ -175,6 +281,11 @@ class JobStore:
                     record.updated_at,
                     record.error_message,
                     stems_json,
+                    record.beat_map_status.value,
+                    record.median_bpm,
+                    record.dominant_beats_per_bar,
+                    int(record.is_variable_tempo),
+                    int(record.has_artwork),
                 ),
             )
             conn.commit()
@@ -182,6 +293,8 @@ class JobStore:
     def _row_to_record(self, row: sqlite3.Row) -> JobRecord:
         raw_stems = json.loads(row["stems_json"])
         stems = tuple(StemMetadata(**item) for item in raw_stems)
+        keys = row.keys()
+        raw_beat_status = row["beat_map_status"] if "beat_map_status" in keys else "none"
         return JobRecord(
             id=row["id"],
             original_filename=row["original_filename"],
@@ -196,4 +309,9 @@ class JobStore:
             updated_at=row["updated_at"],
             error_message=row["error_message"],
             stems=stems,
+            beat_map_status=BeatMapStatus(raw_beat_status or BeatMapStatus.NONE.value),
+            median_bpm=row["median_bpm"],
+            dominant_beats_per_bar=row["dominant_beats_per_bar"],
+            is_variable_tempo=bool(row["is_variable_tempo"]),
+            has_artwork=bool(row["has_artwork"]) if "has_artwork" in keys else False,
         )

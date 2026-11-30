@@ -3,6 +3,8 @@ import {
   parseAsciiTabToBars,
   type TabTrack,
 } from '../../domain/tabModel';
+import { exportTabDocumentToPdf } from '../../domain/pdf/exportTabPdf';
+import { tabTrackToPdfDocument } from '../../domain/pdf/types';
 import {
   TabMatchSession,
   type NoteMatchStatus,
@@ -32,11 +34,22 @@ const SPEED_PRESETS = [0.5, 0.75, 0.9, 1.0, 1.15] as const;
 
 interface TabPlayerProps {
   track: TabTrack;
+  songTitle?: string;
+  songArtist?: string;
+  songSubtitle?: string;
+  notes?: readonly string[];
   onUpdateTrack: (updated: TabTrack) => void;
 }
 
 /** Interactive guitar tab player with configurable Pedalboard/Amp rig, bar looping, speed %, and live matching. */
-export function TabPlayer({ track, onUpdateTrack }: TabPlayerProps) {
+export function TabPlayer({
+  track,
+  songTitle,
+  songArtist,
+  songSubtitle,
+  notes,
+  onUpdateTrack,
+}: TabPlayerProps) {
   const { data, setPedalboard } = usePractice();
   const { inputShortLabel } = getRuntimeCapabilities();
   const engineRef = useRef<TabPlaybackEngine | null>(null);
@@ -323,6 +336,27 @@ export function TabPlayer({ track, onUpdateTrack }: TabPlayerProps) {
                 </Badge>
               </>
             )}
+            <button
+              type="button"
+              className={`${styles.toolBtn} ${styles.toolBtnGhost}`}
+              disabled={track.bars.length === 0 && !track.rawAscii.trim()}
+              onClick={() =>
+                void exportTabDocumentToPdf(
+                  tabTrackToPdfDocument(track, {
+                    title: songTitle,
+                    artist: songArtist,
+                    subtitle: songSubtitle,
+                    notes,
+                  }),
+                )
+              }
+              title="Export this tab as an engraved PDF"
+            >
+              <span className="material-symbols-outlined" aria-hidden="true">
+                picture_as_pdf
+              </span>
+              <span>Export PDF</span>
+            </button>
             <button
               type="button"
               className={`${styles.toolBtn} ${styles.toolBtnGhost} ${isEditingAscii ? styles.toolBtnActive : ''}`}

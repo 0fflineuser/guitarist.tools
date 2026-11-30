@@ -14,6 +14,8 @@ import { CagedStepper } from '../components/fretboard/CagedStepper';
 import { MetronomeDeck } from '../components/metronome/MetronomeDeck';
 import { TabPlayer } from '../components/tabs/TabPlayer';
 import { parseAsciiTabToBars, type TabTrack } from '../domain/tabModel';
+import { exportTabDocumentToPdf } from '../domain/pdf/exportTabPdf';
+import { DEFAULT_GUITAR_TUNING } from '../domain/pdf/types';
 import styles from './SessionPage.module.css';
 
 function formatClock(totalSeconds: number): string {
@@ -183,11 +185,32 @@ function ActiveBlockRunner({ block, isLastStep, onComplete }: BlockRunnerProps) 
               {block.subtitle && <p className={styles.refSub}>{block.subtitle}</p>}
             </div>
 
-            {block.songId && (
-              <Button variant="secondary" size="sm" icon="edit_note" onClick={() => setIsEditingTab((v) => !v)}>
-                {isEditingTab ? 'Cancel' : block.tab ? 'Edit My Tab' : 'Paste UG Tab'}
-              </Button>
-            )}
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 'var(--space-2)' }}>
+              {!playableBlockTrack && block.tab && (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  icon="picture_as_pdf"
+                  onClick={() =>
+                    void exportTabDocumentToPdf({
+                      title: block.title,
+                      subtitle: block.subtitle,
+                      tuning: DEFAULT_GUITAR_TUNING,
+                      bpm,
+                      notes: block.cues,
+                      tracks: [{ name: block.title, bpm, bars: [], rawAscii: block.tab }],
+                    })
+                  }
+                >
+                  Export PDF
+                </Button>
+              )}
+              {block.songId && (
+                <Button variant="secondary" size="sm" icon="edit_note" onClick={() => setIsEditingTab((v) => !v)}>
+                  {isEditingTab ? 'Cancel' : block.tab ? 'Edit My Tab' : 'Paste UG Tab'}
+                </Button>
+              )}
+            </div>
           </div>
 
           <ul className={styles.cueList}>
@@ -220,6 +243,9 @@ function ActiveBlockRunner({ block, isLastStep, onComplete }: BlockRunnerProps) 
             <TabPlayer
               key={playableBlockTrack.id}
               track={playableBlockTrack}
+              songTitle={block.title}
+              songSubtitle={block.subtitle}
+              notes={block.cues}
               onUpdateTrack={() => {
                 // Read-only inside active session runner; edit via Routine Builder or Tab Builder
               }}

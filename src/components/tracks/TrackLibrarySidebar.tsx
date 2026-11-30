@@ -1,8 +1,10 @@
 import type { TrackJobRecord } from '../../tracks/types';
 import { Button, Card } from '../ui/Primitives';
+import { TrackArtwork } from './TrackArtwork';
 import styles from '../../pages/TrackExtractionPage.module.css';
 
 interface TrackLibrarySidebarProps {
+  readonly apiBaseUrl: string | null;
   readonly jobs: readonly TrackJobRecord[];
   readonly selectedJobId: string | null;
   readonly onNewSong: () => void;
@@ -11,6 +13,7 @@ interface TrackLibrarySidebarProps {
 }
 
 export function TrackLibrarySidebar({
+  apiBaseUrl,
   jobs,
   selectedJobId,
   onNewSong,
@@ -51,12 +54,20 @@ export function TrackLibrarySidebar({
                   aria-current={isSelected ? 'true' : undefined}
                   onClick={() => onSelectJob(job.id)}
                 >
-                  <span className={dotClass} aria-hidden="true" />
+                  <TrackArtwork
+                    apiBaseUrl={apiBaseUrl}
+                    jobId={job.id}
+                    hasArtwork={job.has_artwork}
+                    size="sm"
+                  />
                   <span className={styles.jobText}>
                     <span className={styles.jobName}>{job.original_filename}</span>
                     <span className={`${styles.jobMeta} mono-tabular`}>
+                      <span className={dotClass} aria-hidden="true" />{' '}
                       {job.status === 'completed'
-                        ? `${job.stems.length} stems · ${job.output_format.toUpperCase()}`
+                        ? `${job.stems.length} stems · ${job.output_format.toUpperCase()}${
+                            job.median_bpm ? ` · ${Math.round(job.median_bpm)} BPM` : ''
+                          }`
                         : job.status === 'failed'
                           ? 'Failed'
                           : `${job.progress}%`}

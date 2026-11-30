@@ -1,0 +1,79 @@
+import { Component, type ErrorInfo, type ReactNode } from 'react';
+import { Button, Card } from '../ui/Primitives';
+import styles from './RouteErrorBoundary.module.css';
+
+interface RouteErrorBoundaryProps {
+  /** Current route path; navigating to another tab automatically clears the error state. */
+  resetKey: string;
+  children: ReactNode;
+}
+
+interface RouteErrorBoundaryState {
+  error: Error | null;
+}
+
+/**
+ * Isolates per-route rendering or chunk-load failures so a crash on one tab never
+ * unmounts the sidebar shell or leaves the user staring at a blank screen.
+ */
+export class RouteErrorBoundary extends Component<RouteErrorBoundaryProps, RouteErrorBoundaryState> {
+  state: RouteErrorBoundaryState = { error: null };
+
+  static getDerivedStateFromError(error: Error): RouteErrorBoundaryState {
+    return { error };
+  }
+
+  componentDidCatch(error: Error, info: ErrorInfo): void {
+    console.error('[RouteErrorBoundary] Caught route error:', error, info.componentStack);
+  }
+
+  componentDidUpdate(prevProps: RouteErrorBoundaryProps): void {
+    if (this.state.error && prevProps.resetKey !== this.props.resetKey) {
+      this.setState({ error: null });
+    }
+  }
+
+  private handleRetry = (): void => {
+    this.setState({ error: null });
+  };
+
+  private handleReload = (): void => {
+    window.location.reload();
+  };
+
+  render(): ReactNode {
+    if (!this.state.error) {
+      return this.props.children;
+    }
+
+    return (
+      <div className={styles.wrap} role="alert">
+        <Card className={styles.card}>
+          <div className={styles.iconRow}>
+            <span className={`material-symbols-outlined ${styles.icon}`} aria-hidden="true">
+              warning
+            </span>
+            <div>
+              <h2 className={styles.title}>This view ran into a problem</h2>
+              <p className={styles.subtitle}>
+                Your practice data is safe. You can retry loading this tab, switch tabs from the sidebar, or reload the
+                app.
+              </p>
+            </div>
+          </div>
+
+          <pre className={`${styles.detail} mono-tabular`}>{this.state.error.message || 'Unknown error'}</pre>
+
+          <div className={styles.actions}>
+            <Button variant="primary" icon="refresh" onClick={this.handleRetry}>
+              Retry View
+            </Button>
+            <Button variant="secondary" icon="restart_alt" onClick={this.handleReload}>
+              Reload App
+            </Button>
+          </div>
+        </Card>
+      </div>
+    );
+  }
+}

@@ -4,8 +4,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import StrEnum
+from typing import Literal
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class SeparationMode(StrEnum):
@@ -32,8 +33,84 @@ class JobStatus(StrEnum):
     SEPARATING_INSTRUMENTS = "separating_instruments"
     SPLITTING_GUITAR = "splitting_guitar"
     ENCODING_STEMS = "encoding_stems"
+    ANALYZING_BEATS = "analyzing_beats"
     COMPLETED = "completed"
     FAILED = "failed"
+
+
+class BeatMapStatus(StrEnum):
+    """Availability status of the AI beat map for a track."""
+
+    NONE = "none"
+    ANALYZING = "analyzing"
+    READY = "ready"
+    FAILED = "failed"
+
+
+class BeatMarker(BaseModel):
+    """Single detected beat timestamp annotated with bar and local tempo context."""
+
+    model_config = ConfigDict(frozen=True)
+
+    time: float
+    beat_in_bar: int
+    bar_index: int
+    is_downbeat: bool
+    local_bpm: float
+    beats_per_bar: int
+
+
+class TempoSegment(BaseModel):
+    """Contiguous region of bars sharing a consistent tempo and meter."""
+
+    model_config = ConfigDict(frozen=True)
+
+    start_time: float
+    end_time: float
+    start_bar: int
+    end_bar: int
+    average_bpm: float
+    beats_per_bar: int
+
+
+class BeatMapOverrides(BaseModel):
+    """User-persisted feel, phase, and timing adjustments layered on a BeatMap."""
+
+    model_config = ConfigDict(frozen=True)
+
+    tempo_multiplier: Literal[0.5, 1.0, 2.0] = 1.0
+    downbeat_shift: int = Field(default=0, ge=0, le=15)
+    offset_ms: float = Field(default=0.0, ge=-150.0, le=150.0)
+
+
+class BeatMapOverridesPatch(BaseModel):
+    """Partial update payload for PATCH /api/jobs/{job_id}/beat-map."""
+
+    model_config = ConfigDict(frozen=True)
+
+    tempo_multiplier: Literal[0.5, 1.0, 2.0] | None = None
+    downbeat_shift: int | None = Field(default=None, ge=0, le=15)
+    offset_ms: float | None = Field(default=None, ge=-150.0, le=150.0)
+
+
+class BeatMap(BaseModel):
+    """Complete variable-tempo beat and downbeat map for an extracted track."""
+
+    model_config = ConfigDict(frozen=True)
+
+    version: int = 1
+    engine: str
+    model: str
+    analyzed_at: str
+    duration_seconds: float
+    median_bpm: float
+    min_bpm: float
+    max_bpm: float
+    is_variable_tempo: bool
+    dominant_beats_per_bar: int
+    overrides: BeatMapOverrides = BeatMapOverrides()
+    beats: tuple[BeatMarker, ...] = ()
+    segments: tuple[TempoSegment, ...] = ()
 
 
 class StemMetadata(BaseModel):
@@ -70,6 +147,11 @@ class JobRecord(BaseModel):
     updated_at: str
     error_message: str | None = None
     stems: tuple[StemMetadata, ...] = ()
+    beat_map_status: BeatMapStatus = BeatMapStatus.NONE
+    median_bpm: float | None = None
+    dominant_beats_per_bar: int | None = None
+    is_variable_tempo: bool = False
+    has_artwork: bool = False
 
 
 @dataclass(frozen=True)

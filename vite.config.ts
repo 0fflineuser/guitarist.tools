@@ -4,4 +4,19 @@ import react from '@vitejs/plugin-react';
 export default defineConfig({
   base: './',
   plugins: [react()],
+  optimizeDeps: {
+    // Pre-bundle dependencies imported behind React.lazy() routes upfront so
+    // first-time navigation to Exercises, Tabs, Tools, Tab Builder, or Rig
+    // Builder never triggers mid-session 504 Outdated Optimize Dep failures.
+    include: [
+      'react',
+      'react-dom',
+      'react-dom/client',
+      'react-router-dom',
+      'pitchy',
+      '@tauri-apps/api/core',
+      '@tauri-apps/api/event',
+      '@opendaw/nam-wasm',
+    ],
+  },
 });

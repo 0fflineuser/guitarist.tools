@@ -115,6 +115,36 @@ def encode_stem_output(
     return destination_path
 
 
+def mix_stems_to_wav(
+    stem_paths: list[Path], output_wav_path: Path, sample_rate: int = 44100
+) -> Path:
+    """Sum multiple stem audio files into a single canonical WAV for retroactive beat analysis."""
+    if not stem_paths:
+        raise MediaProcessingError("No stem audio files available to reconstruct a mix.")
+    output_wav_path.parent.mkdir(parents=True, exist_ok=True)
+    if len(stem_paths) == 1:
+        return extract_normalized_wav(stem_paths[0], output_wav_path, sample_rate)
+
+    command: list[str] = ["ffmpeg", "-y"]
+    for path in stem_paths:
+        command.extend(["-i", str(path)])
+    command.extend(
+        [
+            "-filter_complex",
+            f"amix=inputs={len(stem_paths)}:duration=longest:normalize=0",
+            "-acodec",
+            "pcm_s16le",
+            "-ar",
+            str(sample_rate),
+            "-ac",
+            CANONICAL_CHANNELS,
+            str(output_wav_path),
+        ]
+    )
+    _run_subprocess(command, FFMPEG_TIMEOUT_SECONDS, "FFmpeg failed to mix stems")
+    return output_wav_path
+
+
 def _run_subprocess(
     command: list[str], timeout_seconds: int, error_prefix: str
 ) -> subprocess.CompletedProcess[str]:

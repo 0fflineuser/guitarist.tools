@@ -6,6 +6,7 @@ import {
   createDefaultSavedRigs,
   formatChainSummary,
   movePedalInSlot,
+  movePedalToSlotIndex,
   PEDAL_CATALOG,
   removePedalFromBoard,
   RIG_PRESETS,
@@ -74,5 +75,31 @@ describe('NAM-powered pedalboard domain model', () => {
     const updated = addPedalToBoard(cloned, 'tremolo', 'post');
     expect(updated.pedals.at(-1)?.position).toBe('post');
     expect(saved[0]!.board.pedals.length).toBe(cloned.pedals.length);
+  });
+
+  it('reorders pedals within a rail and drags pedals across Pre-Amp and FX Loop rails', () => {
+    let board = createDefaultPedalboard();
+    board = addPedalToBoard(board, 'phaser', 'pre');
+    board = addPedalToBoard(board, 'fuzz', 'pre');
+    const preBefore = board.pedals.filter((p) => p.position === 'pre');
+    expect(preBefore.map((p) => p.type)).toEqual(['ts808', 'phaser', 'fuzz']);
+
+    // Move fuzz to index 0 (front of Pre-Amp rail)
+    const fuzzId = preBefore[2]!.id;
+    board = movePedalToSlotIndex(board, fuzzId, 'pre', 0);
+    expect(board.pedals.filter((p) => p.position === 'pre').map((p) => p.type)).toEqual([
+      'fuzz',
+      'ts808',
+      'phaser',
+    ]);
+
+    // Drag phaser across to FX Loop (Post) at index 0
+    const phaserId = preBefore[1]!.id;
+    board = movePedalToSlotIndex(board, phaserId, 'post', 0);
+    expect(board.pedals.filter((p) => p.position === 'pre').map((p) => p.type)).toEqual([
+      'fuzz',
+      'ts808',
+    ]);
+    expect(board.pedals.filter((p) => p.position === 'post')[0]?.type).toBe('phaser');
   });
 });

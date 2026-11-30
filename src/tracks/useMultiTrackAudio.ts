@@ -1,6 +1,20 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { GuitarMixMode, StemMetadata, TrackMixState } from './types';
+import type { EffectiveBeat } from './beatMapMath';
+import { TrackBeatScheduler } from './trackBeatScheduler';
+import {
+  mapElapsedToSongPosition,
+  resolveTrackPlayStart,
+  type TrackLoopRange,
+} from './trackLoopMath';
+import type {
+  GuitarMixMode,
+  SmartMetronomeSettings,
+  StemMetadata,
+  TrackMixState,
+} from './types';
 import { loadAndDecodeStems } from './audioWaveforms';
+
+const ATOMIC_START_LEAD_SEC = 0.03;
 
 export interface MultiTrackAudioController {
   readonly isLoading: boolean;
@@ -8,6 +22,7 @@ export interface MultiTrackAudioController {
   readonly isPlaying: boolean;
   readonly currentTime: number;
   readonly duration: number;
+  readonly loopPass: number;
   readonly waveforms: Readonly<Record<string, Float32Array>>;
   readonly mixState: Readonly<Record<string, TrackMixState>>;
   readonly guitarMode: GuitarMixMode;
@@ -61,6 +76,8 @@ function createPlaybackGraph(
   hasSplitGuitar: boolean,
   guitarMode: GuitarMixMode,
   offsetSeconds: number,
+  startAtAudioTime: number,
+  activeLoopRange: TrackLoopRange | null,
 ): ActiveNodes {
   const sources: AudioBufferSourceNode[] = [];
   const gains: Record<string, GainNode> = {};
@@ -71,6 +88,14 @@ function createPlaybackGraph(
     if (!buffer) continue;
     const source = ctx.createBufferSource();
     source.buffer = buffer;
+    if (activeLoopRange && activeLoopRange.endTime > activeLoopRange.startTime) {
+      source.loop = true;
+      source.loopStart = Math.max(0, Math.min(activeLoopRange.startTime, buffer.duration));
+      source.loopEnd = Math.max(
+        source.loopStart + 0.05,
+        Math.min(activeLoopRange.endTime, buffer.duration),
+      );
+    }
     const gainNode = ctx.createGain();
     gainNode.gain.value = computeEffectiveGain(
       stem,
@@ -81,12 +106,16 @@ function createPlaybackGraph(
     );
     source.connect(gainNode);
     gainNode.connect(ctx.destination);
-    source.start(0, offsetSeconds);
+    source.start(startAtAudioTime, offsetSeconds);
     sources.push(source);
     gains[stem.id] = gainNode;
   }
 
   return { sources, gains };
+}
+
+function serializeLoopKey(loop: TrackLoopRange | null): string {
+  return loop ? `${loop.startTime.toFixed(4)}:${loop.endTime.toFixed(4)}` : 'none';
 }
 
 /**
@@ -97,6 +126,9 @@ export function useMultiTrackAudio(
   apiBaseUrl: string,
   jobId: string,
   stems: readonly StemMetadata[],
+  effectiveBeats: readonly EffectiveBeat[],
+  metronomeSettings: SmartMetronomeSettings,
+  activeLoopRange: TrackLoopRange | null = null,
 ): MultiTrackAudioController {
   const hasSplitGuitar =
     stems.some((s) => s.id === 'lead_guitar') && stems.some((s) => s.id === 'guitar');
@@ -106,6 +138,7 @@ export function useMultiTrackAudio(
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
+  const [loopPass, setLoopPass] = useState(1);
   const [waveforms, setWaveforms] = useState<Record<string, Float32Array>>({});
   const [mixState, setMixState] = useState<Record<string, TrackMixState>>(() =>
     buildInitialMixState(stems),
@@ -115,15 +148,32 @@ export function useMultiTrackAudio(
   const audioContextRef = useRef<AudioContext | null>(null);
   const buffersRef = useRef<Record<string, AudioBuffer>>({});
   const activeNodesRef = useRef<ActiveNodes | null>(null);
+  const beatSchedulerRef = useRef<TrackBeatScheduler | null>(null);
   const startedAtContextTimeRef = useRef(0);
   const offsetSecondsRef = useRef(0);
+  const activeLoopRef = useRef<TrackLoopRange | null>(activeLoopRange);
+  const appliedLoopKeyRef = useRef<string>(serializeLoopKey(activeLoopRange));
+  const isPlayingRef = useRef(false);
   const rafIdRef = useRef<number | null>(null);
+
+  if (beatSchedulerRef.current === null) {
+    beatSchedulerRef.current = new TrackBeatScheduler(metronomeSettings);
+  }
+
+  useEffect(() => {
+    beatSchedulerRef.current?.setEffectiveBeats(effectiveBeats);
+  }, [effectiveBeats]);
+
+  useEffect(() => {
+    beatSchedulerRef.current?.updateSettings(metronomeSettings);
+  }, [metronomeSettings]);
 
   const stopActiveSources = useCallback(() => {
     if (rafIdRef.current !== null) {
       cancelAnimationFrame(rafIdRef.current);
       rafIdRef.current = null;
     }
+    beatSchedulerRef.current?.stop();
     const active = activeNodesRef.current;
     if (!active) return;
     for (const source of active.sources) {
@@ -190,14 +240,16 @@ export function useMultiTrackAudio(
   }, [apiBaseUrl, jobId, stems, stopActiveSources]);
 
   const startPlaybackFrom = useCallback(
-    (startOffset: number) => {
+    (startOffset: number, loopOverride?: TrackLoopRange | null) => {
       const ctx = audioContextRef.current;
       if (!ctx || duration <= 0) return;
 
       if (ctx.state === 'suspended') void ctx.resume();
       stopActiveSources();
 
+      const resolvedLoop = loopOverride === undefined ? activeLoopRef.current : loopOverride;
       const clampedOffset = Math.max(0, Math.min(startOffset, duration));
+      const startAt = ctx.currentTime + ATOMIC_START_LEAD_SEC;
       activeNodesRef.current = createPlaybackGraph(
         ctx,
         stems,
@@ -206,22 +258,34 @@ export function useMultiTrackAudio(
         hasSplitGuitar,
         guitarMode,
         clampedOffset,
+        startAt,
+        resolvedLoop,
       );
-      startedAtContextTimeRef.current = ctx.currentTime;
+      beatSchedulerRef.current?.start(ctx, startAt, clampedOffset, resolvedLoop);
+      startedAtContextTimeRef.current = startAt;
       offsetSecondsRef.current = clampedOffset;
+      isPlayingRef.current = true;
+      setLoopPass(1);
       setIsPlaying(true);
 
       const tick = () => {
-        const nextPosition =
-          offsetSecondsRef.current + (ctx.currentTime - startedAtContextTimeRef.current);
-        if (nextPosition >= duration) {
+        const elapsed = Math.max(0, ctx.currentTime - startedAtContextTimeRef.current);
+        const { songTime, passNumber } = mapElapsedToSongPosition(
+          offsetSecondsRef.current,
+          elapsed,
+          resolvedLoop,
+        );
+        if (!resolvedLoop && songTime >= duration) {
           stopActiveSources();
           offsetSecondsRef.current = 0;
+          isPlayingRef.current = false;
           setCurrentTime(0);
+          setLoopPass(1);
           setIsPlaying(false);
           return;
         }
-        setCurrentTime(nextPosition);
+        setCurrentTime(songTime);
+        setLoopPass(passNumber);
         rafIdRef.current = requestAnimationFrame(tick);
       };
       rafIdRef.current = requestAnimationFrame(tick);
@@ -229,16 +293,44 @@ export function useMultiTrackAudio(
     [duration, stems, mixState, hasSplitGuitar, guitarMode, stopActiveSources],
   );
 
+  useEffect(() => {
+    const nextKey = serializeLoopKey(activeLoopRange);
+    const previousLoop = activeLoopRef.current;
+    activeLoopRef.current = activeLoopRange;
+    if (nextKey === appliedLoopKeyRef.current) return;
+    appliedLoopKeyRef.current = nextKey;
+
+    if (!isPlayingRef.current) return;
+    const ctx = audioContextRef.current;
+    if (!ctx) return;
+
+    const elapsed = Math.max(0, ctx.currentTime - startedAtContextTimeRef.current);
+    const { songTime } = mapElapsedToSongPosition(offsetSecondsRef.current, elapsed, previousLoop);
+    const nextPos = resolveTrackPlayStart(songTime, activeLoopRange !== null, activeLoopRange);
+    startPlaybackFrom(nextPos, activeLoopRange);
+  }, [activeLoopRange, startPlaybackFrom]);
+
   const togglePlay = useCallback(() => {
     const ctx = audioContextRef.current;
     if (!ctx || isLoading || duration <= 0) return;
     if (!isPlaying) {
-      startPlaybackFrom(offsetSecondsRef.current);
+      const startPos = resolveTrackPlayStart(
+        offsetSecondsRef.current,
+        activeLoopRef.current !== null,
+        activeLoopRef.current,
+      );
+      startPlaybackFrom(startPos);
       return;
     }
-    const elapsed = ctx.currentTime - startedAtContextTimeRef.current;
-    offsetSecondsRef.current = Math.min(duration, offsetSecondsRef.current + elapsed);
+    const elapsed = Math.max(0, ctx.currentTime - startedAtContextTimeRef.current);
+    const { songTime } = mapElapsedToSongPosition(
+      offsetSecondsRef.current,
+      elapsed,
+      activeLoopRef.current,
+    );
+    offsetSecondsRef.current = Math.min(duration, songTime);
     stopActiveSources();
+    isPlayingRef.current = false;
     setCurrentTime(offsetSecondsRef.current);
     setIsPlaying(false);
   }, [isLoading, duration, isPlaying, stopActiveSources, startPlaybackFrom]);
@@ -289,6 +381,7 @@ export function useMultiTrackAudio(
     isPlaying,
     currentTime,
     duration,
+    loopPass,
     waveforms,
     mixState,
     guitarMode,

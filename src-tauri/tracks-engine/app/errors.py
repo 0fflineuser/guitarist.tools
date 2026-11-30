@@ -48,3 +48,21 @@ class StemNotFoundError(TracksError):
     """Raised when a requested stem does not exist for a job."""
 
     status_code = 404
+
+
+class BeatMapNotFoundError(TracksError):
+    """Raised when a beat map has not been generated for a job yet."""
+
+    status_code = 404
+
+
+class BeatAnalysisError(TracksError):
+    """Raised when neural or DSP beat tracking fails."""
+
+    status_code = 500
+
+
+class ArtworkNotFoundError(TracksError):
+    """Raised when no embedded artwork is available for a job."""
+
+    status_code = 404

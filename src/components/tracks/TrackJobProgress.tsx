@@ -1,11 +1,14 @@
 import { useId } from 'react';
 import type { JobStatus, TrackJobRecord } from '../../tracks/types';
 import { Badge, Button, Card } from '../ui/Primitives';
+import { TrackArtwork } from './TrackArtwork';
 import styles from '../../pages/TrackExtractionPage.module.css';
 
 interface TrackJobProgressProps {
+  readonly apiBaseUrl: string | null;
   readonly job: TrackJobRecord;
   readonly onReset: () => void;
+  readonly onBackToLibrary?: () => void;
 }
 
 const PIPELINE_STEPS: readonly { readonly status: JobStatus; readonly label: string }[] = [
@@ -14,6 +17,7 @@ const PIPELINE_STEPS: readonly { readonly status: JobStatus; readonly label: str
   { status: 'separating_instruments', label: 'Stage 2 — HT-Demucs 6-Stem Instrument Separation' },
   { status: 'splitting_guitar', label: 'Stage 3 — Lead & Rhythm Guitar Sub-Split' },
   { status: 'encoding_stems', label: 'Encode Stems to Desktop Storage' },
+  { status: 'analyzing_beats', label: 'Stage 4 — AI Beat & Tempo Map Detection (Beat This! final0)' },
 ];
 
 const STATUS_RANK: Record<JobStatus, number> = {
@@ -23,7 +27,8 @@ const STATUS_RANK: Record<JobStatus, number> = {
   separating_instruments: 3,
   splitting_guitar: 4,
   encoding_stems: 5,
-  completed: 6,
+  analyzing_beats: 6,
+  completed: 7,
   failed: -1,
 };
 
@@ -33,7 +38,12 @@ function modeLabel(mode: TrackJobRecord['mode']): string {
   return 'Fast HT-Demucs 6-Stem';
 }
 
-export function TrackJobProgress({ job, onReset }: TrackJobProgressProps) {
+export function TrackJobProgress({
+  apiBaseUrl,
+  job,
+  onReset,
+  onBackToLibrary,
+}: TrackJobProgressProps) {
   const progressId = useId();
   const isFailed = job.status === 'failed';
   const visibleSteps = PIPELINE_STEPS.filter((step) => {
@@ -47,11 +57,24 @@ export function TrackJobProgress({ job, onReset }: TrackJobProgressProps) {
   return (
     <>
       <div className={styles.mixerHeader}>
-        <div>
-          <h2 className={styles.mixerTitle}>{job.original_filename}</h2>
-          <div className={styles.mixerMeta}>
-            <Badge tone="accent">{modeLabel(job.mode)}</Badge>
-            <Badge tone="neutral">{job.output_format.toUpperCase()}</Badge>
+        <div className={styles.mixerHero}>
+          {onBackToLibrary && (
+            <Button variant="secondary" size="sm" icon="arrow_back" onClick={onBackToLibrary}>
+              Back to Tracks
+            </Button>
+          )}
+          <TrackArtwork
+            apiBaseUrl={apiBaseUrl}
+            jobId={job.id}
+            hasArtwork={job.has_artwork}
+            size="lg"
+          />
+          <div>
+            <h2 className={styles.mixerTitle}>{job.original_filename}</h2>
+            <div className={styles.mixerMeta}>
+              <Badge tone="accent">{modeLabel(job.mode)}</Badge>
+              <Badge tone="neutral">{job.output_format.toUpperCase()}</Badge>
+            </div>
           </div>
         </div>
       </div>

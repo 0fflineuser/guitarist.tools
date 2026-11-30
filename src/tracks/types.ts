@@ -1,3 +1,5 @@
+import type { MetronomeSound, Subdivision } from '../domain/types';
+
 export type SeparationMode = 'ensemble' | 'fast_6stem' | 'ultra_roformer';
 export type OutputFormat = 'wav' | 'mp3';
 
@@ -8,8 +10,66 @@ export type JobStatus =
   | 'separating_instruments'
   | 'splitting_guitar'
   | 'encoding_stems'
+  | 'analyzing_beats'
   | 'completed'
   | 'failed';
+
+export type BeatMapStatus = 'none' | 'analyzing' | 'ready' | 'failed';
+export type TempoMultiplier = 0.5 | 1 | 2;
+
+export interface BeatMarker {
+  readonly time: number;
+  readonly beat_in_bar: number;
+  readonly bar_index: number;
+  readonly is_downbeat: boolean;
+  readonly local_bpm: number;
+  readonly beats_per_bar: number;
+}
+
+export interface TempoSegment {
+  readonly start_time: number;
+  readonly end_time: number;
+  readonly start_bar: number;
+  readonly end_bar: number;
+  readonly average_bpm: number;
+  readonly beats_per_bar: number;
+}
+
+export interface BeatMapOverrides {
+  readonly tempo_multiplier: TempoMultiplier;
+  readonly downbeat_shift: number;
+  readonly offset_ms: number;
+}
+
+export interface BeatMapOverridesPatch {
+  readonly tempo_multiplier?: TempoMultiplier;
+  readonly downbeat_shift?: number;
+  readonly offset_ms?: number;
+}
+
+export interface BeatMap {
+  readonly version: number;
+  readonly engine: string;
+  readonly model: string;
+  readonly analyzed_at: string;
+  readonly duration_seconds: number;
+  readonly median_bpm: number;
+  readonly min_bpm: number;
+  readonly max_bpm: number;
+  readonly is_variable_tempo: boolean;
+  readonly dominant_beats_per_bar: number;
+  readonly overrides: BeatMapOverrides;
+  readonly beats: readonly BeatMarker[];
+  readonly segments: readonly TempoSegment[];
+}
+
+export interface SmartMetronomeSettings {
+  readonly enabled: boolean;
+  readonly volume: number;
+  readonly soundType: MetronomeSound;
+  readonly subdivision: Subdivision;
+  readonly accentDownbeat: boolean;
+}
 
 export interface StemMetadata {
   readonly id: string;
@@ -37,6 +97,11 @@ export interface TrackJobRecord {
   readonly updated_at: string;
   readonly error_message: string | null;
   readonly stems: readonly StemMetadata[];
+  readonly beat_map_status?: BeatMapStatus;
+  readonly median_bpm?: number | null;
+  readonly dominant_beats_per_bar?: number | null;
+  readonly is_variable_tempo?: boolean;
+  readonly has_artwork?: boolean;
 }
 
 export interface TrackUploadOptions {
@@ -57,6 +122,7 @@ export interface TracksEngineStatus {
   readonly running: boolean;
   readonly apiUrl: string | null;
   readonly pythonReady: boolean;
+  readonly beatTrackerReady?: boolean;
   readonly ffmpegReady: boolean;
   readonly pythonPath: string | null;
   readonly engineDir: string | null;
@@ -69,6 +135,8 @@ export interface TracksEngineStatus {
 export interface TracksHealthInfo {
   readonly status: string;
   readonly accelerator?: string;
+  readonly beat_tracker?: string;
+  readonly beat_model?: string;
   readonly storage_dir?: string;
   readonly models_cache_dir?: string;
 }

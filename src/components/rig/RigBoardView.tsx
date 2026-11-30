@@ -1,8 +1,9 @@
-import { Fragment, useRef, useState } from 'react';
+import { Fragment, useRef, useState, type DragEvent } from 'react';
 import {
   addPedalToBoard,
   formatChainSummary,
   movePedalInSlot,
+  movePedalToSlotIndex,
   removePedalFromBoard,
   togglePedalBypass,
   togglePedalPosition,
@@ -25,6 +26,15 @@ import { RigBlockInspector, type SelectedRigBlock } from './RigBlockInspector';
 import { StompboxPedal } from './StompboxPedal';
 import styles from './RigBuilder.module.css';
 
+const PEDAL_DRAG_MIME = 'application/x-gt-pedal-id';
+
+interface DropTargetState {
+  position: PedalSlotPosition;
+  rawIndex: number;
+  pedalId?: string;
+  edge?: 'before' | 'after';
+}
+
 interface RigBoardViewProps {
   board: PedalboardConfig;
   namStatus: { state: 'idle' | 'loading' | 'ready' | 'error'; message?: string };
@@ -40,10 +50,101 @@ export function RigBoardView({ board, namStatus, onChangeBoard }: RigBoardViewPr
   const [addModalSlot, setAddModalSlot] = useState<PedalSlotPosition | null>(null);
   const [contextMenu, setContextMenu] = useState<RigBlockContextMenuState | null>(null);
   const [pendingDelete, setPendingDelete] = useState<{ pedalId: string; label: string } | null>(null);
+  const [draggingPedalId, setDraggingPedalId] = useState<string | null>(null);
+  const [dropTarget, setDropTarget] = useState<DropTargetState | null>(null);
   const menuSeqRef = useRef(0);
 
   const prePedals = board.pedals.filter((p) => p.position === 'pre');
   const postPedals = board.pedals.filter((p) => p.position === 'post');
+
+  const clearDragState = () => {
+    setDraggingPedalId(null);
+    setDropTarget(null);
+  };
+
+  const resolveDraggedPedalId = (e: DragEvent): string | null =>
+    draggingPedalId ||
+    e.dataTransfer.getData(PEDAL_DRAG_MIME) ||
+    e.dataTransfer.getData('text/plain') ||
+    null;
+
+  const commitDrop = (pedalId: string, targetPosition: PedalSlotPosition, rawIndex: number) => {
+    const sourcePedal = board.pedals.find((p) => p.id === pedalId);
+    if (!sourcePedal) return;
+    const sourceRail = sourcePedal.position === 'pre' ? prePedals : postPedals;
+    const sourceIdx = sourceRail.findIndex((p) => p.id === pedalId);
+    const adjustedIndex =
+      sourcePedal.position === targetPosition && sourceIdx >= 0 && sourceIdx < rawIndex
+        ? rawIndex - 1
+        : rawIndex;
+    onChangeBoard(movePedalToSlotIndex(board, pedalId, targetPosition, adjustedIndex));
+    setSelectedBlock({ kind: 'pedal', id: pedalId });
+  };
+
+  const handlePedalDragStart = (pedal: PedalInstance, e: DragEvent<HTMLDivElement>) => {
+    e.dataTransfer.effectAllowed = 'move';
+    e.dataTransfer.setData(PEDAL_DRAG_MIME, pedal.id);
+    e.dataTransfer.setData('text/plain', pedal.id);
+    setDraggingPedalId(pedal.id);
+  };
+
+  const handlePedalDragOver = (
+    pedal: PedalInstance,
+    slotIndex: number,
+    e: DragEvent<HTMLDivElement>,
+  ) => {
+    const draggedId = resolveDraggedPedalId(e);
+    if (!draggedId || draggedId === pedal.id) return;
+    e.preventDefault();
+    e.stopPropagation();
+    e.dataTransfer.dropEffect = 'move';
+    const rect = e.currentTarget.getBoundingClientRect();
+    const edge: 'before' | 'after' = e.clientX < rect.left + rect.width / 2 ? 'before' : 'after';
+    const rawIndex = edge === 'before' ? slotIndex : slotIndex + 1;
+    setDropTarget((prev) =>
+      prev?.pedalId === pedal.id && prev.edge === edge
+        ? prev
+        : { position: pedal.position, rawIndex, pedalId: pedal.id, edge },
+    );
+  };
+
+  const handlePedalDrop = (
+    pedal: PedalInstance,
+    slotIndex: number,
+    e: DragEvent<HTMLDivElement>,
+  ) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const draggedId = resolveDraggedPedalId(e);
+    if (draggedId && draggedId !== pedal.id) {
+      const rect = e.currentTarget.getBoundingClientRect();
+      const edge: 'before' | 'after' = e.clientX < rect.left + rect.width / 2 ? 'before' : 'after';
+      const rawIndex = edge === 'before' ? slotIndex : slotIndex + 1;
+      commitDrop(draggedId, pedal.position, rawIndex);
+    }
+    clearDragState();
+  };
+
+  const handleRailDragOver = (position: PedalSlotPosition, railLength: number, e: DragEvent) => {
+    const draggedId = resolveDraggedPedalId(e);
+    if (!draggedId) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'move';
+    setDropTarget((prev) =>
+      prev && !prev.pedalId && prev.position === position
+        ? prev
+        : { position, rawIndex: railLength },
+    );
+  };
+
+  const handleRailDrop = (position: PedalSlotPosition, railLength: number, e: DragEvent) => {
+    e.preventDefault();
+    const draggedId = resolveDraggedPedalId(e);
+    if (draggedId) {
+      commitDrop(draggedId, position, railLength);
+    }
+    clearDragState();
+  };
 
   const resolvedSelection: SelectedRigBlock =
     selectedBlock.kind === 'pedal' && !board.pedals.some((p) => p.id === selectedBlock.id)
@@ -118,7 +219,7 @@ export function RigBoardView({ board, namStatus, onChangeBoard }: RigBoardViewPr
           <strong>Signal Chain:</strong> {formatChainSummary(board)}
         </span>
         <span className="mono-tabular" style={{ color: 'var(--text-muted)' }}>
-          Click to edit · Footswitch to bypass · Right-click block to move or delete
+          Click to edit · Drag pedals to reorder or switch rails · Right-click to delete
         </span>
       </div>
 
@@ -130,7 +231,15 @@ export function RigBoardView({ board, namStatus, onChangeBoard }: RigBoardViewPr
             <span className={styles.railFlowHint}>AMP HEAD → SPEAKER CAB → POST FX → STEREO OUT</span>
           </div>
 
-          <div className={styles.railTrack}>
+          <div
+            className={`${styles.railTrack} ${
+              dropTarget && !dropTarget.pedalId && dropTarget.position === 'post'
+                ? styles.railTrackDropTarget
+                : ''
+            }`}
+            onDragOver={(e) => handleRailDragOver('post', postPedals.length, e)}
+            onDrop={(e) => handleRailDrop('post', postPedals.length, e)}
+          >
             <AmpHeadBlock
               nam={board.nam}
               profileLabel={ampLabel}
@@ -183,11 +292,17 @@ export function RigBoardView({ board, namStatus, onChangeBoard }: RigBoardViewPr
                 <StompboxPedal
                   pedal={pedal}
                   selected={resolvedSelection.kind === 'pedal' && resolvedSelection.id === pedal.id}
+                  isDragging={draggingPedalId === pedal.id}
+                  dropEdge={dropTarget?.pedalId === pedal.id ? (dropTarget.edge ?? null) : null}
                   onSelect={() => setSelectedBlock({ kind: 'pedal', id: pedal.id })}
                   onToggleBypass={() => onChangeBoard(togglePedalBypass(board, pedal.id))}
                   onContextMenuOpen={(x, y) =>
                     openPedalContextMenu(pedal, idx, postPedals.length, x, y)
                   }
+                  onDragStart={(e) => handlePedalDragStart(pedal, e)}
+                  onDragEnd={clearDragState}
+                  onDragOver={(e) => handlePedalDragOver(pedal, idx, e)}
+                  onDrop={(e) => handlePedalDrop(pedal, idx, e)}
                 />
               </Fragment>
             ))}
@@ -212,7 +327,15 @@ export function RigBoardView({ board, namStatus, onChangeBoard }: RigBoardViewPr
             <span className={styles.railFlowHint}>GUITAR IN → DYNAMICS / DRIVE → AMP INPUT</span>
           </div>
 
-          <div className={styles.railTrack}>
+          <div
+            className={`${styles.railTrack} ${
+              dropTarget && !dropTarget.pedalId && dropTarget.position === 'pre'
+                ? styles.railTrackDropTarget
+                : ''
+            }`}
+            onDragOver={(e) => handleRailDragOver('pre', prePedals.length, e)}
+            onDrop={(e) => handleRailDrop('pre', prePedals.length, e)}
+          >
             {prePedals.map((pedal, idx) => (
               <Fragment key={pedal.id}>
                 {idx > 0 && (
@@ -223,11 +346,17 @@ export function RigBoardView({ board, namStatus, onChangeBoard }: RigBoardViewPr
                 <StompboxPedal
                   pedal={pedal}
                   selected={resolvedSelection.kind === 'pedal' && resolvedSelection.id === pedal.id}
+                  isDragging={draggingPedalId === pedal.id}
+                  dropEdge={dropTarget?.pedalId === pedal.id ? (dropTarget.edge ?? null) : null}
                   onSelect={() => setSelectedBlock({ kind: 'pedal', id: pedal.id })}
                   onToggleBypass={() => onChangeBoard(togglePedalBypass(board, pedal.id))}
                   onContextMenuOpen={(x, y) =>
                     openPedalContextMenu(pedal, idx, prePedals.length, x, y)
                   }
+                  onDragStart={(e) => handlePedalDragStart(pedal, e)}
+                  onDragEnd={clearDragState}
+                  onDragOver={(e) => handlePedalDragOver(pedal, idx, e)}
+                  onDrop={(e) => handlePedalDrop(pedal, idx, e)}
                 />
               </Fragment>
             ))}

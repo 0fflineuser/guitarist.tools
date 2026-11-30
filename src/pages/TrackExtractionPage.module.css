@@ -41,6 +41,39 @@
     gap: var(--space-2);
   }
 
+  .uploadHeaderLeft {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-3);
+  }
+
+  .uploadViewWrap {
+    inline-size: 100%;
+    max-inline-size: 64rem;
+  }
+
+  .songFullScreen {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-4);
+    inline-size: 100%;
+    min-inline-size: 0;
+  }
+
+  .mixerTitleBlock {
+    min-inline-size: 0;
+  }
+
+  .transportTopRow {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-3);
+    inline-size: 100%;
+  }
+
   /* Desktop workspace: Library rail + active extraction/mixer canvas */
   .studioGrid {
     display: grid;
@@ -135,6 +168,9 @@
   }
 
   .jobMeta {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
     font-size: 0.65rem;
     color: var(--text-muted);
   }
@@ -602,6 +638,13 @@
     gap: var(--space-3);
   }
 
+  .mixerHero {
+    display: flex;
+    align-items: center;
+    gap: var(--space-3);
+    min-inline-size: 0;
+  }
+
   .mixerTitle {
     font-size: var(--text-lg);
     font-weight: var(--weight-semibold);
@@ -618,10 +661,10 @@
 
   .controlsCard {
     display: flex;
-    flex-wrap: wrap;
-    align-items: center;
+    flex-direction: column;
+    align-items: stretch;
     gap: var(--space-3);
-    padding: var(--space-3) var(--space-4);
+    padding: var(--space-4);
   }
 
   .transportBtns {
@@ -859,14 +902,14 @@
 
   .waveformLane {
     min-inline-size: 0;
-    block-size: 2.35rem;
+    block-size: 2.75rem;
     display: flex;
     align-items: center;
   }
 
   .waveformCanvas {
     inline-size: 100%;
-    block-size: 2.35rem;
+    block-size: 2.75rem;
     display: block;
     cursor: pointer;
   }

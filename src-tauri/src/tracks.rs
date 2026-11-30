@@ -18,6 +18,7 @@ pub struct TracksEngineStatus {
     pub running: bool,
     pub api_url: Option<String>,
     pub python_ready: bool,
+    pub beat_tracker_ready: bool,
     pub ffmpeg_ready: bool,
     pub python_path: Option<String>,
     pub engine_dir: Option<String>,
@@ -63,10 +64,12 @@ impl TracksEngineManager {
         prune_exited_process(&mut guard);
 
         if let Some(proc) = &guard.process {
+            let beat_tracker_ready = is_python_with_beat_this(&proc.python_path);
             return TracksEngineStatus {
                 running: true,
                 api_url: Some(format!("http://127.0.0.1:{}/api", proc.port)),
                 python_ready: true,
+                beat_tracker_ready,
                 ffmpeg_ready,
                 python_path: Some(proc.python_path.to_string_lossy().to_string()),
                 engine_dir: engine_dir.map(|p| p.to_string_lossy().to_string()),
@@ -78,10 +81,15 @@ impl TracksEngineManager {
         }
 
         let detected_python = find_ready_python(storage, engine_dir.as_deref());
+        let beat_tracker_ready = detected_python
+            .as_deref()
+            .map(is_python_with_beat_this)
+            .unwrap_or(false);
         TracksEngineStatus {
             running: false,
             api_url: None,
             python_ready: detected_python.is_some(),
+            beat_tracker_ready,
             ffmpeg_ready,
             python_path: detected_python.map(|p| p.to_string_lossy().to_string()),
             engine_dir: engine_dir.map(|p| p.to_string_lossy().to_string()),
@@ -164,6 +172,8 @@ impl TracksEngineManager {
             guard.last_error = None;
         }
 
+        // Stop any running sidecar before installing or upgrading its Python environment
+        self.stop();
         let result = run_venv_setup(app, storage, &engine_dir);
 
         {
@@ -287,6 +297,20 @@ fn is_python_with_tracks_deps(python: &Path) -> bool {
     }
     Command::new(python)
         .args(["-c", "import fastapi, uvicorn, audio_separator, soundfile, scipy"])
+        .env("PATH", augmented_path_env())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
+fn is_python_with_beat_this(python: &Path) -> bool {
+    if python.is_absolute() && !python.is_file() {
+        return false;
+    }
+    Command::new(python)
+        .args(["-c", "import beat_this"])
         .env("PATH", augmented_path_env())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -419,26 +443,28 @@ fn run_venv_setup(
     storage: &DesktopStorage,
     engine_dir: &Path,
 ) -> Result<(), String> {
-    let base_python = find_base_python().ok_or_else(|| {
-        "Python 3.11–3.13 was not found on this machine. Install Python 3.12 (e.g. `brew install python@3.12`) and try again.".to_string()
-    })?;
     let venv_dir = storage.tracks_venv_dir();
-
-    let _ = app.emit(
-        "tracks:setup-log",
-        format!("Creating local Python environment in {}...", venv_dir.display()),
-    );
-    run_checked_step(
-        &base_python,
-        &["-m", "venv", &venv_dir.to_string_lossy()],
-        engine_dir,
-        "Creating virtual environment failed",
-    )?;
-
     let venv_python = venv_python_path(&venv_dir);
+
+    if !venv_python.is_file() {
+        let base_python = find_base_python().ok_or_else(|| {
+            "Python 3.11–3.13 was not found on this machine. Install Python 3.12 (e.g. `brew install python@3.12`) and try again.".to_string()
+        })?;
+        let _ = app.emit(
+            "tracks:setup-log",
+            format!("Creating local Python environment in {}...", venv_dir.display()),
+        );
+        run_checked_step(
+            &base_python,
+            &["-m", "venv", &venv_dir.to_string_lossy()],
+            engine_dir,
+            "Creating virtual environment failed",
+        )?;
+    }
+
     let _ = app.emit(
         "tracks:setup-log",
-        "Installing FastAPI, HT-Demucs, BS-RoFormer, and DSP dependencies (first install takes ~1–3 minutes)...",
+        "Installing FastAPI, HT-Demucs, BS-RoFormer, Beat This! (final0), and DSP dependencies...",
     );
     run_checked_step(
         &venv_python,

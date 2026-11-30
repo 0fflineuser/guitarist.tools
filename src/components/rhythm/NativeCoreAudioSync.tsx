@@ -88,6 +88,7 @@ export function NativeCoreAudioSync({ initialPatternId = 'gallop' }: { initialPa
   const [clickSamplesMs, setClickSamplesMs] = useState<number[]>([]);
   const clickVerifyRef = useRef(false);
 
+  const mountedRef = useRef(true);
   const levelBarRef = useRef<HTMLDivElement | null>(null);
   const chBarRefs = useRef<(HTMLDivElement | null)[]>([null, null, null, null]);
   const patternRef = useRef(pattern);
@@ -151,13 +152,20 @@ export function NativeCoreAudioSync({ initialPatternId = 'gallop' }: { initialPa
           fineTrimMs: opts.trim,
           clickSubdivision: opts.clickSub,
         });
+        if (!mountedRef.current) {
+          void stopNativeAudioEngine().catch(() => {});
+          return;
+        }
         setEngineRunning(status.running);
         setHal(status.hal);
       } catch (err) {
+        if (!mountedRef.current) return;
         setEngineRunning(false);
         setEngineError(err instanceof Error ? err.message : String(err));
       } finally {
-        setIsConnecting(false);
+        if (mountedRef.current) {
+          setIsConnecting(false);
+        }
       }
     },
     [],
@@ -165,41 +173,50 @@ export function NativeCoreAudioSync({ initialPatternId = 'gallop' }: { initialPa
 
   // Discover native audio devices & auto-connect to saved preference or any connected guitar interface/modeler
   useEffect(() => {
+    mountedRef.current = true;
     let active = true;
-    void listNativeAudioDevices().then((list) => {
-      if (!active) return;
-      setDevices(list);
-      const prefs = loadNativeAudioPrefs();
-      const hasSavedIn = prefs.inputDevice && list.inputs.some((d) => d.name === prefs.inputDevice);
-      const hasSavedOut = prefs.outputDevice && list.outputs.some((d) => d.name === prefs.outputDevice);
-      const recIn = (hasSavedIn ? prefs.inputDevice : null) ?? list.recommendedInput ?? list.inputs[0]?.name ?? '';
-      const recOut = (hasSavedOut ? prefs.outputDevice : null) ?? list.recommendedOutput ?? list.outputs[0]?.name ?? '';
-      const inMeta = list.inputs.find((d) => d.name === recIn);
-      const bestCh =
-        prefs.channelMode !== 'auto'
-          ? prefs.channelMode
-          : inMeta?.isFractal && inMeta.channels >= 3
-            ? 'ch3-4'
-            : 'auto';
-      setInputDevice(recIn);
-      setOutputDevice(recOut);
-      setChannelMode(bestCh);
-      void startCoreAudio({
-        inDev: recIn,
-        outDev: recOut,
-        buf: 64,
-        chMode: bestCh,
-        curBpm: bpm,
-        gate: threshold,
-        trim: fineTrimMs,
-        snd: data.metronomeSound,
-        clickSub: clickSubdivision,
+    void listNativeAudioDevices()
+      .then((list) => {
+        if (!active) return;
+        setDevices(list);
+        const prefs = loadNativeAudioPrefs();
+        const hasSavedIn = prefs.inputDevice && list.inputs.some((d) => d.name === prefs.inputDevice);
+        const hasSavedOut = prefs.outputDevice && list.outputs.some((d) => d.name === prefs.outputDevice);
+        const recIn = (hasSavedIn ? prefs.inputDevice : null) ?? list.recommendedInput ?? list.inputs[0]?.name ?? '';
+        const recOut = (hasSavedOut ? prefs.outputDevice : null) ?? list.recommendedOutput ?? list.outputs[0]?.name ?? '';
+        const inMeta = list.inputs.find((d) => d.name === recIn);
+        const bestCh =
+          prefs.channelMode !== 'auto'
+            ? prefs.channelMode
+            : inMeta?.isFractal && inMeta.channels >= 3
+              ? 'ch3-4'
+              : 'auto';
+        setInputDevice(recIn);
+        setOutputDevice(recOut);
+        setChannelMode(bestCh);
+        void startCoreAudio({
+          inDev: recIn,
+          outDev: recOut,
+          buf: 64,
+          chMode: bestCh,
+          curBpm: bpm,
+          gate: threshold,
+          trim: fineTrimMs,
+          snd: data.metronomeSound,
+          clickSub: clickSubdivision,
+        });
+      })
+      .catch((err) => {
+        if (!active) return;
+        setIsConnecting(false);
+        setEngineRunning(false);
+        setEngineError(err instanceof Error ? err.message : String(err));
       });
-    });
 
     return () => {
       active = false;
-      void stopNativeAudioEngine();
+      mountedRef.current = false;
+      void stopNativeAudioEngine().catch(() => {});
     };
     // Run once on mount to auto-connect Fractal AM4 / CoreAudio.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -207,6 +224,7 @@ export function NativeCoreAudioSync({ initialPatternId = 'gallop' }: { initialPa
 
   // Subscribe to real-time Rust CoreAudio events
   useEffect(() => {
+    let cancelled = false;
     let cleanup: (() => void) | null = null;
     void subscribeNativeAudioEvents({
       onFrame: (ev) => {
@@ -313,11 +331,20 @@ export function NativeCoreAudioSync({ initialPatternId = 'gallop' }: { initialPa
           cs.markers.push({ barFraction: barFrac, barIndex: cs.barIndex, grade: 'off', deltaMs: 99 });
         }
       },
-    }).then((fn) => {
-      cleanup = fn;
-    });
+    })
+      .then((fn) => {
+        if (cancelled) {
+          fn();
+          return;
+        }
+        cleanup = fn;
+      })
+      .catch(() => {
+        // Ignore listener setup errors if unmounted or unavailable
+      });
 
     return () => {
+      cancelled = true;
       cleanup?.();
     };
   }, []);

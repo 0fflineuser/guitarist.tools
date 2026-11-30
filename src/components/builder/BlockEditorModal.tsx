@@ -2,6 +2,8 @@ import { useState } from 'react';
 import type { CompletionMode, ScaleType, Subdivision, WorkoutBlock } from '../../domain/types';
 import { NOTES, SCALE_DEFINITIONS, SHAPES } from '../../domain/music';
 import { parseAsciiTabToBars, type TabBar } from '../../domain/tabModel';
+import { exportTabDocumentToPdf } from '../../domain/pdf/exportTabPdf';
+import { DEFAULT_GUITAR_TUNING } from '../../domain/pdf/types';
 import {
   createEmptyBar,
   createUid,
@@ -284,6 +286,29 @@ export function BlockEditorModal({ block, onClose, onSave }: BlockEditorModalPro
               onClick={handleSaveToLibrary}
             >
               Save to My Tabs
+            </Button>
+
+            <Button
+              variant="secondary"
+              size="sm"
+              icon="picture_as_pdf"
+              disabled={!hasAnyNotes(tabBars)}
+              onClick={() => {
+                const cues = cuesText
+                  .split('\n')
+                  .map((line) => line.trim())
+                  .filter(Boolean);
+                void exportTabDocumentToPdf({
+                  title: title.trim() || block.title || 'Exercise Tab',
+                  subtitle: block.subtitle,
+                  tuning: DEFAULT_GUITAR_TUNING,
+                  bpm: defaultBpm,
+                  notes: cues,
+                  tracks: [{ name: title.trim() || block.title || 'Exercise Tab', bpm: defaultBpm, bars: tabBars }],
+                });
+              }}
+            >
+              Export PDF
             </Button>
 
             {hasAnyNotes(tabBars) && (

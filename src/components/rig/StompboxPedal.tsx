@@ -1,4 +1,4 @@
-import type { CSSProperties } from 'react';
+import type { CSSProperties, DragEvent } from 'react';
 import { getPedalCatalogItem, type PedalInstance } from '../../domain/pedalboard';
 import { PEDAL_HARDWARE, valueToKnobDegrees, type PedalHardwareSpec } from './pedalVisuals';
 import hw from './PedalHardware.module.css';
@@ -7,9 +7,15 @@ interface StompboxPedalProps {
   pedal: PedalInstance;
   selected?: boolean;
   preview?: boolean;
+  isDragging?: boolean;
+  dropEdge?: 'before' | 'after' | null;
   onSelect?: () => void;
   onToggleBypass?: () => void;
   onContextMenuOpen?: (x: number, y: number) => void;
+  onDragStart?: (e: DragEvent<HTMLDivElement>) => void;
+  onDragEnd?: () => void;
+  onDragOver?: (e: DragEvent<HTMLDivElement>) => void;
+  onDrop?: (e: DragEvent<HTMLDivElement>) => void;
 }
 
 function renderControlFace(pedal: PedalInstance, spec: PedalHardwareSpec) {
@@ -153,9 +159,15 @@ export function StompboxPedal({
   pedal,
   selected = false,
   preview = false,
+  isDragging = false,
+  dropEdge = null,
   onSelect,
   onToggleBypass,
   onContextMenuOpen,
+  onDragStart,
+  onDragEnd,
+  onDragOver,
+  onDrop,
 }: StompboxPedalProps) {
   const spec = PEDAL_HARDWARE[pedal.type];
   const vars = {
@@ -170,14 +182,19 @@ export function StompboxPedal({
     <div
       role={preview ? undefined : 'button'}
       tabIndex={preview ? undefined : 0}
+      draggable={!preview}
       className={[
         hw.pedalShell,
         spec.isWide ? hw.pedalWide : '',
         spec.topJacks ? hw.pedalTopJacks : hw.pedalSideJacks,
         chassisClass,
         preview ? '' : hw.blockInteractive,
+        preview ? '' : hw.blockDraggable,
         selected ? hw.blockSelected : '',
         !pedal.enabled ? hw.blockBypassed : '',
+        isDragging ? hw.blockDragging : '',
+        dropEdge === 'before' ? hw.dropBefore : '',
+        dropEdge === 'after' ? hw.dropAfter : '',
       ]
         .filter(Boolean)
         .join(' ')}
@@ -186,9 +203,13 @@ export function StompboxPedal({
       aria-label={
         preview
           ? undefined
-          : `${spec.brand} ${spec.title} (${pedal.enabled ? 'engaged' : 'bypassed'}) — click to configure, right-click for menu`
+          : `${spec.brand} ${spec.title} (${pedal.enabled ? 'engaged' : 'bypassed'}) — click to configure, drag to reorder, right-click for menu`
       }
       onClick={preview ? undefined : onSelect}
+      onDragStart={preview ? undefined : onDragStart}
+      onDragEnd={preview ? undefined : onDragEnd}
+      onDragOver={preview ? undefined : onDragOver}
+      onDrop={preview ? undefined : onDrop}
       onKeyDown={
         preview
           ? undefined

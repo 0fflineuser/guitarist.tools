@@ -14,6 +14,7 @@ import {
   uploadTrackForExtraction,
 } from '../tracks/tracksApi';
 import type {
+  BeatMap,
   TrackJobRecord,
   TracksEngineStatus,
   TracksHealthInfo,
@@ -22,10 +23,12 @@ import type {
 import { StemMixer } from '../components/tracks/StemMixer';
 import { TrackExtractionWebGate } from '../components/tracks/TrackExtractionWebGate';
 import { TrackJobProgress } from '../components/tracks/TrackJobProgress';
-import { TrackLibrarySidebar } from '../components/tracks/TrackLibrarySidebar';
+import { TrackLibraryView } from '../components/tracks/TrackLibraryView';
 import { TrackUploadDropzone } from '../components/tracks/TrackUploadDropzone';
 import { Badge, Button, ModalDialog } from '../components/ui/Primitives';
 import styles from './TrackExtractionPage.module.css';
+
+type TrackStudioView = 'library' | 'upload' | 'song';
 
 function upsertJob(jobs: readonly TrackJobRecord[], updated: TrackJobRecord): TrackJobRecord[] {
   const exists = jobs.some((job) => job.id === updated.id);
@@ -49,6 +52,7 @@ function DesktopTrackExtractionStudio() {
   const [engineError, setEngineError] = useState<string | null>(null);
 
   const [jobs, setJobs] = useState<TrackJobRecord[]>([]);
+  const [view, setView] = useState<TrackStudioView>('library');
   const [selectedJobId, setSelectedJobId] = useState<string | null>(null);
   const [pendingDelete, setPendingDelete] = useState<TrackJobRecord | null>(null);
   const [isUploading, setIsUploading] = useState(false);
@@ -56,6 +60,7 @@ function DesktopTrackExtractionStudio() {
 
   const apiBaseUrl = engineStatus?.running ? engineStatus.apiUrl : null;
   const selectedJob = jobs.find((job) => job.id === selectedJobId) ?? null;
+  const activeView: TrackStudioView = view === 'song' && !selectedJob ? 'library' : view;
 
   const hydrateFromEngine = useCallback(async (status: TracksEngineStatus) => {
     setEngineStatus(status);
@@ -151,6 +156,7 @@ function DesktopTrackExtractionStudio() {
         const created = await uploadTrackForExtraction(apiBaseUrl, file, options);
         setJobs((prev) => upsertJob(prev, created));
         setSelectedJobId(created.id);
+        setView('song');
       } catch (error) {
         setUploadError(error instanceof Error ? error.message : 'Upload failed.');
       } finally {
@@ -167,41 +173,152 @@ function DesktopTrackExtractionStudio() {
     try {
       await deleteTrackJob(apiBaseUrl, targetId);
       setJobs((prev) => prev.filter((job) => job.id !== targetId));
-      setSelectedJobId((current) => (current === targetId ? null : current));
+      setSelectedJobId((current) => {
+        if (current === targetId) {
+          setView('library');
+          return null;
+        }
+        return current;
+      });
     } catch (error) {
       setUploadError(error instanceof Error ? error.message : 'Failed to delete extracted track.');
     }
   };
 
-  const handleNewSong = () => {
-    setSelectedJobId(null);
+  const handleUpgradeBeatTracker = async () => {
+    setBooting(true);
+    setEngineError(null);
+    setSetupLog(null);
+    try {
+      const next = await setupTracksEngine();
+      await hydrateFromEngine(next);
+    } catch (err) {
+      setEngineError(err instanceof Error ? err.message : String(err));
+      const refreshed = await getTracksEngineStatus().catch(() => null);
+      if (refreshed) setEngineStatus(refreshed);
+    } finally {
+      setBooting(false);
+    }
+  };
+
+  const handleBeatMapDetected = useCallback((jobId: string, beatMap: BeatMap) => {
+    setJobs((prev) =>
+      prev.map((job) =>
+        job.id === jobId
+          ? {
+              ...job,
+              beat_map_status: 'ready',
+              median_bpm: beatMap.beats.length > 0 ? beatMap.median_bpm : null,
+              dominant_beats_per_bar:
+                beatMap.beats.length > 0 ? beatMap.dominant_beats_per_bar : null,
+              is_variable_tempo: beatMap.is_variable_tempo,
+            }
+          : job,
+      ),
+    );
+  }, []);
+
+  const handleOpenUpload = () => {
+    setUploadError(null);
+    setView('upload');
+  };
+
+  const handleBackToLibrary = () => {
+    setView('library');
     setUploadError(null);
   };
 
+  const handleOpenTrack = (jobId: string) => {
+    setSelectedJobId(jobId);
+    setView('song');
+  };
+
+  const isEngineReady = Boolean(apiBaseUrl) && Boolean(engineStatus?.ffmpegReady);
+
   return (
     <div className={styles.page}>
-      <header className={styles.header}>
-        <div>
-          <span className={styles.kicker}>Studio · Local AI Stem Separation</span>
-          <h1 className={styles.title}>Track Extraction</h1>
-          <p className={styles.subtitle}>
-            Isolate vocals, drums, bass, full guitar, lead &amp; rhythm guitar, piano, and other instruments directly on
-            your machine and store stems in your portable Desktop data folder.
-          </p>
-        </div>
+      {activeView === 'library' && (
+        <header className={styles.header}>
+          <div>
+            <span className={styles.kicker}>Studio · Local AI Stem Separation</span>
+            <h1 className={styles.title}>Track Extraction</h1>
+            <p className={styles.subtitle}>
+              Isolate vocals, drums, bass, full guitar, lead &amp; rhythm guitar, piano, and other instruments directly
+              on your machine and store stems in your portable Desktop data folder.
+            </p>
+          </div>
 
-        <div className={styles.headerActions}>
-          {health?.accelerator && <Badge tone="success">{health.accelerator}</Badge>}
+          <div className={styles.headerActions}>
+            {health?.accelerator && <Badge tone="success">{health.accelerator}</Badge>}
+            {health?.beat_tracker === 'beat_this' && (
+              <Badge tone="accent">Beat This! {health.beat_model ?? 'final0'}</Badge>
+            )}
+            <Button
+              variant="secondary"
+              size="sm"
+              icon="folder_open"
+              onClick={() => void revealDesktopDataDir('tracks')}
+            >
+              Open Stems Folder
+            </Button>
+            <Button
+              variant="primary"
+              size="sm"
+              icon="add"
+              disabled={!isEngineReady}
+              onClick={handleOpenUpload}
+            >
+              Add a New Track
+            </Button>
+          </div>
+        </header>
+      )}
+
+      {activeView === 'upload' && (
+        <header className={styles.header}>
+          <div className={styles.uploadHeaderLeft}>
+            <Button variant="secondary" size="sm" icon="arrow_back" onClick={handleBackToLibrary}>
+              Back to Tracks
+            </Button>
+            <div>
+              <span className={styles.kicker}>Studio · Track Extraction</span>
+              <h1 className={styles.title}>Add a New Track</h1>
+            </div>
+          </div>
+
+          <div className={styles.headerActions}>
+            {health?.accelerator && <Badge tone="success">{health.accelerator}</Badge>}
+            {health?.beat_tracker === 'beat_this' && (
+              <Badge tone="accent">Beat This! {health.beat_model ?? 'final0'}</Badge>
+            )}
+          </div>
+        </header>
+      )}
+
+      {apiBaseUrl && health?.beat_tracker === 'dsp_fallback' && (
+        <div className={styles.engineBanner}>
+          <div className={styles.engineBannerInfo}>
+            <div className={styles.engineBannerTitle}>
+              <span className={`${styles.statusDot} ${styles.statusDotLive}`} aria-hidden="true" />
+              <span>Upgrade Engine for AI Beat Tracking (Beat This! final0)</span>
+            </div>
+            <p className={styles.engineBannerSub}>
+              Your local Python environment is running the basic DSP beat fallback. Install Beat This! (78 MB) for
+              accurate variable-tempo and downbeat detection.
+            </p>
+          </div>
+
           <Button
-            variant="secondary"
+            variant="primary"
             size="sm"
-            icon="folder_open"
-            onClick={() => void revealDesktopDataDir('tracks')}
+            icon="auto_awesome"
+            disabled={booting}
+            onClick={() => void handleUpgradeBeatTracker()}
           >
-            Open Stems Folder
+            {booting ? 'Installing…' : 'Install Beat This!'}
           </Button>
         </div>
-      </header>
+      )}
 
       {(!apiBaseUrl || !engineStatus?.ffmpegReady || engineError) && (
         <section className={styles.engineBanner} aria-label="Track extraction engine status">
@@ -255,30 +372,48 @@ function DesktopTrackExtractionStudio() {
         </div>
       )}
 
-      <div className={styles.studioGrid}>
-        <TrackLibrarySidebar
+      {activeView === 'library' && (
+        <TrackLibraryView
+          apiBaseUrl={apiBaseUrl}
           jobs={jobs}
-          selectedJobId={selectedJobId}
-          onNewSong={handleNewSong}
-          onSelectJob={setSelectedJobId}
+          isEngineReady={isEngineReady}
+          onAddNewTrack={handleOpenUpload}
+          onOpenTrack={handleOpenTrack}
           onRequestDeleteJob={setPendingDelete}
         />
+      )}
 
-        <div className={styles.workspaceCol}>
-          {!selectedJob ? (
-            <TrackUploadDropzone
-              isUploading={isUploading}
-              isEngineReady={Boolean(apiBaseUrl) && Boolean(engineStatus?.ffmpegReady)}
-              errorMessage={uploadError}
-              onSubmit={(file, options) => void handleUpload(file, options)}
+      {activeView === 'upload' && (
+        <div className={styles.uploadViewWrap}>
+          <TrackUploadDropzone
+            isUploading={isUploading}
+            isEngineReady={isEngineReady}
+            errorMessage={uploadError}
+            onSubmit={(file, options) => void handleUpload(file, options)}
+          />
+        </div>
+      )}
+
+      {activeView === 'song' && selectedJob && (
+        <div className={styles.songFullScreen}>
+          {selectedJob.status === 'completed' && apiBaseUrl ? (
+            <StemMixer
+              key={selectedJob.id}
+              apiBaseUrl={apiBaseUrl}
+              job={selectedJob}
+              onBackToLibrary={handleBackToLibrary}
+              onBeatMapDetected={handleBeatMapDetected}
             />
-          ) : selectedJob.status === 'completed' && apiBaseUrl ? (
-            <StemMixer key={selectedJob.id} apiBaseUrl={apiBaseUrl} job={selectedJob} />
           ) : (
-            <TrackJobProgress job={selectedJob} onReset={handleNewSong} />
+            <TrackJobProgress
+              apiBaseUrl={apiBaseUrl}
+              job={selectedJob}
+              onReset={handleOpenUpload}
+              onBackToLibrary={handleBackToLibrary}
+            />
           )}
         </div>
-      </div>
+      )}
 
       <ModalDialog
         open={pendingDelete !== null}

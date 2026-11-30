@@ -1,5 +1,7 @@
 import { isTauriRuntime } from '../audio/nativeRhythmBridge';
 import type {
+  BeatMap,
+  BeatMapOverridesPatch,
   TrackJobRecord,
   TracksEngineStatus,
   TracksHealthInfo,
@@ -143,4 +145,55 @@ export function stemAudioUrl(
 
 export function downloadAllStemsUrl(apiBaseUrl: string, jobId: string): string {
   return `${apiBaseUrl}/jobs/${encodeURIComponent(jobId)}/download`;
+}
+
+export function trackArtworkUrl(apiBaseUrl: string, jobId: string): string {
+  return `${apiBaseUrl}/jobs/${encodeURIComponent(jobId)}/artwork`;
+}
+
+/** Fetches the persisted BeatMap for a track, returning null if it has not been analyzed yet. */
+export async function fetchTrackBeatMap(
+  apiBaseUrl: string,
+  jobId: string,
+): Promise<BeatMap | null> {
+  const response = await fetch(`${apiBaseUrl}/jobs/${encodeURIComponent(jobId)}/beat-map`);
+  if (response.status === 404) return null;
+  if (!response.ok) {
+    throw new Error(await parseErrorMessage(response));
+  }
+  return (await response.json()) as BeatMap;
+}
+
+/** Runs on-demand AI beat tracking (Beat This! final0) for an existing extracted track. */
+export async function analyzeTrackBeatMap(
+  apiBaseUrl: string,
+  jobId: string,
+  force = false,
+): Promise<BeatMap> {
+  const query = force ? '?force=true' : '';
+  const response = await fetch(
+    `${apiBaseUrl}/jobs/${encodeURIComponent(jobId)}/beat-map${query}`,
+    { method: 'POST' },
+  );
+  if (!response.ok) {
+    throw new Error(await parseErrorMessage(response));
+  }
+  return (await response.json()) as BeatMap;
+}
+
+/** Persists user feel multiplier, downbeat phase, or timing offset overrides on a BeatMap. */
+export async function updateTrackBeatMapOverrides(
+  apiBaseUrl: string,
+  jobId: string,
+  patch: BeatMapOverridesPatch,
+): Promise<BeatMap> {
+  const response = await fetch(`${apiBaseUrl}/jobs/${encodeURIComponent(jobId)}/beat-map`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(patch),
+  });
+  if (!response.ok) {
+    throw new Error(await parseErrorMessage(response));
+  }
+  return (await response.json()) as BeatMap;
 }

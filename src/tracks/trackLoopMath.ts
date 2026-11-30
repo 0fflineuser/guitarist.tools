@@ -1,0 +1,226 @@
+import type { EffectiveBeat } from './beatMapMath';
+import { findNearestDownbeatTime } from './beatMapMath';
+
+export interface TrackLoopRange {
+  readonly startTime: number;
+  readonly endTime: number;
+}
+
+export interface TrackSeekDecision {
+  readonly startTime: number;
+  readonly nextLoopEnabled: boolean;
+  readonly nextLoopRange: TrackLoopRange | null;
+}
+
+export interface ElapsedSongSlice {
+  readonly songStart: number;
+  readonly songEnd: number;
+  readonly audioElapsedStart: number;
+}
+
+export const MIN_TRACK_LOOP_SEC = 0.25;
+
+/** Orders and clamps a loop selection to [0, duration], optionally snapping to bar downbeats. */
+export function normalizeTrackLoopRange(
+  rawA: number,
+  rawB: number,
+  duration: number,
+  snapBeats?: readonly EffectiveBeat[],
+): TrackLoopRange | null {
+  if (!Number.isFinite(duration) || duration <= MIN_TRACK_LOOP_SEC) return null;
+
+  const clampedA = clamp(rawA, 0, duration);
+  const clampedB = clamp(rawB, 0, duration);
+  let start = Math.min(clampedA, clampedB);
+  let end = Math.max(clampedA, clampedB);
+
+  if (snapBeats && snapBeats.length > 0) {
+    const snappedStart = findNearestDownbeatTime(snapBeats, start);
+    const snappedEnd = findNextOrNearestDownbeat(snapBeats, end, snappedStart, duration);
+    start = clamp(snappedStart, 0, duration);
+    end = clamp(snappedEnd, 0, duration);
+  }
+
+  if (end - start < MIN_TRACK_LOOP_SEC) {
+    end = Math.min(duration, start + MIN_TRACK_LOOP_SEC);
+    start = Math.max(0, end - MIN_TRACK_LOOP_SEC);
+  }
+  if (end - start < MIN_TRACK_LOOP_SEC) return null;
+
+  return { startTime: start, endTime: end };
+}
+
+/** Resolves where Play starts: inside/before an active loop keeps position, otherwise jumps to loop start. */
+export function resolveTrackPlayStart(
+  currentTime: number,
+  loopEnabled: boolean,
+  loopRange: TrackLoopRange | null,
+): number {
+  if (!loopEnabled || !loopRange) return Math.max(0, currentTime);
+  if (currentTime <= loopRange.endTime - 0.02) {
+    return Math.max(0, currentTime);
+  }
+  return loopRange.startTime;
+}
+
+/**
+ * Matches TabPlayer seek semantics:
+ * - Seeking before or inside the active loop preserves the loop (allows lead-in before loop start).
+ * - Seeking past the loop end disables and clears the loop so playback continues freely.
+ */
+export function resolveTrackSeekWithLoop(
+  targetTime: number,
+  loopEnabled: boolean,
+  loopRange: TrackLoopRange | null,
+): TrackSeekDecision {
+  const clamped = Math.max(0, targetTime);
+  if (!loopEnabled || !loopRange) {
+    return { startTime: clamped, nextLoopEnabled: loopEnabled, nextLoopRange: loopRange };
+  }
+  if (clamped > loopRange.endTime) {
+    return { startTime: clamped, nextLoopEnabled: false, nextLoopRange: null };
+  }
+  return { startTime: clamped, nextLoopEnabled: true, nextLoopRange: loopRange };
+}
+
+/** Maps monotonic elapsed audio time since playback start to looped song position and 1-based pass number. */
+export function mapElapsedToSongPosition(
+  startOffset: number,
+  elapsedSec: number,
+  loopRange: TrackLoopRange | null,
+): { readonly songTime: number; readonly passNumber: number } {
+  const safeElapsed = Math.max(0, elapsedSec);
+  const rawPos = startOffset + safeElapsed;
+
+  if (!loopRange || loopRange.endTime <= loopRange.startTime || rawPos < loopRange.endTime) {
+    return { songTime: rawPos, passNumber: 1 };
+  }
+
+  const loopLen = loopRange.endTime - loopRange.startTime;
+  const pastStart = rawPos - loopRange.startTime;
+  const completedLoops = Math.floor(pastStart / loopLen);
+  const songTime = loopRange.startTime + (pastStart - completedLoops * loopLen);
+  return { songTime, passNumber: completedLoops + 1 };
+}
+
+/**
+ * Splits a monotonic elapsed-time lookahead window [elapsedStart, elapsedEnd) into contiguous
+ * song-time slices, cleanly handling one or more loop boundary wraps.
+ */
+export function splitElapsedWindowForLoop(
+  startOffset: number,
+  elapsedStart: number,
+  elapsedEnd: number,
+  loopRange: TrackLoopRange | null,
+): ElapsedSongSlice[] {
+  if (elapsedEnd <= elapsedStart) return [];
+  if (!loopRange || loopRange.endTime <= loopRange.startTime) {
+    return [
+      {
+        songStart: startOffset + elapsedStart,
+        songEnd: startOffset + elapsedEnd,
+        audioElapsedStart: elapsedStart,
+      },
+    ];
+  }
+
+  const slices: ElapsedSongSlice[] = [];
+  let cursorElapsed = elapsedStart;
+
+  while (cursorElapsed < elapsedEnd - 1e-6) {
+    const { songTime } = mapElapsedToSongPosition(startOffset, cursorElapsed, loopRange);
+    const remainingElapsed = elapsedEnd - cursorElapsed;
+    const distToEnd = loopRange.endTime - songTime;
+
+    if (songTime < loopRange.endTime && distToEnd > 1e-6 && remainingElapsed > distToEnd) {
+      slices.push({
+        songStart: songTime,
+        songEnd: loopRange.endTime,
+        audioElapsedStart: cursorElapsed,
+      });
+      cursorElapsed += distToEnd;
+      continue;
+    }
+
+    slices.push({
+      songStart: songTime,
+      songEnd: songTime + remainingElapsed,
+      audioElapsedStart: cursorElapsed,
+    });
+    break;
+  }
+
+  return slices;
+}
+
+/** Formats the 1-based inclusive bar range label (e.g., "Bars 9–16") when a beat map is available. */
+export function formatLoopBarRange(
+  loopRange: TrackLoopRange,
+  effectiveBeats: readonly EffectiveBeat[],
+): string | null {
+  if (effectiveBeats.length === 0) return null;
+
+  const startBeat = findClosestBeat(effectiveBeats, loopRange.startTime);
+  const endBeat = findLastBeatBefore(effectiveBeats, loopRange.endTime - 0.02) ?? startBeat;
+  if (!startBeat || !endBeat) return null;
+
+  const startBar = startBeat.barIndex + 1;
+  const endBar = Math.max(startBar, endBeat.barIndex + 1);
+  return startBar === endBar ? `Bar ${startBar}` : `Bars ${startBar}–${endBar}`;
+}
+
+function findNextOrNearestDownbeat(
+  beats: readonly EffectiveBeat[],
+  targetTime: number,
+  snappedStart: number,
+  duration: number,
+): number {
+  const downbeats = beats.filter((b) => b.isDownbeat).map((b) => b.time);
+  if (downbeats.length === 0) return targetTime;
+
+  const nearest = findNearestDownbeatTime(beats, targetTime);
+  if (nearest > snappedStart + MIN_TRACK_LOOP_SEC) return nearest;
+
+  const next = downbeats.find((t) => t > snappedStart + MIN_TRACK_LOOP_SEC);
+  return next ?? duration;
+}
+
+function findClosestBeat(
+  beats: readonly EffectiveBeat[],
+  targetTime: number,
+): EffectiveBeat | null {
+  if (beats.length === 0) return null;
+  let best = beats[0]!;
+  let bestDist = Math.abs(best.time - targetTime);
+  for (let i = 1; i < beats.length; i++) {
+    const candidate = beats[i]!;
+    const dist = Math.abs(candidate.time - targetTime);
+    if (dist < bestDist) {
+      best = candidate;
+      bestDist = dist;
+    } else if (candidate.time > targetTime) {
+      break;
+    }
+  }
+  return best;
+}
+
+function findLastBeatBefore(
+  beats: readonly EffectiveBeat[],
+  cutoffTime: number,
+): EffectiveBeat | null {
+  let result: EffectiveBeat | null = null;
+  for (let i = 0; i < beats.length; i++) {
+    const beat = beats[i]!;
+    if (beat.time <= cutoffTime) {
+      result = beat;
+    } else {
+      break;
+    }
+  }
+  return result;
+}
+
+function clamp(value: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, value));
+}

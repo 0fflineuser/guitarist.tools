@@ -1,0 +1,299 @@
+import type { Subdivision } from '../domain/types';
+import type { BeatMap, BeatMapOverrides, BeatMarker } from './types';
+
+export interface EffectiveBeat {
+  readonly time: number;
+  readonly barIndex: number;
+  readonly beatInBar: number;
+  readonly isDownbeat: boolean;
+  readonly localBpm: number;
+  readonly beatsPerBar: number;
+}
+
+export interface ScheduledClickEvent {
+  readonly time: number;
+  readonly isBeat: boolean;
+  readonly isAccent: boolean;
+  readonly barIndex: number;
+  readonly beatInBar: number;
+}
+
+export interface ActiveBeatState {
+  readonly barIndex: number;
+  readonly beatInBar: number;
+  readonly beatsPerBar: number;
+  readonly localBpm: number;
+  readonly isDownbeat: boolean;
+}
+
+const MIN_BPM = 30;
+const MAX_BPM = 300;
+const MIN_SUBDIVISION_INTERVAL_SEC = 0.08;
+const MAX_SUBDIVISION_INTERVAL_SEC = 3.0;
+
+/**
+ * Applies tempo multiplier (1/2x, 1x, 2x), downbeat phase shift, and millisecond offset
+ * to a raw BeatMap to produce the playback-ready beat sequence.
+ */
+export function buildEffectiveBeats(
+  beatMap: BeatMap | null,
+  overrides?: BeatMapOverrides,
+): readonly EffectiveBeat[] {
+  if (!beatMap || beatMap.beats.length === 0) return [];
+
+  const resolved = overrides ?? beatMap.overrides;
+  const scaled = applyTempoMultiplier(
+    beatMap.beats,
+    resolved.tempo_multiplier,
+    beatMap.dominant_beats_per_bar,
+  );
+  const shifted = applyDownbeatShift(scaled, resolved.downbeat_shift);
+  const offsetSec = resolved.offset_ms / 1000;
+
+  if (offsetSec === 0) return shifted;
+  return shifted.map((beat) => ({
+    ...beat,
+    time: Math.max(0, beat.time + offsetSec),
+  }));
+}
+
+function applyTempoMultiplier(
+  beats: readonly BeatMarker[],
+  multiplier: 0.5 | 1 | 2,
+  dominantMeter: number,
+): EffectiveBeat[] {
+  if (multiplier === 1) {
+    return beats.map((beat) => ({
+      time: beat.time,
+      barIndex: beat.bar_index,
+      beatInBar: beat.beat_in_bar,
+      isDownbeat: beat.is_downbeat,
+      localBpm: beat.local_bpm,
+      beatsPerBar: beat.beats_per_bar,
+    }));
+  }
+
+  const meter = Math.max(1, dominantMeter || 4);
+  if (multiplier === 2) {
+    return buildDoubleTimeBeats(beats, meter);
+  }
+  return buildHalfTimeBeats(beats, meter);
+}
+
+function buildDoubleTimeBeats(beats: readonly BeatMarker[], meter: number): EffectiveBeat[] {
+  const expanded: { time: number; bpm: number }[] = [];
+  for (let i = 0; i < beats.length; i++) {
+    const current = beats[i]!;
+    const doubledBpm = Math.min(MAX_BPM, Math.round(current.local_bpm * 20) / 10);
+    expanded.push({ time: current.time, bpm: doubledBpm });
+    const next = beats[i + 1];
+    if (next) {
+      expanded.push({ time: (current.time + next.time) / 2, bpm: doubledBpm });
+    }
+  }
+  const firstDownbeatIdx = Math.max(
+    0,
+    beats.findIndex((b) => b.is_downbeat),
+  );
+  return assignUniformBars(expanded, firstDownbeatIdx * 2, meter);
+}
+
+function buildHalfTimeBeats(beats: readonly BeatMarker[], meter: number): EffectiveBeat[] {
+  const firstDownbeatIdx = Math.max(
+    0,
+    beats.findIndex((b) => b.is_downbeat),
+  );
+  const parity = firstDownbeatIdx % 2;
+  const kept: { time: number; bpm: number }[] = [];
+  let newFirstDownbeat = 0;
+
+  for (let i = 0; i < beats.length; i++) {
+    if (i % 2 !== parity) continue;
+    const beat = beats[i]!;
+    if (i === firstDownbeatIdx) newFirstDownbeat = kept.length;
+    kept.push({
+      time: beat.time,
+      bpm: Math.max(MIN_BPM, Math.round(beat.local_bpm * 5) / 10),
+    });
+  }
+  return assignUniformBars(kept, newFirstDownbeat, meter);
+}
+
+function assignUniformBars(
+  points: readonly { time: number; bpm: number }[],
+  firstDownbeatIdx: number,
+  meter: number,
+): EffectiveBeat[] {
+  const hasPickup = firstDownbeatIdx > 0;
+  return points.map((pt, idx) => {
+    const rel = idx - firstDownbeatIdx;
+    if (rel < 0) {
+      const beatInBar = (((rel % meter) + meter) % meter) + 1;
+      return {
+        time: pt.time,
+        barIndex: 0,
+        beatInBar,
+        isDownbeat: false,
+        localBpm: pt.bpm,
+        beatsPerBar: meter,
+      };
+    }
+    const barIndex = (hasPickup ? 1 : 0) + Math.floor(rel / meter);
+    const beatInBar = (rel % meter) + 1;
+    return {
+      time: pt.time,
+      barIndex,
+      beatInBar,
+      isDownbeat: beatInBar === 1,
+      localBpm: pt.bpm,
+      beatsPerBar: meter,
+    };
+  });
+}
+
+function applyDownbeatShift(beats: EffectiveBeat[], shift: number): EffectiveBeat[] {
+  if (shift === 0 || beats.length === 0) return beats;
+
+  let currentBar = 0;
+  let seenDownbeat = false;
+  return beats.map((beat) => {
+    const meter = Math.max(1, beat.beatsPerBar);
+    const normShift = ((shift % meter) + meter) % meter;
+    const nextBeatInBar = (((beat.beatInBar - 1 - normShift) % meter) + meter) % meter + 1;
+    const isDownbeat = nextBeatInBar === 1;
+    if (isDownbeat) {
+      if (seenDownbeat) {
+        currentBar += 1;
+      } else {
+        seenDownbeat = true;
+        if (beats[0] && beat !== beats[0]) currentBar = 1;
+      }
+    }
+    return {
+      ...beat,
+      barIndex: currentBar,
+      beatInBar: nextBeatInBar,
+      isDownbeat,
+    };
+  });
+}
+
+/**
+ * Returns all beat and interpolated subdivision click events falling inside
+ * [windowStartSec, windowEndSec) in song time.
+ */
+export function buildScheduledClickEvents(
+  effectiveBeats: readonly EffectiveBeat[],
+  subdivision: Subdivision,
+  windowStartSec: number,
+  windowEndSec: number,
+): ScheduledClickEvent[] {
+  if (effectiveBeats.length === 0 || windowEndSec <= windowStartSec) return [];
+
+  const firstIdx = Math.max(0, lowerBoundBeatIndex(effectiveBeats, windowStartSec) - 1);
+  const events: ScheduledClickEvent[] = [];
+
+  for (let i = firstIdx; i < effectiveBeats.length; i++) {
+    const beat = effectiveBeats[i]!;
+    if (beat.time >= windowEndSec) break;
+
+    if (beat.time >= windowStartSec) {
+      events.push({
+        time: beat.time,
+        isBeat: true,
+        isAccent: beat.isDownbeat,
+        barIndex: beat.barIndex,
+        beatInBar: beat.beatInBar,
+      });
+    }
+
+    if (subdivision > 1 && i + 1 < effectiveBeats.length) {
+      const interval = effectiveBeats[i + 1]!.time - beat.time;
+      if (interval >= MIN_SUBDIVISION_INTERVAL_SEC && interval <= MAX_SUBDIVISION_INTERVAL_SEC) {
+        for (let k = 1; k < subdivision; k++) {
+          const subTime = beat.time + (k / subdivision) * interval;
+          if (subTime >= windowStartSec && subTime < windowEndSec) {
+            events.push({
+              time: subTime,
+              isBeat: false,
+              isAccent: false,
+              barIndex: beat.barIndex,
+              beatInBar: beat.beatInBar,
+            });
+          }
+        }
+      }
+    }
+  }
+
+  return events;
+}
+
+/** Looks up the active bar, beat position, meter, and local BPM for a song playback position. */
+export function findBeatStateAtTime(
+  effectiveBeats: readonly EffectiveBeat[],
+  songTime: number,
+): ActiveBeatState | null {
+  if (effectiveBeats.length === 0) return null;
+
+  const idx = upperBoundBeatIndex(effectiveBeats, songTime) - 1;
+  const active = idx >= 0 ? effectiveBeats[idx]! : effectiveBeats[0]!;
+  return {
+    barIndex: active.barIndex,
+    beatInBar: active.beatInBar,
+    beatsPerBar: active.beatsPerBar,
+    localBpm: active.localBpm,
+    isDownbeat: active.isDownbeat,
+  };
+}
+
+/** Finds the nearest downbeat (Beat 1) timestamp for snap-to-bar waveform seeking. */
+export function findNearestDownbeatTime(
+  effectiveBeats: readonly EffectiveBeat[],
+  songTime: number,
+): number {
+  const downbeats = effectiveBeats.filter((beat) => beat.isDownbeat);
+  if (downbeats.length === 0) return Math.max(0, songTime);
+
+  let best = downbeats[0]!.time;
+  let bestDist = Math.abs(best - songTime);
+  for (let i = 1; i < downbeats.length; i++) {
+    const candidate = downbeats[i]!.time;
+    const dist = Math.abs(candidate - songTime);
+    if (dist < bestDist) {
+      best = candidate;
+      bestDist = dist;
+    } else if (candidate > songTime) {
+      break;
+    }
+  }
+  return best;
+}
+
+function lowerBoundBeatIndex(beats: readonly EffectiveBeat[], targetTime: number): number {
+  let lo = 0;
+  let hi = beats.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (beats[mid]!.time < targetTime) {
+      lo = mid + 1;
+    } else {
+      hi = mid;
+    }
+  }
+  return lo;
+}
+
+function upperBoundBeatIndex(beats: readonly EffectiveBeat[], targetTime: number): number {
+  let lo = 0;
+  let hi = beats.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (beats[mid]!.time <= targetTime) {
+      lo = mid + 1;
+    } else {
+      hi = mid;
+    }
+  }
+  return lo;
+}

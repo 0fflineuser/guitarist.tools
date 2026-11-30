@@ -1,0 +1,49 @@
+@layer components {
+  .frame {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    aspect-ratio: 1;
+    overflow: hidden;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-subtle);
+    background: linear-gradient(
+      145deg,
+      color-mix(in oklab, var(--accent-primary) 16%, var(--surface-elevated)),
+      var(--surface-panel)
+    );
+    color: var(--text-muted);
+  }
+
+  .sm {
+    inline-size: 2.25rem;
+    block-size: 2.25rem;
+  }
+
+  .lg {
+    inline-size: 4.25rem;
+    block-size: 4.25rem;
+    border-radius: var(--radius-md);
+    box-shadow: 0 4px 14px rgb(0 0 0 / 0.22);
+  }
+
+  .img {
+    display: block;
+    inline-size: 100%;
+    block-size: 100%;
+    aspect-ratio: 1;
+    object-fit: cover;
+    object-position: center;
+  }
+
+  .fallbackIcon {
+    font-size: 1.15rem !important;
+    opacity: 0.72;
+  }
+
+  .lg .fallbackIcon {
+    font-size: 1.65rem !important;
+  }
+}

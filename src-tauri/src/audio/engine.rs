@@ -428,7 +428,7 @@ impl CoreAudioEngine {
     }
 
     pub fn status(&self) -> EngineStatusSnapshot {
-        let guard = self.meta.lock().unwrap();
+        let guard = self.meta.lock().unwrap_or_else(|e| e.into_inner());
         match guard.as_ref() {
             Some(r) => EngineStatusSnapshot {
                 running: true,
@@ -450,7 +450,7 @@ impl CoreAudioEngine {
     /// Fires 5 crisp hardware impulse pings and measures exact physical round-trip latency + jitter.
     pub fn run_loopback_test(&self) -> Result<LoopbackTestResult, String> {
         let hal_rtt = {
-            let guard = self.meta.lock().unwrap();
+            let guard = self.meta.lock().unwrap_or_else(|e| e.into_inner());
             let Some(ref running) = *guard else {
                 return Err("Start the native audio engine first before running the latency test.".into());
             };
@@ -459,7 +459,7 @@ impl CoreAudioEngine {
 
         let was_playing = self.params.metronome_playing.swap(false, Ordering::Relaxed);
         {
-            let mut lb = self.loopback.lock().unwrap();
+            let mut lb = self.loopback.lock().unwrap_or_else(|e| e.into_inner());
             lb.emitted.clear();
             lb.arrivals.clear();
         }
@@ -478,7 +478,7 @@ impl CoreAudioEngine {
         }
 
         let (emitted, arrivals) = {
-            let lb = self.loopback.lock().unwrap();
+            let lb = self.loopback.lock().unwrap_or_else(|e| e.into_inner());
             (lb.emitted.clone(), lb.arrivals.clone())
         };
 
@@ -730,19 +730,19 @@ where
     f32: cpal::FromSample<T>,
 {
     let channels = config.channels.max(1) as usize;
-    let sr = config.sample_rate.0 as f64;
+    let sr = (config.sample_rate.0.max(8000)) as f64;
     let mut detector = OnsetDetector::new(sr);
     let mut acc_sum_sq: f64 = 0.0;
     let mut acc_peak: f32 = 0.0;
     let mut ch_peaks = [0.0_f32; 4];
     let mut acc_samples: u32 = 0;
-    let frame_emit_interval = (sr / 75.0).round() as u32; // ~75Hz smooth waveform stream
+    let frame_emit_interval = ((sr / 75.0).round() as u32).max(1); // ~75Hz smooth waveform stream
     // Dedicated ring buffer for ultra-low-latency YIN pitch tracking (100Hz hop, 32ms window, off audio thread)
     const PITCH_WIN: usize = 1536;
     let mut pitch_ring = [0.0_f32; PITCH_WIN];
     let mut pitch_pos: usize = 0;
     let mut pitch_hop: usize = 0;
-    let pitch_hop_size: usize = (sr / 100.0).round() as usize;
+    let pitch_hop_size: usize = ((sr / 100.0).round() as usize).max(1);
     let (pitch_tx, pitch_rx) = bounded::<Vec<f32>>(4);
     let pitch_event_tx = tx.clone();
     thread::spawn(move || {

@@ -11,8 +11,16 @@ from fastapi import APIRouter, Form, Request, UploadFile, status
 from fastapi.responses import FileResponse, StreamingResponse
 
 from app.config import AppSettings
+from app.engines.beat_tracker import BeatTracker
 from app.errors import FileTooLargeError
-from app.models import JobRecord, JobStatus, OutputFormat, SeparationMode
+from app.models import (
+    BeatMap,
+    BeatMapOverridesPatch,
+    JobRecord,
+    JobStatus,
+    OutputFormat,
+    SeparationMode,
+)
 from app.services.media import validate_filename
 from app.services.store import JobStore
 from app.services.worker import EventBroker, JobWorker
@@ -31,6 +39,7 @@ def build_jobs_router(
     store: JobStore,
     worker: JobWorker,
     broker: EventBroker,
+    beat_tracker: BeatTracker,
 ) -> APIRouter:
     """Create the /api/jobs router with injected dependencies."""
     router = APIRouter(prefix="/api", tags=["jobs"])
@@ -41,6 +50,8 @@ def build_jobs_router(
         return {
             "status": "ok",
             "accelerator": _detect_accelerator_label(),
+            "beat_tracker": beat_tracker.engine_name,
+            "beat_model": beat_tracker.model_name,
             "storage_dir": str(settings.storage_dir),
             "models_cache_dir": str(settings.models_cache_dir),
         }
@@ -120,6 +131,33 @@ def build_jobs_router(
             media_type="application/zip",
             filename=zip_path.name,
         )
+
+    @router.get("/jobs/{job_id}/artwork")
+    def get_job_artwork(job_id: str) -> FileResponse:
+        """Serve the extracted album cover or representative video thumbnail as JPEG."""
+        artwork_path = store.resolve_artwork_path(job_id)
+        return FileResponse(
+            path=artwork_path,
+            media_type="image/jpeg",
+            headers={"Cache-Control": "public, max-age=86400"},
+        )
+
+    @router.get("/jobs/{job_id}/beat-map", response_model=BeatMap)
+    def get_beat_map(job_id: str) -> BeatMap:
+        """Return the persisted variable-tempo beat map for a track."""
+        return store.load_beat_map(job_id)
+
+    @router.post("/jobs/{job_id}/beat-map", response_model=BeatMap)
+    def analyze_beat_map(job_id: str, force: bool = False) -> BeatMap:
+        """Run AI beat & downbeat analysis on demand for an existing extracted track."""
+        return worker.analyze_existing_job(job_id, force=force)
+
+    @router.patch("/jobs/{job_id}/beat-map", response_model=BeatMap)
+    def update_beat_map_overrides(
+        job_id: str, patch: BeatMapOverridesPatch
+    ) -> BeatMap:
+        """Persist user feel, downbeat phase, and timing offset overrides for a track."""
+        return store.update_beat_map_overrides(job_id, patch)
 
     return router
 

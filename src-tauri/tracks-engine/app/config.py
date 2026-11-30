@@ -22,6 +22,7 @@ DEFAULT_CORS_ORIGINS = (
 MDX_VOCAL_MODEL = "UVR-MDX-NET-Inst_HQ_4.onnx"
 BS_ROFORMER_MODEL = "model_bs_roformer_ep_317_sdr_12.9755.ckpt"
 DEMUCS_SIX_STEM_MODEL = "htdemucs_6s.yaml"
+BEAT_THIS_CHECKPOINT = "final0"
 
 
 @dataclass(frozen=True)
@@ -38,6 +39,7 @@ class AppSettings:
     mdx_vocal_model_name: str = MDX_VOCAL_MODEL
     roformer_model_name: str = BS_ROFORMER_MODEL
     demucs_model_name: str = DEMUCS_SIX_STEM_MODEL
+    beat_model_name: str = BEAT_THIS_CHECKPOINT
 
     def ensure_directories(self) -> None:
         """Create required runtime directories if they do not yet exist."""

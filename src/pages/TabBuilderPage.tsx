@@ -9,6 +9,8 @@ import {
   moveTabInLibrary,
   type TabFolder,
 } from '../domain/tabBuilder';
+import { exportTabDocumentToPdf } from '../domain/pdf/exportTabPdf';
+import { customTabToPdfDocument } from '../domain/pdf/types';
 import { useTabLibrary } from '../state/tabLibraryDb';
 import { Badge, Button, Card } from '../components/ui/Primitives';
 import { FolderTreeSidebar, type DriveViewTarget } from '../components/tabBuilder/FolderTreeSidebar';
@@ -244,6 +246,15 @@ export default function TabBuilderPage() {
                 ))}
               </select>
             </label>
+
+            <Button
+              variant="secondary"
+              size="sm"
+              icon="picture_as_pdf"
+              onClick={() => void exportTabDocumentToPdf(customTabToPdfDocument(activeTab))}
+            >
+              Export PDF
+            </Button>
 
             <Button
               variant="ghost"
@@ -501,9 +512,20 @@ export default function TabBuilderPage() {
                         </div>
 
                         <div className={styles.tabCardFooter}>
-                          <Button variant="primary" size="sm" icon="edit_note" onClick={() => openTabInEditor(doc.id)}>
-                            Open Builder
-                          </Button>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-2)' }}>
+                            <Button variant="primary" size="sm" icon="edit_note" onClick={() => openTabInEditor(doc.id)}>
+                              Open Builder
+                            </Button>
+                            <Button
+                              variant="secondary"
+                              size="sm"
+                              icon="picture_as_pdf"
+                              aria-label={`Export ${doc.title} as PDF`}
+                              onClick={() => void exportTabDocumentToPdf(customTabToPdfDocument(doc))}
+                            >
+                              PDF
+                            </Button>
+                          </div>
                           <span className={styles.dragHintTag}>Drag to move</span>
                         </div>
                       </Card>
@@ -519,6 +541,7 @@ export default function TabBuilderPage() {
       <DriveContextMenu
         menuState={contextMenu}
         onClose={() => setContextMenu(null)}
+        onExportPdf={(doc) => void exportTabDocumentToPdf(customTabToPdfDocument(doc))}
         onRename={handleContextRename}
         onDelete={(target) => setDeleteTarget(target)}
       />

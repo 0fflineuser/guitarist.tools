@@ -155,7 +155,7 @@ export function useLivePitch(enabled: boolean, callbacks?: LivePitchCallbacks): 
           const chTag = chMode === 'auto' ? 'Auto' : chMode.toUpperCase();
           const driverLabel = `${shortDev} (${chTag}) · ${bufFrames}f · ${inputLatencyMs.toFixed(1)}ms`;
 
-          unsubEvents = await subscribeNativeAudioEvents({
+          const unsub = await subscribeNativeAudioEvents({
             onAttack: (attack) => {
               if (cancelled) return;
               cbRef.current?.onPickOnset?.(performance.now() - inputLatencyMs, attack.strength);
@@ -189,6 +189,11 @@ export function useLivePitch(enabled: boolean, callbacks?: LivePitchCallbacks): 
               });
             },
           });
+          if (cancelled) {
+            unsub();
+            return;
+          }
+          unsubEvents = unsub;
 
           setState((prev) => ({
             ...prev,

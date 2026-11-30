@@ -16,6 +16,7 @@ export interface DriveContextMenuState {
 interface DriveContextMenuProps {
   menuState: DriveContextMenuState | null;
   onClose: () => void;
+  onExportPdf?: (doc: CustomTabDocument) => void;
   onRename: (target: DriveContextTarget) => void;
   onDelete: (target: DriveContextTarget) => void;
 }
@@ -28,6 +29,7 @@ interface DriveContextMenuProps {
 export function DriveContextMenu({
   menuState,
   onClose,
+  onExportPdf,
   onRename,
   onDelete,
 }: DriveContextMenuProps) {
@@ -177,6 +179,19 @@ export function DriveContextMenu({
           aria-label={targetName ? `Actions for ${targetName}` : 'Item actions'}
           {...({ focusgroup: 'menu nomemory' } as Record<string, string>)}
         >
+          {target?.kind === 'tab' && onExportPdf && (
+            <button
+              type="button"
+              className={styles.contextMenuItem}
+              onPointerMove={(e) => e.currentTarget.focus({ preventScroll: true })}
+              onClick={() => runAction((t) => t.kind === 'tab' && onExportPdf(t.item))}
+            >
+              <span className="material-symbols-outlined" aria-hidden="true">
+                picture_as_pdf
+              </span>
+              <span>Export PDF</span>
+            </button>
+          )}
           <button
             type="button"
             className={styles.contextMenuItem}

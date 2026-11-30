@@ -119,7 +119,9 @@ pub struct ResolvedStreamSpec {
 fn pick_best_buffer(supported: &SupportedBufferSize, requested: u32) -> (BufferSize, u32) {
     match *supported {
         SupportedBufferSize::Range { min, max } => {
-            let clamped = requested.clamp(min.max(16), max.max(min).min(2048));
+            let lo = min.max(16);
+            let hi = max.min(2048).max(lo);
+            let clamped = requested.clamp(lo, hi);
             (BufferSize::Fixed(clamped), clamped)
         }
         SupportedBufferSize::Unknown => (BufferSize::Default, requested.clamp(64, 512)),

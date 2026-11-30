@@ -76,13 +76,19 @@ def _wait_until_terminal(client: TestClient, job_id: str, timeout_s: float = 10.
 
 
 def test_should_process_mp3_upload_and_serve_all_stems_and_zip(tmp_path: Path) -> None:
+    from app.engines.beat_tracker import DspFallbackTracker
+
     settings = AppSettings(
         storage_dir=tmp_path / "storage",
         models_cache_dir=tmp_path / "models",
         database_path=tmp_path / "storage" / "jobs.sqlite3",
     )
     sample_mp3 = _make_mp3(tmp_path / "demo_rock.mp3")
-    app = create_app(settings=settings, separator=FakeStemSeparator())
+    app = create_app(
+        settings=settings,
+        separator=FakeStemSeparator(),
+        beat_tracker=DspFallbackTracker(),
+    )
 
     with TestClient(app) as client:
         with sample_mp3.open("rb") as handle:
@@ -126,12 +132,18 @@ def test_should_process_mp3_upload_and_serve_all_stems_and_zip(tmp_path: Path) -
 
 
 def test_should_reject_unsupported_file_extension_immediately(tmp_path: Path) -> None:
+    from app.engines.beat_tracker import DspFallbackTracker
+
     settings = AppSettings(
         storage_dir=tmp_path / "storage",
         models_cache_dir=tmp_path / "models",
         database_path=tmp_path / "storage" / "jobs.sqlite3",
     )
-    app = create_app(settings=settings, separator=FakeStemSeparator())
+    app = create_app(
+        settings=settings,
+        separator=FakeStemSeparator(),
+        beat_tracker=DspFallbackTracker(),
+    )
 
     with TestClient(app) as client:
         resp = client.post(

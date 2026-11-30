@@ -1,0 +1,96 @@
+import { describe, expect, it } from 'vitest';
+import {
+  buildEffectiveBeats,
+  buildScheduledClickEvents,
+  findBeatStateAtTime,
+  findNearestDownbeatTime,
+} from './beatMapMath';
+import type { BeatMap } from './types';
+
+function makeVariableTempoBeatMap(): BeatMap {
+  // 4 beats at 120 BPM (0.5s apart) + 4 beats at 150 BPM (0.4s apart)
+  const times = [0.5, 1.0, 1.5, 2.0, 2.5, 2.9, 3.3, 3.7];
+  const bpms = [120, 120, 120, 120, 150, 150, 150, 150];
+  return {
+    version: 1,
+    engine: 'beat_this',
+    model: 'final0',
+    analyzed_at: '2026-11-30T00:00:00Z',
+    duration_seconds: 4.5,
+    median_bpm: 135,
+    min_bpm: 120,
+    max_bpm: 150,
+    is_variable_tempo: true,
+    dominant_beats_per_bar: 4,
+    overrides: { tempo_multiplier: 1, downbeat_shift: 0, offset_ms: 0 },
+    beats: times.map((time, idx) => ({
+      time,
+      bar_index: Math.floor(idx / 4),
+      beat_in_bar: (idx % 4) + 1,
+      is_downbeat: idx % 4 === 0,
+      local_bpm: bpms[idx]!,
+      beats_per_bar: 4,
+    })),
+    segments: [],
+  };
+}
+
+describe('beatMapMath', () => {
+  it('interpolates subdivisions accurately across changing tempo sections', () => {
+    const effective = buildEffectiveBeats(makeVariableTempoBeatMap());
+    const events = buildScheduledClickEvents(effective, 2, 0.4, 3.4);
+
+    // At 120 BPM (0.5s beat), eighth note between 0.5 and 1.0 lands at 0.75
+    expect(events.some((e) => !e.isBeat && Math.abs(e.time - 0.75) < 0.001)).toBe(true);
+    // At 150 BPM (0.4s beat), eighth note between 2.5 and 2.9 lands at 2.7
+    expect(events.some((e) => !e.isBeat && Math.abs(e.time - 2.7) < 0.001)).toBe(true);
+  });
+
+  it('doubles and halves beats cleanly with tempo_multiplier overrides', () => {
+    const map = makeVariableTempoBeatMap();
+    const doubled = buildEffectiveBeats(map, {
+      tempo_multiplier: 2,
+      downbeat_shift: 0,
+      offset_ms: 0,
+    });
+    expect(doubled).toHaveLength(15);
+    expect(doubled[1]!.time).toBeCloseTo(0.75, 3);
+    expect(doubled[0]!.localBpm).toBe(240);
+
+    const halved = buildEffectiveBeats(map, {
+      tempo_multiplier: 0.5,
+      downbeat_shift: 0,
+      offset_ms: 0,
+    });
+    expect(halved).toHaveLength(4);
+    expect(halved[0]!.time).toBeCloseTo(0.5, 3);
+    expect(halved[1]!.time).toBeCloseTo(1.5, 3);
+    expect(halved[0]!.localBpm).toBe(60);
+  });
+
+  it('rotates downbeats via downbeat_shift and applies millisecond offset', () => {
+    const map = makeVariableTempoBeatMap();
+    const shifted = buildEffectiveBeats(map, {
+      tempo_multiplier: 1,
+      downbeat_shift: 1,
+      offset_ms: 20,
+    });
+
+    // Old beat 2 (at 1.0s) becomes downbeat Beat 1 shifted by +20ms -> 1.02s
+    expect(shifted[0]!.isDownbeat).toBe(false);
+    expect(shifted[1]!.isDownbeat).toBe(true);
+    expect(shifted[1]!.beatInBar).toBe(1);
+    expect(shifted[1]!.time).toBeCloseTo(1.02, 4);
+  });
+
+  it('finds live beat state and nearest downbeat for snap-to-bar seeking', () => {
+    const effective = buildEffectiveBeats(makeVariableTempoBeatMap());
+    const state = findBeatStateAtTime(effective, 2.95);
+    expect(state?.barIndex).toBe(1);
+    expect(state?.beatInBar).toBe(2);
+    expect(state?.localBpm).toBe(150);
+
+    expect(findNearestDownbeatTime(effective, 2.2)).toBeCloseTo(2.5, 3);
+    expect(findNearestDownbeatTime(effective, 0.9)).toBeCloseTo(0.5, 3);
+  });
+});

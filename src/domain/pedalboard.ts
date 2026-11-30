@@ -594,6 +594,41 @@ export function movePedalInSlot(
   return { ...board, pedals: nextPedals };
 }
 
+/**
+ * Moves `pedalId` to `targetPosition` ('pre' or 'post') at `targetSlotIndex` within that rail.
+ * Handles both same-rail reordering and cross-rail moves cleanly without mutating `board`.
+ */
+export function movePedalToSlotIndex(
+  board: PedalboardConfig,
+  pedalId: string,
+  targetPosition: PedalSlotPosition,
+  targetSlotIndex: number,
+): PedalboardConfig {
+  const moving = board.pedals.find((p) => p.id === pedalId);
+  if (!moving) return board;
+
+  const pre: PedalInstance[] = [];
+  const post: PedalInstance[] = [];
+
+  for (const p of board.pedals) {
+    if (p.id === pedalId) continue;
+    if (p.position === 'pre') pre.push(p);
+    else post.push(p);
+  }
+
+  const updatedPedal: PedalInstance =
+    moving.position === targetPosition ? moving : { ...moving, position: targetPosition };
+
+  const targetList = targetPosition === 'pre' ? pre : post;
+  const clampedIdx = Math.max(0, Math.min(targetList.length, targetSlotIndex));
+  targetList.splice(clampedIdx, 0, updatedPedal);
+
+  return {
+    ...board,
+    pedals: [...pre, ...post],
+  };
+}
+
 /** Selects a bundled or custom NAM profile, auto-pairing a matching cabinet IR for bundled heads. */
 export function selectNamProfile(
   board: PedalboardConfig,

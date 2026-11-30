@@ -6,6 +6,9 @@ import { MASTERY_STAGES } from '../data/stages';
 import { SONG_LADDER } from '../data/songs';
 import { formatScaleTitle } from '../domain/music';
 import { getStageProgress } from '../domain/progress';
+import { parseAsciiTabToBars } from '../domain/tabModel';
+import { exportTabDocumentToPdf } from '../domain/pdf/exportTabPdf';
+import { DEFAULT_GUITAR_TUNING, type TabPdfDocument, type TabPdfTrack } from '../domain/pdf/types';
 import { usePractice } from '../state/store';
 import { Badge, Button, Card, ModalDialog, ProgressBar, SegmentedControl } from '../components/ui/Primitives';
 import styles from './CurriculumPage.module.css';
@@ -15,6 +18,46 @@ const STATUS_OPTIONS: readonly { value: SongStatus; label: string }[] = [
   { value: 'learning', label: 'Learning' },
   { value: 'mastered', label: 'Mastered' },
 ];
+
+function buildSongProgressPdfDocument(
+  song: SongItem,
+  rhythmTab: string,
+  soloTab: string,
+  notes: string,
+): TabPdfDocument {
+  const tracks: TabPdfTrack[] = [];
+  if (rhythmTab.trim()) {
+    tracks.push({
+      name: 'Rhythm Guitar',
+      role: 'rhythm',
+      bpm: song.rhythm.targetBpm,
+      bars: parseAsciiTabToBars(rhythmTab),
+      rawAscii: rhythmTab,
+    });
+  }
+  if (soloTab.trim()) {
+    tracks.push({
+      name: 'Lead / Solo Guitar',
+      role: 'solo',
+      bpm: song.solo.targetBpm,
+      bars: parseAsciiTabToBars(soloTab),
+      rawAscii: soloTab,
+    });
+  }
+  const noteLines = notes
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean);
+  return {
+    title: song.title,
+    artist: song.artist,
+    subtitle: `${song.tier} · ${formatScaleTitle(song.keyIndex, song.scaleType)}`,
+    tuning: DEFAULT_GUITAR_TUNING,
+    bpm: song.bpm,
+    notes: noteLines,
+    tracks,
+  };
+}
 
 export default function CurriculumPage() {
   const navigate = useNavigate();
@@ -252,6 +295,25 @@ export default function CurriculumPage() {
                       <Button variant="ghost" size="sm" icon="description" onClick={() => openSongWorkbench(song)}>
                         Tabs &amp; Notes
                       </Button>
+                      {hasSavedTab && (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          icon="picture_as_pdf"
+                          onClick={() =>
+                            void exportTabDocumentToPdf(
+                              buildSongProgressPdfDocument(
+                                song,
+                                progress.rhythmTab ?? '',
+                                progress.soloTab ?? '',
+                                progress.notes ?? '',
+                              ),
+                            )
+                          }
+                        >
+                          Export PDF
+                        </Button>
+                      )}
                     </div>
                   </div>
 
@@ -322,6 +384,20 @@ export default function CurriculumPage() {
         onClose={() => setEditingSong(null)}
         footer={
           <>
+            {editingSong && (
+              <Button
+                variant="secondary"
+                icon="picture_as_pdf"
+                disabled={!rhythmTabDraft.trim() && !soloTabDraft.trim()}
+                onClick={() =>
+                  void exportTabDocumentToPdf(
+                    buildSongProgressPdfDocument(editingSong, rhythmTabDraft, soloTabDraft, notesDraft),
+                  )
+                }
+              >
+                Export PDF
+              </Button>
+            )}
             <Button variant="ghost" onClick={() => setEditingSong(null)}>
               Cancel
             </Button>

@@ -11,13 +11,18 @@ interface StemTrackRowProps {
   readonly jobId: string;
   readonly stem: StemMetadata;
   readonly peaks: Float32Array | undefined;
+  readonly downbeatRatios?: readonly number[];
+  readonly loopRatios?: readonly [number, number] | null;
   readonly mixState: TrackMixState;
   readonly isDimmed: boolean;
   readonly progressRatio: number;
+  readonly viewStartRatio?: number;
+  readonly viewEndRatio?: number;
   readonly onVolumeChange: (volume: number) => void;
   readonly onToggleMute: () => void;
   readonly onToggleSolo: () => void;
-  readonly onSeekRatio: (ratio: number) => void;
+  readonly onSeekRatio: (ratio: number, snapToBar: boolean) => void;
+  readonly onWheelNavigate?: (deltaX: number, deltaY: number, isZoomGesture: boolean, anchorRatio: number) => void;
 }
 
 const STEM_COLORS: Readonly<Record<string, string>> = {
@@ -36,13 +41,18 @@ export function StemTrackRow({
   jobId,
   stem,
   peaks,
+  downbeatRatios,
+  loopRatios,
   mixState,
   isDimmed,
   progressRatio,
+  viewStartRatio = 0,
+  viewEndRatio = 1,
   onVolumeChange,
   onToggleMute,
   onToggleSolo,
   onSeekRatio,
+  onWheelNavigate,
 }: StemTrackRowProps) {
   const accent = STEM_COLORS[stem.id] ?? '#7a85ff';
   const volumePercent = Math.round(mixState.volume * 100);
@@ -112,10 +122,15 @@ export function StemTrackRow({
       <div className={styles.waveformLane}>
         <WaveformCanvas
           peaks={peaks}
+          downbeatRatios={downbeatRatios}
+          loopRatios={loopRatios}
           progressRatio={progressRatio}
+          viewStartRatio={viewStartRatio}
+          viewEndRatio={viewEndRatio}
           color={accent}
           isInactive={isDimmed}
           onSeekRatio={onSeekRatio}
+          onWheelNavigate={onWheelNavigate}
         />
       </div>
 

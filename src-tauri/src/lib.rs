@@ -160,6 +160,79 @@ async fn reveal_desktop_data_dir(
     .map_err(|e| format!("Failed to open folder: {e}"))?
 }
 
+#[tauri::command]
+async fn save_exported_pdf(
+    app: AppHandle,
+    storage: State<'_, Arc<DesktopStorage>>,
+    filename: String,
+    bytes: Vec<u8>,
+) -> Result<String, String> {
+    let base_dir = app
+        .path()
+        .download_dir()
+        .unwrap_or_else(|_| storage.data_dir().join("exports"));
+    tauri::async_runtime::spawn_blocking(move || {
+        save_pdf_to_dir(&base_dir, &filename, &bytes)
+    })
+    .await
+    .map_err(|e| format!("Failed to export PDF: {e}"))?
+}
+
+fn save_pdf_to_dir(dir: &std::path::Path, raw_name: &str, bytes: &[u8]) -> Result<String, String> {
+    std::fs::create_dir_all(dir)
+        .map_err(|e| format!("Could not prepare export directory {}: {e}", dir.display()))?;
+    let clean_name = sanitize_pdf_filename(raw_name);
+    let target = resolve_unique_pdf_path(dir, &clean_name);
+    std::fs::write(&target, bytes)
+        .map_err(|e| format!("Failed to write PDF {}: {e}", target.display()))?;
+    let _ = storage::reveal_path_in_os(&target);
+    Ok(target.to_string_lossy().to_string())
+}
+
+fn sanitize_pdf_filename(raw_name: &str) -> String {
+    let base = std::path::Path::new(raw_name)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("guitar-tab.pdf");
+    let cleaned: String = base
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.' || c == ' ' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let trimmed = cleaned.trim().trim_matches('.');
+    if trimmed.is_empty() {
+        return "guitar-tab.pdf".to_string();
+    }
+    if trimmed.to_ascii_lowercase().ends_with(".pdf") {
+        trimmed.to_string()
+    } else {
+        format!("{trimmed}.pdf")
+    }
+}
+
+fn resolve_unique_pdf_path(dir: &std::path::Path, filename: &str) -> PathBuf {
+    let candidate = dir.join(filename);
+    if !candidate.exists() {
+        return candidate;
+    }
+    let stem = candidate
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("guitar-tab");
+    for idx in 2..=999 {
+        let next = dir.join(format!("{stem} ({idx}).pdf"));
+        if !next.exists() {
+            return next;
+        }
+    }
+    dir.join(format!("{stem}-{}.pdf", std::process::id()))
+}
+
 // ---------------------------------------------------------------------------
 // Local AI Track Extraction Sidecar Commands
 // ---------------------------------------------------------------------------
@@ -247,6 +320,7 @@ pub fn run() {
             write_desktop_document,
             set_desktop_data_dir,
             reveal_desktop_data_dir,
+            save_exported_pdf,
             get_tracks_engine_status,
             start_tracks_engine,
             setup_tracks_engine,

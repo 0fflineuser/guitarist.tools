@@ -1,0 +1,336 @@
+@layer components {
+  .masterTimelineSection {
+    inline-size: 100%;
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+  }
+
+  .timelineMetaBar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-2);
+  }
+
+  .timeReadoutGroup {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2);
+  }
+
+  .primaryTimecode {
+    font-size: var(--text-sm);
+    font-weight: var(--weight-semibold);
+    color: var(--text-primary);
+  }
+
+  .timeDivider {
+    color: var(--text-muted);
+    font-weight: var(--weight-regular);
+  }
+
+  .viewWindowBadge {
+    font-size: var(--text-2xs);
+    color: var(--text-secondary);
+    padding: 0.14rem 0.45rem;
+    border-radius: var(--radius-xs);
+    border: 1px solid var(--border-subtle);
+    background: var(--surface-elevated);
+  }
+
+  .zoomControls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-1);
+  }
+
+  .zoomIconBtn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    inline-size: 1.75rem;
+    block-size: 1.75rem;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-subtle);
+    background: var(--surface-elevated);
+    color: var(--text-secondary);
+    cursor: pointer;
+    transition: border-color var(--duration-fast) var(--ease-standard),
+      color var(--duration-fast) var(--ease-standard),
+      background-color var(--duration-fast) var(--ease-standard);
+  }
+
+  .zoomIconBtn :global(.material-symbols-outlined) {
+    font-size: 1.05rem;
+  }
+
+  .zoomIconBtn:hover:not(:disabled) {
+    border-color: var(--border-strong);
+    color: var(--text-primary);
+  }
+
+  .zoomIconBtn:disabled {
+    opacity: 0.35;
+    cursor: default;
+  }
+
+  .zoomPresets {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-subtle);
+    background: var(--surface-sunken);
+  }
+
+  .zoomPresetBtn {
+    min-inline-size: 2.05rem;
+    block-size: 1.5rem;
+    padding-inline: 0.4rem;
+    border-radius: var(--radius-xs);
+    font-family: var(--font-mono);
+    font-size: var(--text-2xs);
+    font-weight: var(--weight-medium);
+    color: var(--text-secondary);
+    cursor: pointer;
+    transition: background-color var(--duration-fast) var(--ease-standard),
+      color var(--duration-fast) var(--ease-standard);
+  }
+
+  .zoomPresetBtn:hover:not(:disabled) {
+    color: var(--text-primary);
+  }
+
+  .zoomPresetActive {
+    background: color-mix(in oklab, var(--accent-primary) 22%, var(--surface-elevated));
+    color: var(--text-primary);
+  }
+
+  /* Compact full-song overview minimap when zoomed in (> 1x) */
+  .minimapWrap {
+    inline-size: 100%;
+    block-size: 1.65rem;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-subtle);
+    background: var(--surface-sunken);
+    overflow: hidden;
+  }
+
+  .minimapCanvas {
+    inline-size: 100%;
+    block-size: 100%;
+    display: block;
+    cursor: grab;
+    touch-action: none;
+  }
+
+  .minimapCanvas:active {
+    cursor: grabbing;
+  }
+
+  /* Horizontally scrollable master waveform viewport styled per modern-web-guidance */
+  .waveformScroller {
+    --timeline-scrollbar-thumb: var(--scrollbar-thumb, #52525e);
+    --timeline-scrollbar-track: var(--surface-sunken);
+
+    position: relative;
+    inline-size: 100%;
+    overflow-x: auto;
+    overflow-y: hidden;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--border-strong);
+    background: var(--surface-sunken);
+    scrollbar-width: thin;
+    scrollbar-color: var(--timeline-scrollbar-thumb) var(--timeline-scrollbar-track);
+  }
+
+  @supports not (scrollbar-color: auto) {
+    .waveformScroller {
+      scrollbar-width: auto;
+    }
+
+    .waveformScroller::-webkit-scrollbar {
+      height: 10px;
+    }
+
+    .waveformScroller::-webkit-scrollbar-thumb {
+      background: var(--timeline-scrollbar-thumb);
+      border-radius: 999px;
+    }
+
+    .waveformScroller::-webkit-scrollbar-track {
+      background: var(--timeline-scrollbar-track);
+    }
+  }
+
+  .waveformTrack {
+    position: relative;
+    block-size: 6.75rem;
+    min-inline-size: 100%;
+    cursor: pointer;
+    user-select: none;
+    touch-action: pan-x pan-y;
+  }
+
+  .masterCanvas {
+    position: sticky;
+    inset-inline-start: 0;
+    inset-block-start: 0;
+    inline-size: 100%;
+    max-inline-size: 100%;
+    block-size: 100%;
+    display: block;
+    pointer-events: none;
+  }
+
+  .railLoopMode {
+    cursor: crosshair;
+  }
+
+  .railDisabled {
+    opacity: 0.45;
+    pointer-events: none;
+  }
+
+  .loopRegion {
+    position: absolute;
+    inset-block: 1.375rem 0;
+    background: color-mix(in oklab, var(--accent-primary) 20%, transparent);
+    border-block: 1.5px solid color-mix(in oklab, var(--accent-primary) 72%, transparent);
+    pointer-events: none;
+  }
+
+  .playhead {
+    position: absolute;
+    inset-block: 0;
+    inline-size: 2px;
+    margin-inline-start: -1px;
+    background: var(--text-primary);
+    box-shadow: 0 0 8px rgb(122 133 255 / 0.65);
+    pointer-events: none;
+  }
+
+  .playhead::before {
+    content: '';
+    position: absolute;
+    inset-block-start: 0;
+    inset-inline-start: 50%;
+    transform: translateX(-50%);
+    inline-size: 0.55rem;
+    block-size: 0.45rem;
+    clip-path: polygon(0 0, 100% 0, 50% 100%);
+    background: var(--accent-primary);
+  }
+
+  .handle {
+    position: absolute;
+    inset-block: 1.375rem 0;
+    min-inline-size: 1rem;
+    margin-inline-start: -0.5rem;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    cursor: ew-resize;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    touch-action: none;
+  }
+
+  .handle::after {
+    content: '';
+    inline-size: 0.25rem;
+    block-size: calc(100% - 6px);
+    border-radius: var(--radius-full);
+    background: var(--accent-primary);
+    box-shadow: 0 0 0 1px var(--surface-panel);
+    transition: transform var(--duration-fast) var(--ease-standard);
+  }
+
+  .handle:hover::after,
+  .handle:focus-visible::after {
+    transform: scaleX(1.45);
+  }
+
+  .handle:focus-visible {
+    outline: 2px solid var(--accent-primary);
+    outline-offset: 2px;
+    border-radius: var(--radius-xs);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .handle::after {
+      transition: none;
+    }
+  }
+
+  /* Song-level loop toolbar row */
+  .loopBar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-2);
+    inline-size: 100%;
+    padding-block-start: var(--space-2);
+    border-block-start: 1px solid var(--border-subtle);
+  }
+
+  .loopMeta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2);
+    font-size: var(--text-xs);
+    color: var(--text-secondary);
+  }
+
+  .loopActions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2);
+  }
+
+  .loopBtn {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
+    min-block-size: 1.75rem;
+    padding-inline: var(--space-2);
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-subtle);
+    background: var(--surface-elevated);
+    color: var(--text-secondary);
+    font-size: var(--text-xs);
+    font-weight: var(--weight-medium);
+    cursor: pointer;
+    transition: border-color var(--duration-fast) var(--ease-standard),
+      color var(--duration-fast) var(--ease-standard),
+      background-color var(--duration-fast) var(--ease-standard);
+  }
+
+  .loopBtn :global(.material-symbols-outlined) {
+    font-size: 0.95rem;
+  }
+
+  .loopBtn:hover {
+    border-color: var(--border-strong);
+    color: var(--text-primary);
+  }
+
+  .loopBtn:focus-visible {
+    outline: 2px solid var(--accent-primary);
+    outline-offset: 2px;
+  }
+
+  .loopBtnActive {
+    border-color: var(--accent-primary);
+    background: color-mix(in oklab, var(--accent-primary) 16%, var(--surface-elevated));
+    color: var(--text-primary);
+  }
+}

@@ -11,6 +11,7 @@ from fastapi.responses import JSONResponse
 
 from app.config import AppSettings, load_settings
 from app.engines.base import StemSeparator
+from app.engines.beat_tracker import BeatTracker, create_beat_tracker
 from app.engines.ensemble import OpenSourceEnsembleSeparator
 from app.errors import TracksError
 from app.routes.jobs import build_jobs_router
@@ -21,6 +22,7 @@ from app.services.worker import EventBroker, JobWorker
 def create_app(
     settings: AppSettings | None = None,
     separator: StemSeparator | None = None,
+    beat_tracker: BeatTracker | None = None,
 ) -> FastAPI:
     """Create and configure the Tracks FastAPI application."""
     resolved_settings = settings or load_settings()
@@ -34,10 +36,17 @@ def create_app(
         roformer_model_name=resolved_settings.roformer_model_name,
         demucs_model_name=resolved_settings.demucs_model_name,
     )
-    worker = JobWorker(resolved_settings, store, resolved_separator, broker)
+    resolved_beat_tracker = beat_tracker or create_beat_tracker(
+        models_cache_dir=resolved_settings.models_cache_dir,
+        model_name=resolved_settings.beat_model_name,
+    )
+    worker = JobWorker(
+        resolved_settings, store, resolved_separator, resolved_beat_tracker, broker
+    )
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        store.backfill_existing_artwork()
         worker.start()
         try:
             yield
@@ -53,7 +62,9 @@ def create_app(
         allow_headers=["*"],
     )
     app.add_exception_handler(TracksError, _handle_tracks_error)
-    app.include_router(build_jobs_router(resolved_settings, store, worker, broker))
+    app.include_router(
+        build_jobs_router(resolved_settings, store, worker, broker, resolved_beat_tracker)
+    )
     return app
 
 

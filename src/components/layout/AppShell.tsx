@@ -1,5 +1,5 @@
-import type { ReactNode } from 'react';
-import { NavLink } from 'react-router-dom';
+import { useEffect, type ReactNode } from 'react';
+import { NavLink, useLocation } from 'react-router-dom';
 import { getRuntimeCapabilities } from '../../audio/runtimeCapabilities';
 import styles from './AppShell.module.css';
 
@@ -51,6 +51,22 @@ const MOBILE_TABS: readonly NavItem[] = [
 
 export function AppShell({ children }: { children: ReactNode }) {
   const { engineBadgeLabel, isDesktopApp } = getRuntimeCapabilities();
+  const location = useLocation();
+  const isFullWidthStudio = location.pathname === '/track-extraction';
+
+  // Disable the native browser/WebView right-click menu globally across the app.
+  // Runs in the bubble phase so components with custom Popover contextual menus
+  // (Tab Builder Drive, Tab Builder Measure Bars, Rig Builder Blocks) handle
+  // pointerup / onContextMenu first before default suppression.
+  useEffect(() => {
+    const suppressNativeContextMenu = (event: MouseEvent) => {
+      event.preventDefault();
+    };
+    window.addEventListener('contextmenu', suppressNativeContextMenu);
+    return () => {
+      window.removeEventListener('contextmenu', suppressNativeContextMenu);
+    };
+  }, []);
 
   return (
     <div className={styles.shell}>
@@ -137,8 +153,10 @@ export function AppShell({ children }: { children: ReactNode }) {
           </div>
         </header>
 
-        <main id="main-content" className={styles.main}>
-          <div className={styles.container}>{children}</div>
+        <main id="main-content" className={`${styles.main} ${isFullWidthStudio ? styles.mainFluid : ''}`}>
+          <div className={`${styles.container} ${isFullWidthStudio ? styles.containerFluid : ''}`}>
+            {children}
+          </div>
         </main>
       </div>
 
