@@ -161,8 +161,8 @@ function renderTitleHeader(page: PdfPageCanvas, doc: TabPdfDocument, startY: num
   }
 
   if (doc.artist) {
-    page.drawText(doc.artist, centerX, y + 4, { font: 'F1', size: 11.5, color: INK_SECONDARY, align: 'center' });
-    y += 15;
+    page.drawText(doc.artist, centerX, y + 8, { font: 'F1', size: 11.5, color: INK_SECONDARY, align: 'center' });
+    y += 19;
   }
   if (doc.subtitle) {
     page.drawText(doc.subtitle, centerX, y + 3, { font: 'F3', size: 9.0, color: INK_MUTED, align: 'center' });

@@ -15,10 +15,12 @@ import { usePractice } from '../../state/store';
 import { Button, Card, SegmentedControl } from '../ui/Primitives';
 import styles from './GuitarTuningCard.module.css';
 
-const STRING_COUNT_OPTIONS: readonly { value: GuitarStringCount; label: string }[] = [
-  { value: 6, label: '6 Strings' },
-  { value: 7, label: '7 Strings' },
-  { value: 8, label: '8 Strings' },
+type StringCountKey = '6' | '7' | '8';
+
+const STRING_COUNT_OPTIONS: readonly { value: StringCountKey; label: string }[] = [
+  { value: '6', label: '6 Strings' },
+  { value: '7', label: '7 Strings' },
+  { value: '8', label: '8 Strings' },
 ];
 
 /** Global Guitar Setup card in Settings for 6/7/8-string count, preset tuning, and per-string fine tuning. */
@@ -31,7 +33,8 @@ export function GuitarTuningCard() {
     tuning.stringCount === DEFAULT_GUITAR_TUNING_CONFIG.stringCount &&
     tuning.presetId === DEFAULT_GUITAR_TUNING_CONFIG.presetId;
 
-  const handleStringCountChange = (nextCount: GuitarStringCount) => {
+  const handleStringCountChange = (nextKey: StringCountKey) => {
+    const nextCount = Number(nextKey) as GuitarStringCount;
     setGuitarTuning(changeTuningStringCount(tuning, nextCount));
   };
 
@@ -51,9 +54,9 @@ export function GuitarTuningCard() {
           </p>
         </div>
 
-        <SegmentedControl<GuitarStringCount>
+        <SegmentedControl<StringCountKey>
           ariaLabel="Global guitar string count"
-          value={tuning.stringCount}
+          value={String(tuning.stringCount) as StringCountKey}
           onChange={handleStringCountChange}
           options={STRING_COUNT_OPTIONS}
         />

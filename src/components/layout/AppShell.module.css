@@ -32,13 +32,15 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    inline-size: 1.75rem;
-    block-size: 1.75rem;
-    border-radius: var(--radius-sm);
-    background: var(--surface-elevated);
-    color: var(--text-primary);
-    border: 1px solid var(--border-strong);
+    inline-size: 1.875rem;
+    block-size: 1.875rem;
     flex-shrink: 0;
+  }
+
+  .brandSvg {
+    display: block;
+    inline-size: 100%;
+    block-size: 100%;
   }
 
   .brandCopy {
@@ -243,10 +245,7 @@
       justify-content: center;
       inline-size: 1.65rem;
       block-size: 1.65rem;
-      border-radius: var(--radius-xs);
-      background: var(--surface-elevated);
-      color: var(--text-primary);
-      border: 1px solid var(--border-strong);
+      flex-shrink: 0;
     }
 
     .mobileSettingsBtn {
