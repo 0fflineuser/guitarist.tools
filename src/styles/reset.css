@@ -1,0 +1,31 @@
+@layer reset {
+  html {
+    box-sizing: border-box;
+    -webkit-text-size-adjust: 100%;
+  }
+
+  :where(body, h1, h2, h3, h4, h5, h6, p, ul, ol, li, figure, blockquote, pre, dl, dd) {
+    margin: 0;
+  }
+
+  :where(div, section, article, main, aside, header, footer, nav, form, fieldset, dialog, button, input, select, textarea, a, span, ul, ol, li, pre, code) {
+    box-sizing: inherit;
+  }
+
+  :where(ul, ol) {
+    padding: 0;
+    list-style: none;
+  }
+
+  :where(button, input, select, textarea) {
+    font: inherit;
+    color: inherit;
+    letter-spacing: inherit;
+  }
+
+  :where(img, svg, video, canvas) {
+    display: block;
+    max-inline-size: 100%;
+    block-size: auto;
+  }
+}

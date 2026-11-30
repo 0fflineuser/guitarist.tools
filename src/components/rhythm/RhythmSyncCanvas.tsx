@@ -1,0 +1,285 @@
+import { useEffect, useRef } from 'react';
+import { isTargetSlot, TIGHT_WINDOW_MS, type HitJudgment, type RhythmPattern } from '../../domain/rhythm';
+import styles from './RhythmSyncMonitor.module.css';
+
+export interface WaveSample {
+  barFraction: number; // 0..1 across current 4/4 bar
+  rms: number;
+  barIndex: number;
+}
+
+export interface CanvasHitMarker {
+  barFraction: number;
+  barIndex: number;
+  grade: HitJudgment['grade'];
+  deltaMs: number;
+}
+
+export interface RhythmCanvasStateRef {
+  isPlaying: boolean;
+  isRestBar?: boolean;
+  bpm: number;
+  barIndex: number;
+  barStartAudioTime: number;
+  barDurationSec: number;
+  threshold: number;
+  samples: WaveSample[];
+  markers: CanvasHitMarker[];
+  getCurrentAudioTime: () => number;
+}
+
+interface RhythmSyncCanvasProps {
+  pattern: RhythmPattern;
+  stateRef: React.RefObject<RhythmCanvasStateRef>;
+}
+
+const SLOTS_PER_BAR = 16;
+
+function readCssVar(el: HTMLElement, name: string, fallback: string): string {
+  const val = getComputedStyle(el).getPropertyValue(name).trim();
+  return val || fallback;
+}
+
+/** High-DPI 60fps oscilloscope showing live guitar audio envelope overlaid on the metronome beat grid. */
+export function RhythmSyncCanvas({ pattern, stateRef }: RhythmSyncCanvasProps) {
+  const wrapRef = useRef<HTMLDivElement | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+
+  useEffect(() => {
+    const wrap = wrapRef.current;
+    const canvas = canvasRef.current;
+    if (!wrap || !canvas) return;
+
+    let rafId: number | null = null;
+    let isVisible = true;
+
+    const draw = () => {
+      if (!isVisible) {
+        rafId = null;
+        return;
+      }
+      rafId = window.requestAnimationFrame(draw);
+
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const rect = canvas.getBoundingClientRect();
+      const width = Math.max(280, Math.round(rect.width));
+      const height = Math.max(180, Math.round(rect.height));
+
+      if (canvas.width !== Math.round(width * dpr) || canvas.height !== Math.round(height * dpr)) {
+        canvas.width = Math.round(width * dpr);
+        canvas.height = Math.round(height * dpr);
+      }
+
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+
+      ctx.save();
+      ctx.scale(dpr, dpr);
+
+      const bg = readCssVar(wrap, '--surface-sunken', '#0a0b0e');
+      const border = readCssVar(wrap, '--border-subtle', '#232733');
+      const muted = readCssVar(wrap, '--text-muted', '#747b8c');
+      const accent = readCssVar(wrap, '--accent-primary', '#f0a500');
+      const success = readCssVar(wrap, '--status-success', '#34d399');
+      const danger = readCssVar(wrap, '--status-danger', '#f87171');
+      const info = readCssVar(wrap, '--status-info', '#38bdf8');
+
+      const padTop = 26;
+      const padBottom = 28;
+      const plotTop = padTop;
+      const plotBottom = height - padBottom;
+      const plotHeight = plotBottom - plotTop;
+      const midY = plotTop + plotHeight * 0.52;
+
+      ctx.fillStyle = bg;
+      ctx.fillRect(0, 0, width, height);
+
+      const state = stateRef.current;
+      const barDur = Math.max(0.4, state.barDurationSec);
+      const tightBandWidthPx = Math.max(4, ((TIGHT_WINDOW_MS / 1000) / barDur) * width);
+
+      // Draw 16th-note gridlines and target pocket zones
+      const isRest = Boolean(state.isPlaying && state.isRestBar);
+      for (let slot = 0; slot < SLOTS_PER_BAR; slot++) {
+        const x = (slot / SLOTS_PER_BAR) * width;
+        const isBeat = slot % 4 === 0;
+        const isTarget = isTargetSlot(pattern, slot);
+
+        if (isTarget && !isRest) {
+          ctx.fillStyle = 'rgba(240, 165, 0, 0.10)';
+          ctx.fillRect(x - tightBandWidthPx, plotTop, tightBandWidthPx * 2, plotHeight);
+        }
+
+        ctx.beginPath();
+        ctx.moveTo(x + 0.5, plotTop);
+        ctx.lineTo(x + 0.5, plotBottom);
+        ctx.strokeStyle = isBeat
+          ? isRest
+            ? muted
+            : accent
+          : isTarget && !isRest
+            ? 'rgba(240, 165, 0, 0.45)'
+            : border;
+        ctx.lineWidth = isBeat ? 1.5 : 1;
+        ctx.stroke();
+
+        // Top beat numbers & bottom pick labels
+        ctx.font = '600 11px "JetBrains Mono", monospace';
+        ctx.textAlign = 'center';
+        const labelX = Math.min(width - 10, Math.max(10, x + 2));
+
+        if (isBeat) {
+          ctx.fillStyle = isRest ? muted : accent;
+          ctx.fillText(String(slot / 4 + 1), labelX, 16);
+        } else if (isTarget) {
+          const subNames = ['', 'e', '&', 'a'];
+          ctx.fillStyle = muted;
+          ctx.fillText(subNames[slot % 4] ?? '', labelX, 16);
+        }
+
+        const pickLabel = isRest ? '·' : (pattern.slotLabels[slot % 4] ?? '·');
+        ctx.fillStyle = isTarget && !isRest ? accent : muted;
+        ctx.fillText(pickLabel, labelX, height - 9);
+      }
+
+      if (isRest) {
+        ctx.fillStyle = 'rgba(56, 189, 248, 0.08)';
+        ctx.fillRect(0, plotTop, width, plotHeight);
+        ctx.font = '700 13px "JetBrains Mono", monospace';
+        ctx.textAlign = 'center';
+        ctx.fillStyle = info;
+        ctx.fillText('REST BAR — RELAX WRIST · ACCURACY PAUSED', width / 2, plotTop + 20);
+      }
+
+      // Centerline & Gate Threshold guide lines
+      ctx.beginPath();
+      ctx.moveTo(0, midY);
+      ctx.lineTo(width, midY);
+      ctx.strokeStyle = border;
+      ctx.lineWidth = 1;
+      ctx.stroke();
+
+      const gateOffset = Math.min(plotHeight * 0.44, (state.threshold / 0.15) * (plotHeight * 0.44));
+      ctx.save();
+      ctx.setLineDash([4, 4]);
+      ctx.strokeStyle = 'rgba(56, 189, 248, 0.45)';
+      ctx.beginPath();
+      ctx.moveTo(0, midY - gateOffset);
+      ctx.lineTo(width, midY - gateOffset);
+      ctx.moveTo(0, midY + gateOffset);
+      ctx.lineTo(width, midY + gateOffset);
+      ctx.stroke();
+      ctx.restore();
+
+      // Draw live guitar sound amplitude envelope across the bar
+      for (const sample of state.samples) {
+        const ageBars = state.barIndex - sample.barIndex;
+        if (ageBars < 0 || ageBars > 1) continue;
+        const alpha = ageBars === 0 ? 0.92 : 0.22;
+        const x = sample.barFraction * width;
+        const amp = Math.min(plotHeight * 0.46, (sample.rms / 0.15) * (plotHeight * 0.46));
+        if (amp < 1.2) continue;
+
+        ctx.fillStyle = sample.rms >= state.threshold ? info : muted;
+        ctx.globalAlpha = alpha;
+        ctx.fillRect(x - 1.25, midY - amp, 2.5, amp * 2);
+      }
+      ctx.globalAlpha = 1;
+
+      // Stamp graded pick-attack markers directly onto the timeline
+      for (const marker of state.markers) {
+        const ageBars = state.barIndex - marker.barIndex;
+        if (ageBars < 0 || ageBars > 1) continue;
+        const x = marker.barFraction * width;
+        const color = marker.grade === 'tight' ? success : marker.grade === 'close' ? accent : danger;
+        ctx.globalAlpha = ageBars === 0 ? 1 : 0.35;
+
+        ctx.beginPath();
+        ctx.moveTo(x, plotTop + 4);
+        ctx.lineTo(x, plotBottom - 4);
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 2;
+        ctx.stroke();
+
+        ctx.beginPath();
+        ctx.arc(x, midY, 5.5, 0, Math.PI * 2);
+        ctx.fillStyle = color;
+        ctx.fill();
+      }
+      ctx.globalAlpha = 1;
+
+      // Sweeping playhead synced directly to AudioContext.currentTime
+      if (state.isPlaying && state.barDurationSec > 0) {
+        const now = state.getCurrentAudioTime();
+        const rawFrac = (now - state.barStartAudioTime) / state.barDurationSec;
+        const frac = ((rawFrac % 1) + 1) % 1;
+        const playheadX = frac * width;
+
+        ctx.beginPath();
+        ctx.moveTo(playheadX, plotTop);
+        ctx.lineTo(playheadX, plotBottom);
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+      }
+
+      ctx.restore();
+    };
+
+    const startLoop = () => {
+      if (rafId === null && isVisible) {
+        draw();
+      }
+    };
+
+    const stopLoop = () => {
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+    };
+
+    startLoop();
+
+    const onVisibilityState = (event: Event) => {
+      const skipped = (event as Event & { skipped?: boolean }).skipped === true;
+      isVisible = !skipped;
+      if (isVisible) startLoop();
+      else stopLoop();
+    };
+
+    wrap.addEventListener('contentvisibilityautostatechange', onVisibilityState);
+
+    let observer: IntersectionObserver | null = null;
+    if (!('contentVisibility' in document.documentElement.style)) {
+      observer = new IntersectionObserver(
+        (entries) => {
+          const entry = entries[0];
+          if (!entry) return;
+          isVisible = entry.isIntersecting;
+          if (isVisible) startLoop();
+          else stopLoop();
+        },
+        { rootMargin: '120px' },
+      );
+      observer.observe(wrap);
+    }
+
+    return () => {
+      stopLoop();
+      wrap.removeEventListener('contentvisibilityautostatechange', onVisibilityState);
+      observer?.disconnect();
+    };
+  }, [pattern, stateRef]);
+
+  return (
+    <div ref={wrapRef} className={styles.canvasWrap}>
+      <canvas
+        ref={canvasRef}
+        className={styles.canvas}
+        role="img"
+        aria-label={`${pattern.title} real-time guitar waveform and metronome synchronization display`}
+      />
+    </div>
+  );
+}

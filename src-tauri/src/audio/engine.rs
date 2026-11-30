@@ -1,0 +1,902 @@
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, AtomicU8, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::Duration;
+
+use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use cpal::{BufferSize, SampleRate, Stream, StreamConfig};
+use crossbeam_channel::{bounded, Receiver, Sender};
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Emitter};
+
+use crate::audio::clock::{now_secs, stream_instant_to_secs};
+use crate::audio::dsp::{click_tier_for_slot, summarize_latency_ms, ChannelSelect, ClickVoice, OnsetDetector};
+use crate::audio::hal::{query_hal_latency, HalLatencyReport};
+use crate::audio::loopback::LoopbackTestResult;
+use crate::audio::pitch::{detect_guitar_pitch, NativePitchEvent};
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AudioDeviceInfo {
+    pub name: String,
+    pub channels: u16,
+    pub is_default: bool,
+    pub is_fractal: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AudioDeviceList {
+    pub inputs: Vec<AudioDeviceInfo>,
+    pub outputs: Vec<AudioDeviceInfo>,
+    pub recommended_input: Option<String>,
+    pub recommended_output: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EngineStartConfig {
+    pub input_device: Option<String>,
+    pub output_device: Option<String>,
+    pub buffer_frames: u32,
+    pub channel_mode: String,
+    pub bpm: u32,
+    pub threshold: f32,
+    pub sound_type: String,
+    pub fine_trim_ms: f64,
+    #[serde(default)]
+    pub click_subdivision: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EngineParamPatch {
+    pub bpm: Option<u32>,
+    pub threshold: Option<f32>,
+    pub channel_mode: Option<String>,
+    pub sound_type: Option<String>,
+    pub fine_trim_ms: Option<f64>,
+    pub click_subdivision: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NativeFrameEvent {
+    pub rms: f32,
+    pub peak: f32,
+    pub channel_peaks: [f32; 4],
+    pub audio_time: f64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NativeAttackEvent {
+    pub audio_time: f64,
+    pub raw_audio_time: f64,
+    pub strength: f32,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NativeStepEvent {
+    pub slot_in_bar: u32,
+    pub bar_index: u32,
+    pub audio_time: f64,
+    pub bar_start_time: f64,
+    pub bar_duration_sec: f64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EngineStatusSnapshot {
+    pub running: bool,
+    pub metronome_playing: bool,
+    pub channel_mode: String,
+    pub fine_trim_ms: f64,
+    pub hal: Option<HalLatencyReport>,
+}
+
+enum AudioEvent {
+    Frame(NativeFrameEvent),
+    Attack(NativeAttackEvent),
+    Step(NativeStepEvent),
+    Pitch(Option<NativePitchEvent>),
+    LoopbackEmit(f64),
+    LoopbackArrive(f64),
+}
+
+struct SharedParams {
+    metronome_playing: AtomicBool,
+    bpm: AtomicU32,
+    threshold_milli: AtomicU32,
+    channel_mode_code: AtomicU8, // 0=auto, 1=ch1-2, 2=ch3-4, 3=ch1, 4=ch2, 5=ch3, 6=ch4
+    sound_kind: AtomicU8,        // 0=wood, 1=synth, 2=bell
+    click_subdivision_code: AtomicU8, // 0=1/2, 1=1/4, 2=1/8, 3=1/16
+    fine_trim_micros: AtomicI32,
+    min_debounce_ms: AtomicU32,
+    loopback_trigger_seq: AtomicU32,
+    loopback_active: AtomicBool,
+    /// Extra hardware latency (input_dev + input_stream) in microseconds for capture timestamping.
+    input_hw_latency_us: AtomicU64,
+    /// Extra hardware latency (output_dev + output_stream) in microseconds for playback timestamping.
+    output_hw_latency_us: AtomicU64,
+}
+
+impl SharedParams {
+    fn new() -> Self {
+        Self {
+            metronome_playing: AtomicBool::new(false),
+            bpm: AtomicU32::new(135),
+            threshold_milli: AtomicU32::new(45),
+            channel_mode_code: AtomicU8::new(2), // Default Ch 3-4 Dry DI on 4ch devices
+            sound_kind: AtomicU8::new(0),
+            click_subdivision_code: AtomicU8::new(1), // Default 1/4 quarter notes
+            fine_trim_micros: AtomicI32::new(0),
+            min_debounce_ms: AtomicU32::new(45),
+            loopback_trigger_seq: AtomicU32::new(0),
+            loopback_active: AtomicBool::new(false),
+            input_hw_latency_us: AtomicU64::new(0),
+            output_hw_latency_us: AtomicU64::new(0),
+        }
+    }
+
+    fn channel_select(&self) -> ChannelSelect {
+        match self.channel_mode_code.load(Ordering::Relaxed) {
+            1 => ChannelSelect::Ch12,
+            2 => ChannelSelect::Ch34,
+            3 => ChannelSelect::Single(0),
+            4 => ChannelSelect::Single(1),
+            5 => ChannelSelect::Single(2),
+            6 => ChannelSelect::Single(3),
+            _ => ChannelSelect::Auto,
+        }
+    }
+
+    fn set_channel_mode_str(&self, mode: &str) {
+        let code = match mode {
+            "ch1-2" => 1,
+            "ch3-4" => 2,
+            "ch1" => 3,
+            "ch2" => 4,
+            "ch3" => 5,
+            "ch4" => 6,
+            _ => 0,
+        };
+        self.channel_mode_code.store(code, Ordering::Relaxed);
+    }
+
+    fn set_sound_str(&self, sound: &str) {
+        let code = match sound {
+            "synth" => 1,
+            "cowbell" => 2,
+            _ => 0,
+        };
+        self.sound_kind.store(code, Ordering::Relaxed);
+    }
+
+    fn set_click_subdivision_str(&self, sub: &str) {
+        let code = match sub {
+            "1/2" => 0,
+            "1/8" => 2,
+            "1/16" => 3,
+            _ => 1, // "1/4"
+        };
+        self.click_subdivision_code.store(code, Ordering::Relaxed);
+    }
+}
+
+fn compute_debounce_ms(bpm: u32) -> u32 {
+    let sixteenth_ms = 60_000.0 / (bpm.max(30) as f64) / 4.0;
+    (sixteenth_ms * 0.50).clamp(28.0, 75.0).round() as u32
+}
+
+struct RunningStreams {
+    _input: Stream,
+    _output: Stream,
+    stop_dispatcher: Arc<AtomicBool>,
+}
+
+struct ActiveMeta {
+    hal: HalLatencyReport,
+    channel_mode: String,
+}
+
+enum StreamCommand {
+    Start {
+        app: AppHandle,
+        cfg: EngineStartConfig,
+        reply: Sender<Result<EngineStatusSnapshot, String>>,
+    },
+    Stop {
+        reply: Sender<()>,
+    },
+}
+
+struct LoopbackState {
+    emitted: Vec<f64>,
+    arrivals: Vec<f64>,
+}
+
+/// Thread-safe handle to the dual-stream CoreAudio engine (streams live on a dedicated owner thread).
+pub struct CoreAudioEngine {
+    params: Arc<SharedParams>,
+    meta: Arc<Mutex<Option<ActiveMeta>>>,
+    loopback: Arc<Mutex<LoopbackState>>,
+    cmd_tx: Sender<StreamCommand>,
+}
+
+impl CoreAudioEngine {
+    pub fn new() -> Self {
+        let params = Arc::new(SharedParams::new());
+        let meta = Arc::new(Mutex::new(None));
+        let loopback = Arc::new(Mutex::new(LoopbackState {
+            emitted: Vec::new(),
+            arrivals: Vec::new(),
+        }));
+        let (cmd_tx, cmd_rx) = bounded::<StreamCommand>(16);
+
+        let thread_params = Arc::clone(&params);
+        let thread_meta = Arc::clone(&meta);
+        let thread_loopback = Arc::clone(&loopback);
+
+        thread::spawn(move || {
+            let mut active_streams: Option<RunningStreams> = None;
+            while let Ok(cmd) = cmd_rx.recv() {
+                match cmd {
+                    StreamCommand::Stop { reply } => {
+                        if let Some(running) = active_streams.take() {
+                            running.stop_dispatcher.store(true, Ordering::Relaxed);
+                        }
+                        if let Ok(mut guard) = thread_meta.lock() {
+                            *guard = None;
+                        }
+                        let _ = reply.send(());
+                    }
+                    StreamCommand::Start { app, cfg, reply } => {
+                        if let Some(running) = active_streams.take() {
+                            running.stop_dispatcher.store(true, Ordering::Relaxed);
+                        }
+                        match open_streams(app, cfg, &thread_params, &thread_loopback) {
+                            Ok((streams, active_meta, snapshot)) => {
+                                active_streams = Some(streams);
+                                if let Ok(mut guard) = thread_meta.lock() {
+                                    *guard = Some(active_meta);
+                                }
+                                let _ = reply.send(Ok(snapshot));
+                            }
+                            Err(err) => {
+                                if let Ok(mut guard) = thread_meta.lock() {
+                                    *guard = None;
+                                }
+                                let _ = reply.send(Err(err));
+                            }
+                        }
+                    }
+                }
+            }
+        });
+
+        Self {
+            params,
+            meta,
+            loopback,
+            cmd_tx,
+        }
+    }
+
+    pub fn list_devices(&self) -> Result<AudioDeviceList, String> {
+        let host = cpal::default_host();
+        let default_in = host.default_input_device().and_then(|d| d.name().ok());
+        let default_out = host.default_output_device().and_then(|d| d.name().ok());
+
+        let mut inputs = Vec::new();
+        if let Ok(devs) = host.input_devices() {
+            for dev in devs {
+                if let Ok(name) = dev.name() {
+                    let channels = dev.default_input_config().map(|c| c.channels()).unwrap_or(1);
+                    let is_fractal = name.to_uppercase().contains("AM4")
+                        || name.to_uppercase().contains("FRACTAL")
+                        || name.to_uppercase().contains("AXE-FX");
+                    inputs.push(AudioDeviceInfo {
+                        is_default: default_in.as_deref() == Some(name.as_str()),
+                        is_fractal,
+                        name,
+                        channels,
+                    });
+                }
+            }
+        }
+
+        let mut outputs = Vec::new();
+        if let Ok(devs) = host.output_devices() {
+            for dev in devs {
+                if let Ok(name) = dev.name() {
+                    let channels = dev.default_output_config().map(|c| c.channels()).unwrap_or(2);
+                    let is_fractal = name.to_uppercase().contains("AM4")
+                        || name.to_uppercase().contains("FRACTAL")
+                        || name.to_uppercase().contains("AXE-FX");
+                    outputs.push(AudioDeviceInfo {
+                        is_default: default_out.as_deref() == Some(name.as_str()),
+                        is_fractal,
+                        name,
+                        channels,
+                    });
+                }
+            }
+        }
+
+        let recommended_input = inputs
+            .iter()
+            .find(|d| d.is_fractal)
+            .or_else(|| inputs.iter().find(|d| d.is_default))
+            .map(|d| d.name.clone());
+
+        let recommended_output = outputs
+            .iter()
+            .find(|d| d.is_fractal)
+            .or_else(|| outputs.iter().find(|d| d.is_default))
+            .map(|d| d.name.clone());
+
+        Ok(AudioDeviceList {
+            inputs,
+            outputs,
+            recommended_input,
+            recommended_output,
+        })
+    }
+
+    pub fn start(&self, app: AppHandle, cfg: EngineStartConfig) -> Result<EngineStatusSnapshot, String> {
+        let (reply_tx, reply_rx) = bounded(1);
+        self.cmd_tx
+            .send(StreamCommand::Start {
+                app,
+                cfg,
+                reply: reply_tx,
+            })
+            .map_err(|_| "Audio owner thread is unavailable.".to_string())?;
+        reply_rx
+            .recv()
+            .map_err(|_| "Audio engine failed to reply.".to_string())?
+    }
+
+    pub fn stop(&self) {
+        self.params.metronome_playing.store(false, Ordering::Relaxed);
+        self.params.loopback_active.store(false, Ordering::Relaxed);
+        let (reply_tx, reply_rx) = bounded(1);
+        if self.cmd_tx.send(StreamCommand::Stop { reply: reply_tx }).is_ok() {
+            let _ = reply_rx.recv_timeout(Duration::from_secs(2));
+        }
+    }
+
+    pub fn set_metronome_playing(&self, playing: bool) {
+        self.params.metronome_playing.store(playing, Ordering::Relaxed);
+    }
+
+    pub fn update_params(&self, patch: EngineParamPatch) {
+        if let Some(bpm) = patch.bpm {
+            let clamped = bpm.clamp(30, 300);
+            self.params.bpm.store(clamped, Ordering::Relaxed);
+            self.params
+                .min_debounce_ms
+                .store(compute_debounce_ms(clamped), Ordering::Relaxed);
+        }
+        if let Some(threshold) = patch.threshold {
+            self.params.threshold_milli.store(
+                (threshold.clamp(0.005, 0.30) * 1000.0).round() as u32,
+                Ordering::Relaxed,
+            );
+        }
+        if let Some(ref mode) = patch.channel_mode {
+            self.params.set_channel_mode_str(mode);
+            if let Ok(mut guard) = self.meta.lock() {
+                if let Some(ref mut running) = *guard {
+                    running.channel_mode = mode.clone();
+                }
+            }
+        }
+        if let Some(ref sound) = patch.sound_type {
+            self.params.set_sound_str(sound);
+        }
+        if let Some(ref sub) = patch.click_subdivision {
+            self.params.set_click_subdivision_str(sub);
+        }
+        if let Some(trim_ms) = patch.fine_trim_ms {
+            self.params
+                .fine_trim_micros
+                .store((trim_ms.clamp(-100.0, 100.0) * 1000.0).round() as i32, Ordering::Relaxed);
+        }
+    }
+
+    pub fn status(&self) -> EngineStatusSnapshot {
+        let guard = self.meta.lock().unwrap();
+        match guard.as_ref() {
+            Some(r) => EngineStatusSnapshot {
+                running: true,
+                metronome_playing: self.params.metronome_playing.load(Ordering::Relaxed),
+                channel_mode: r.channel_mode.clone(),
+                fine_trim_ms: self.params.fine_trim_micros.load(Ordering::Relaxed) as f64 / 1000.0,
+                hal: Some(r.hal.clone()),
+            },
+            None => EngineStatusSnapshot {
+                running: false,
+                metronome_playing: false,
+                channel_mode: "ch3-4".into(),
+                fine_trim_ms: self.params.fine_trim_micros.load(Ordering::Relaxed) as f64 / 1000.0,
+                hal: None,
+            },
+        }
+    }
+
+    /// Fires 5 crisp hardware impulse pings and measures exact physical round-trip latency + jitter.
+    pub fn run_loopback_test(&self) -> Result<LoopbackTestResult, String> {
+        let hal_rtt = {
+            let guard = self.meta.lock().unwrap();
+            let Some(ref running) = *guard else {
+                return Err("Start the CoreAudio engine first before running the latency test.".into());
+            };
+            running.hal.round_trip_hardware_ms
+        };
+
+        let was_playing = self.params.metronome_playing.swap(false, Ordering::Relaxed);
+        {
+            let mut lb = self.loopback.lock().unwrap();
+            lb.emitted.clear();
+            lb.arrivals.clear();
+        }
+        self.params.loopback_active.store(true, Ordering::Relaxed);
+
+        // Emit 5 sharp pings spaced 280ms apart
+        for _ in 0..5 {
+            self.params.loopback_trigger_seq.fetch_add(1, Ordering::Relaxed);
+            thread::sleep(Duration::from_millis(280));
+        }
+        thread::sleep(Duration::from_millis(120));
+
+        self.params.loopback_active.store(false, Ordering::Relaxed);
+        if was_playing {
+            self.params.metronome_playing.store(true, Ordering::Relaxed);
+        }
+
+        let (emitted, arrivals) = {
+            let lb = self.loopback.lock().unwrap();
+            (lb.emitted.clone(), lb.arrivals.clone())
+        };
+
+        let mut residual_pings_ms = Vec::new();
+        for &t_emit in &emitted {
+            // Find the first returning spike within [-15ms .. +140ms] of the hardware-compensated emit time
+            if let Some(&t_arr) = arrivals
+                .iter()
+                .find(|&&a| a >= t_emit - 0.015 && a <= t_emit + 0.140)
+            {
+                let diff_ms = ((t_arr - t_emit) * 1000.0 * 100.0).round() / 100.0;
+                residual_pings_ms.push(diff_ms);
+            }
+        }
+
+        if residual_pings_ms.is_empty() {
+            return Ok(LoopbackTestResult {
+                success: false,
+                message: "No returning ping detected. Hold your guitar pickups near your speaker/headphones (or connect a loopback cable/routing on AM4) and lower the Pick Gate slightly.".into(),
+                pings_ms: vec![],
+                median_rtt_ms: hal_rtt,
+                jitter_ms: 0.0,
+                hal_reported_rtt_ms: hal_rtt,
+                residual_trim_ms: 0.0,
+            });
+        }
+
+        let (median_residual_ms, jitter_ms) = summarize_latency_ms(&residual_pings_ms);
+        let total_measured_rtt = ((hal_rtt + median_residual_ms) * 100.0).round() / 100.0;
+
+        Ok(LoopbackTestResult {
+            success: true,
+            message: format!(
+                "Captured {}/5 loopback pings · Residual after CoreAudio HAL compensation: {:+.2} ms (jitter {:.2} ms).",
+                residual_pings_ms.len(),
+                median_residual_ms,
+                jitter_ms
+            ),
+            pings_ms: residual_pings_ms,
+            median_rtt_ms: total_measured_rtt,
+            jitter_ms,
+            hal_reported_rtt_ms: hal_rtt,
+            residual_trim_ms: median_residual_ms,
+        })
+    }
+}
+
+fn open_streams(
+    app: AppHandle,
+    cfg: EngineStartConfig,
+    params: &Arc<SharedParams>,
+    loopback: &Arc<Mutex<LoopbackState>>,
+) -> Result<(RunningStreams, ActiveMeta, EngineStatusSnapshot), String> {
+    let host = cpal::default_host();
+    let input_device = select_device(
+        host.input_devices().map_err(|e| e.to_string())?,
+        cfg.input_device.as_deref(),
+        host.default_input_device(),
+    )
+    .ok_or_else(|| "No CoreAudio input device found.".to_string())?;
+
+    let output_device = select_device(
+        host.output_devices().map_err(|e| e.to_string())?,
+        cfg.output_device.as_deref(),
+        host.default_output_device(),
+    )
+    .ok_or_else(|| "No CoreAudio output device found.".to_string())?;
+
+    let in_name = input_device.name().unwrap_or_else(|_| "Input".into());
+    let out_name = output_device.name().unwrap_or_else(|_| "Output".into());
+
+    let in_default = input_device.default_input_config().map_err(|e| e.to_string())?;
+    let out_default = output_device.default_output_config().map_err(|e| e.to_string())?;
+
+    let sample_rate = out_default.sample_rate().0.max(44100);
+    let buffer_frames = cfg.buffer_frames.clamp(32, 512);
+    let in_channels = in_default.channels();
+    let out_channels = out_default.channels();
+
+    let in_config = StreamConfig {
+        channels: in_channels,
+        sample_rate: SampleRate(sample_rate),
+        buffer_size: BufferSize::Fixed(buffer_frames),
+    };
+    let out_config = StreamConfig {
+        channels: out_channels,
+        sample_rate: SampleRate(sample_rate),
+        buffer_size: BufferSize::Fixed(buffer_frames),
+    };
+
+    params.bpm.store(cfg.bpm.clamp(30, 300), Ordering::Relaxed);
+    params
+        .min_debounce_ms
+        .store(compute_debounce_ms(cfg.bpm), Ordering::Relaxed);
+    params.threshold_milli.store(
+        (cfg.threshold.clamp(0.005, 0.30) * 1000.0).round() as u32,
+        Ordering::Relaxed,
+    );
+    params.set_channel_mode_str(&cfg.channel_mode);
+    params.set_sound_str(&cfg.sound_type);
+    if let Some(ref sub) = cfg.click_subdivision {
+        params.set_click_subdivision_str(sub);
+    }
+    params
+        .fine_trim_micros
+        .store((cfg.fine_trim_ms * 1000.0).round() as i32, Ordering::Relaxed);
+
+    let (tx, rx): (Sender<AudioEvent>, Receiver<AudioEvent>) = bounded(2048);
+
+    let input_stream = build_input_stream(&input_device, &in_config, Arc::clone(params), tx.clone())?;
+    let output_stream = build_output_stream(&output_device, &out_config, Arc::clone(params), tx)?;
+
+    input_stream
+        .play()
+        .map_err(|e| format!("Failed to start input stream: {e}"))?;
+    output_stream
+        .play()
+        .map_err(|e| format!("Failed to start output stream: {e}"))?;
+
+    let hal = query_hal_latency(
+        &in_name,
+        &out_name,
+        sample_rate,
+        buffer_frames,
+        in_channels,
+        out_channels,
+    );
+
+    let sr_f64 = sample_rate as f64;
+    let in_hw_us = (((hal.input_device_latency_frames + hal.input_stream_latency_frames) as f64 / sr_f64)
+        * 1_000_000.0)
+        .round() as u64;
+    let out_hw_us = (((hal.output_device_latency_frames + hal.output_stream_latency_frames) as f64 / sr_f64)
+        * 1_000_000.0)
+        .round() as u64;
+    params.input_hw_latency_us.store(in_hw_us, Ordering::Relaxed);
+    params.output_hw_latency_us.store(out_hw_us, Ordering::Relaxed);
+
+    let stop_dispatcher = Arc::new(AtomicBool::new(false));
+    spawn_event_dispatcher(app, rx, Arc::clone(&stop_dispatcher), Arc::clone(loopback));
+
+    let snapshot = EngineStatusSnapshot {
+        running: true,
+        metronome_playing: params.metronome_playing.load(Ordering::Relaxed),
+        channel_mode: cfg.channel_mode.clone(),
+        fine_trim_ms: cfg.fine_trim_ms,
+        hal: Some(hal.clone()),
+    };
+
+    Ok((
+        RunningStreams {
+            _input: input_stream,
+            _output: output_stream,
+            stop_dispatcher,
+        },
+        ActiveMeta {
+            hal,
+            channel_mode: cfg.channel_mode,
+        },
+        snapshot,
+    ))
+}
+
+fn select_device<I: Iterator<Item = cpal::Device>>(
+    devices: I,
+    requested_name: Option<&str>,
+    fallback: Option<cpal::Device>,
+) -> Option<cpal::Device> {
+    let all: Vec<cpal::Device> = devices.collect();
+    if let Some(name) = requested_name {
+        if let Some(found) = all.into_iter().find(|d| d.name().ok().as_deref() == Some(name)) {
+            return Some(found);
+        }
+        return fallback;
+    }
+    // Auto-prefer Fractal AM4 if plugged in
+    if let Some(fractal) = all.into_iter().find(|d| {
+        d.name()
+            .ok()
+            .map(|n| n.to_uppercase().contains("AM4") || n.to_uppercase().contains("FRACTAL"))
+            .unwrap_or(false)
+    }) {
+        return Some(fractal);
+    }
+    fallback
+}
+
+fn build_input_stream(
+    device: &cpal::Device,
+    config: &StreamConfig,
+    params: Arc<SharedParams>,
+    tx: Sender<AudioEvent>,
+) -> Result<Stream, String> {
+    let channels = config.channels as usize;
+    let sr = config.sample_rate.0 as f64;
+    let mut detector = OnsetDetector::new(sr);
+    let mut acc_sum_sq: f64 = 0.0;
+    let mut acc_peak: f32 = 0.0;
+    let mut ch_peaks = [0.0_f32; 4];
+    let mut acc_samples: u32 = 0;
+    let frame_emit_interval = (sr / 75.0).round() as u32; // ~75Hz smooth waveform stream
+    // Dedicated ring buffer for low-latency YIN pitch tracking (~60Hz, 32ms window, dispatched off audio thread)
+    const PITCH_WIN: usize = 1536;
+    let mut pitch_ring = [0.0_f32; PITCH_WIN];
+    let mut pitch_pos: usize = 0;
+    let mut pitch_hop: usize = 0;
+    let pitch_hop_size: usize = (sr / 60.0).round() as usize;
+    let (pitch_tx, pitch_rx) = bounded::<Vec<f32>>(4);
+    let pitch_event_tx = tx.clone();
+    thread::spawn(move || {
+        let mut last_had_pitch = false;
+        while let Ok(buf) = pitch_rx.recv() {
+            let detected = detect_guitar_pitch(&buf, sr, 0.0035);
+            if detected.is_some() || last_had_pitch {
+                last_had_pitch = detected.is_some();
+                let _ = pitch_event_tx.try_send(AudioEvent::Pitch(detected));
+            }
+        }
+    });
+
+    device
+        .build_input_stream(
+            config,
+            move |data: &[f32], info: &cpal::InputCallbackInfo| {
+                let cb_now = now_secs();
+                let ts = info.timestamp();
+                let capture_start = stream_instant_to_secs(ts.capture, ts.callback, cb_now);
+                let hw_in_sec = params.input_hw_latency_us.load(Ordering::Relaxed) as f64 / 1_000_000.0;
+                let fine_trim_sec = params.fine_trim_micros.load(Ordering::Relaxed) as f64 / 1_000_000.0;
+
+                let channel_sel = params.channel_select();
+                let is_loopback = params.loopback_active.load(Ordering::Relaxed);
+                let threshold = if is_loopback {
+                    (params.threshold_milli.load(Ordering::Relaxed) as f32 / 1000.0).min(0.018)
+                } else {
+                    params.threshold_milli.load(Ordering::Relaxed) as f32 / 1000.0
+                };
+                let debounce_sec = if is_loopback {
+                    0.15
+                } else {
+                    params.min_debounce_ms.load(Ordering::Relaxed) as f64 / 1000.0
+                };
+
+                for (frame_idx, frame) in data.chunks_exact(channels).enumerate() {
+                    for ch in 0..channels.min(4) {
+                        let a = frame[ch].abs();
+                        if a > ch_peaks[ch] {
+                            ch_peaks[ch] = a;
+                        }
+                    }
+
+                    let s = channel_sel.extract(frame);
+                    pitch_ring[pitch_pos] = s;
+                    pitch_pos = (pitch_pos + 1) % PITCH_WIN;
+                    pitch_hop += 1;
+                    if pitch_hop >= pitch_hop_size {
+                        pitch_hop = 0;
+                        if !pitch_tx.is_full() {
+                            let mut linear = Vec::with_capacity(PITCH_WIN);
+                            linear.extend_from_slice(&pitch_ring[pitch_pos..]);
+                            linear.extend_from_slice(&pitch_ring[..pitch_pos]);
+                            let _ = pitch_tx.try_send(linear);
+                        }
+                    }
+
+                    let abs_s = s.abs();
+                    acc_sum_sq += (s as f64) * (s as f64);
+                    if abs_s > acc_peak {
+                        acc_peak = abs_s;
+                    }
+                    acc_samples += 1;
+
+                    if let Some(strength) = detector.process_sample(s, threshold, debounce_sec) {
+                        // Exact physical ADC capture time on monotonic clock
+                        let physical_capture = capture_start + (frame_idx as f64 / sr) - hw_in_sec;
+                        if is_loopback {
+                            let _ = tx.try_send(AudioEvent::LoopbackArrive(physical_capture));
+                        } else {
+                            let _ = tx.try_send(AudioEvent::Attack(NativeAttackEvent {
+                                audio_time: physical_capture - fine_trim_sec,
+                                raw_audio_time: physical_capture,
+                                strength,
+                            }));
+                        }
+                    }
+
+                    if acc_samples >= frame_emit_interval {
+                        let rms = (acc_sum_sq / acc_samples as f64).sqrt() as f32;
+                        let physical_t = capture_start + (frame_idx as f64 / sr) - hw_in_sec;
+                        let _ = tx.try_send(AudioEvent::Frame(NativeFrameEvent {
+                            rms,
+                            peak: acc_peak,
+                            channel_peaks: ch_peaks,
+                            audio_time: physical_t - fine_trim_sec,
+                        }));
+                        acc_sum_sq = 0.0;
+                        acc_peak = 0.0;
+                        ch_peaks = [0.0; 4];
+                        acc_samples = 0;
+                    }
+                }
+            },
+            |err| eprintln!("CoreAudio input stream error: {err}"),
+            None,
+        )
+        .map_err(|e| format!("Failed to open input stream: {e}"))
+}
+
+fn build_output_stream(
+    device: &cpal::Device,
+    config: &StreamConfig,
+    params: Arc<SharedParams>,
+    tx: Sender<AudioEvent>,
+) -> Result<Stream, String> {
+    let channels = config.channels as usize;
+    let sr = config.sample_rate.0 as f64;
+    let sr_f32 = config.sample_rate.0 as f32;
+
+    let mut click_voice = ClickVoice::new();
+    let mut was_playing = false;
+    let mut samples_until_next_slot: f64 = 0.0;
+    let mut slot_in_bar: u32 = 0;
+    let mut bar_index: u32 = 0;
+    let mut bar_start_time: f64 = 0.0;
+    let mut last_ping_seq: u32 = 0;
+
+    device
+        .build_output_stream(
+            config,
+            move |data: &mut [f32], info: &cpal::OutputCallbackInfo| {
+                let cb_now = now_secs();
+                let ts = info.timestamp();
+                let playback_start = stream_instant_to_secs(ts.playback, ts.callback, cb_now);
+                let hw_out_sec = params.output_hw_latency_us.load(Ordering::Relaxed) as f64 / 1_000_000.0;
+
+                let playing = params.metronome_playing.load(Ordering::Relaxed);
+                let bpm = params.bpm.load(Ordering::Relaxed).max(30) as f64;
+                let sound_kind = params.sound_kind.load(Ordering::Relaxed);
+                let click_sub_code = params.click_subdivision_code.load(Ordering::Relaxed);
+                let samples_per_slot = (60.0 / bpm / 4.0) * sr; // 16th-note grid
+                let bar_dur_sec = (60.0 / bpm) * 4.0;
+
+                // Check for loopback ping request
+                let ping_seq = params.loopback_trigger_seq.load(Ordering::Relaxed);
+                let mut fire_ping_at_start = false;
+                if ping_seq != last_ping_seq {
+                    last_ping_seq = ping_seq;
+                    fire_ping_at_start = true;
+                }
+
+                if playing && !was_playing {
+                    samples_until_next_slot = 0.0;
+                    slot_in_bar = 0;
+                    bar_index = 0;
+                }
+                was_playing = playing;
+
+                for (frame_idx, frame) in data.chunks_exact_mut(channels).enumerate() {
+                    if fire_ping_at_start && frame_idx == 0 {
+                        click_voice.trigger_loopback_ping(sr_f32);
+                        let physical_emit = playback_start + hw_out_sec;
+                        let _ = tx.try_send(AudioEvent::LoopbackEmit(physical_emit));
+                        fire_ping_at_start = false;
+                    }
+
+                    if playing {
+                        if samples_until_next_slot <= 0.0 {
+                            let exact_audio_time = playback_start + (frame_idx as f64 / sr) + hw_out_sec;
+                            if slot_in_bar == 0 {
+                                bar_start_time = exact_audio_time;
+                            }
+                            if let Some(tier) = click_tier_for_slot(slot_in_bar, click_sub_code) {
+                                click_voice.trigger_click(sr_f32, tier, sound_kind);
+                            }
+                            let _ = tx.try_send(AudioEvent::Step(NativeStepEvent {
+                                slot_in_bar,
+                                bar_index,
+                                audio_time: exact_audio_time,
+                                bar_start_time,
+                                bar_duration_sec: bar_dur_sec,
+                            }));
+
+                            slot_in_bar += 1;
+                            if slot_in_bar >= 16 {
+                                slot_in_bar = 0;
+                                bar_index += 1;
+                            }
+                            samples_until_next_slot += samples_per_slot;
+                        }
+                        samples_until_next_slot -= 1.0;
+                    }
+
+                    let out = click_voice.next_sample(sr_f32);
+                    for ch_sample in frame.iter_mut() {
+                        *ch_sample = out;
+                    }
+                }
+            },
+            |err| eprintln!("CoreAudio output stream error: {err}"),
+            None,
+        )
+        .map_err(|e| format!("Failed to open output stream: {e}"))
+}
+
+fn spawn_event_dispatcher(
+    app: AppHandle,
+    rx: Receiver<AudioEvent>,
+    stop_flag: Arc<AtomicBool>,
+    loopback: Arc<Mutex<LoopbackState>>,
+) {
+    thread::spawn(move || {
+        while !stop_flag.load(Ordering::Relaxed) {
+            match rx.recv_timeout(Duration::from_millis(25)) {
+                Ok(AudioEvent::Frame(payload)) => {
+                    let _ = app.emit("rhythm:frame", payload);
+                }
+                Ok(AudioEvent::Attack(payload)) => {
+                    let _ = app.emit("rhythm:attack", payload);
+                }
+                Ok(AudioEvent::Step(payload)) => {
+                    let _ = app.emit("rhythm:step", payload);
+                }
+                Ok(AudioEvent::Pitch(payload)) => {
+                    let _ = app.emit("rhythm:pitch", payload);
+                }
+                Ok(AudioEvent::LoopbackEmit(t)) => {
+                    if let Ok(mut lb) = loopback.lock() {
+                        lb.emitted.push(t);
+                    }
+                }
+                Ok(AudioEvent::LoopbackArrive(t)) => {
+                    if let Ok(mut lb) = loopback.lock() {
+                        lb.arrivals.push(t);
+                    }
+                }
+                Err(crossbeam_channel::RecvTimeoutError::Timeout) => continue,
+                Err(crossbeam_channel::RecvTimeoutError::Disconnected) => break,
+            }
+        }
+    });
+}

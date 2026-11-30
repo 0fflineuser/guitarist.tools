@@ -1,0 +1,384 @@
+import { STRING_MIDI_ROOTS } from './music';
+
+export type TabTrackRole = 'rhythm' | 'lead' | 'solo' | 'clean' | 'custom';
+
+export interface TabNote {
+  stringIndex: number; // 0 = high e ... 5 = low E
+  fret: number;
+  midiNote: number;
+  technique?: 'h' | 'p' | 'b' | 's' | 'v' | 'pm';
+}
+
+export interface TabColumn {
+  id: string;
+  barIndex: number;
+  stepInBar: number; // 0-based column index within bar
+  notes: TabNote[];
+  isPalmMuted?: boolean;
+}
+
+export interface TabBar {
+  index: number;
+  stepsPerBar: number; // typically 8 or 16
+  columns: TabColumn[];
+}
+
+export interface TabTrack {
+  id: string;
+  name: string;
+  role: TabTrackRole;
+  bpm: number;
+  rawAscii: string;
+  bars: TabBar[];
+  sourceFileName?: string;
+}
+
+export interface UploadedTabSong {
+  id: string;
+  title: string;
+  artist: string;
+  bpm: number;
+  tracks: TabTrack[];
+  updatedAt: string;
+}
+
+const STRING_LINE_RE = /^\s*([eEbBgGdDaA][#b♯♭]?|[1-6])?\s*(?:[|:]+|(?=-{2,}))(.+)$/;
+
+function isLikelyTabLine(line: string): boolean {
+  const m = STRING_LINE_RE.exec(line);
+  if (!m) return false;
+  const label = m[1];
+  const body = m[2] ?? '';
+  const hyphens = body.match(/-/g)?.length ?? 0;
+  const hasBarOrFret = /[\d|]/.test(body);
+  // Prefixed lines need hyphens or frets/barlines; unprefixed lines must look unmistakably like tab lines
+  if (label) {
+    return hyphens >= 2 || (hasBarOrFret && /[-|\d\s/\\hpb~xX]+$/.test(body.trim()));
+  }
+  return hyphens >= 4 && body.includes('|');
+}
+
+function stringLetterToIndex(rawLabel: string | undefined, linePosInGroup: number): number {
+  const label = (rawLabel ?? '').trim();
+  if (!label) return Math.min(5, Math.max(0, linePosInGroup));
+  if (/^[1-6]$/.test(label)) return Number(label) - 1;
+  const base = label[0] ?? 'E';
+  if (base === 'e') return 0;
+  if (base === 'B' || base === 'b') return 1;
+  if (base === 'G' || base === 'g') return 2;
+  if (base === 'D' || base === 'd') return 3;
+  if (base === 'A' || base === 'a') return 4;
+  if (base === 'E') return linePosInGroup === 0 ? 0 : 5;
+  return Math.min(5, Math.max(0, linePosInGroup));
+}
+
+export interface StructuredBarNoteInput {
+  s: number; // 1 (high e) .. 6 (low E)
+  f: number; // fret 0..24
+  t: number; // step index 0..15
+  k?: string; // optional technique: h, p, b, s, v, pm
+}
+
+export interface StructuredBarInput {
+  steps?: number;
+  notes?: StructuredBarNoteInput[];
+}
+
+function normalizeTechnique(k?: string): TabNote['technique'] | undefined {
+  if (!k) return undefined;
+  const v = k.toLowerCase().trim();
+  if (v === 'h' || v === 'p' || v === 'b' || v === 's' || v === 'v' || v === 'pm') return v;
+  if (v === '/' || v === '\\' || v === 'slide') return 's';
+  if (v === '~' || v === 'vib') return 'v';
+  return undefined;
+}
+
+/** Converts compact structured JSON bar objects from Gemini into playable `TabBar[]`. */
+export function structuredBarsToTabBars(rawBars: readonly StructuredBarInput[]): TabBar[] {
+  const bars: TabBar[] = [];
+
+  for (const raw of rawBars) {
+    const rawNotes = Array.isArray(raw?.notes) ? raw.notes : [];
+    const maxStep = rawNotes.reduce((acc, n) => Math.max(acc, Number.isFinite(n?.t) ? Math.round(n.t) : 0), 0);
+    const stepsPerBar = raw?.steps === 16 || maxStep >= 8 ? 16 : 8;
+    const colMap = new Map<number, TabNote[]>();
+
+    for (const n of rawNotes) {
+      if (!n || typeof n.s !== 'number' || typeof n.f !== 'number' || typeof n.t !== 'number') continue;
+      // Accept 1-6 (standard guitar numbering) cleanly
+      const stringIndex = Math.max(0, Math.min(5, Math.round(n.s) - 1));
+      const fret = Math.max(0, Math.min(24, Math.round(n.f)));
+      const step = Math.max(0, Math.min(stepsPerBar - 1, Math.round(n.t)));
+      const openMidi = STRING_MIDI_ROOTS[stringIndex] ?? 40;
+      const existing = colMap.get(step) ?? [];
+      // Avoid duplicate note on the exact same string & step
+      if (!existing.some((e) => e.stringIndex === stringIndex)) {
+        existing.push({
+          stringIndex,
+          fret,
+          midiNote: openMidi + fret,
+          technique: normalizeTechnique(n.k),
+        });
+        colMap.set(step, existing);
+      }
+    }
+
+    if (colMap.size === 0) continue;
+
+    const barIndex = bars.length;
+    const columns: TabColumn[] = Array.from({ length: stepsPerBar }, (_, stepInBar) => ({
+      id: `b${barIndex}-s${stepInBar}`,
+      barIndex,
+      stepInBar,
+      notes: colMap.get(stepInBar) ?? [],
+    }));
+    bars.push({ index: barIndex, stepsPerBar, columns });
+  }
+
+  return bars;
+}
+
+const ASCII_STRING_PREFIXES = ['e', 'B', 'G', 'D', 'A', 'E'] as const;
+
+/** Renders `TabBar[]` back into clean, aligned 6-string ASCII guitar tablature (4 bars per system). */
+export function barsToAsciiTab(bars: readonly TabBar[]): string {
+  const systems: string[] = [];
+  for (let start = 0; start < bars.length; start += 4) {
+    const slice = bars.slice(start, start + 4);
+    const lines = ASCII_STRING_PREFIXES.map((prefix) => `${prefix}|`);
+
+    for (const bar of slice) {
+      for (const col of bar.columns) {
+        for (let s = 0; s < 6; s++) {
+          const note = col.notes.find((n) => n.stringIndex === s);
+          if (note) {
+            const tech = note.technique && note.technique !== 'pm' ? note.technique : '';
+            const token = `${note.fret}${tech}`;
+            lines[s] += token.padEnd(3, '-');
+          } else {
+            lines[s] += '---';
+          }
+        }
+      }
+      for (let s = 0; s < 6; s++) {
+        lines[s] += '|';
+      }
+    }
+
+    systems.push(lines.join('\n'));
+  }
+  return systems.join('\n\n');
+}
+
+function readFretAt(line: string, col: number): { fret: number; technique?: TabNote['technique'] } | null {
+  const ch = line[col];
+  if (!ch || ch < '0' || ch > '9') return null;
+  // Skip second digit of a two-digit fret (already consumed at col - 1)
+  const prev = col > 0 ? line[col - 1] : '';
+  if (prev && prev >= '0' && prev <= '9') return null;
+
+  const next = line[col + 1] ?? '';
+  const isTwoDigit = next >= '0' && next <= '9';
+  const fret = isTwoDigit ? Number(`${ch}${next}`) : Number(ch);
+  if (!Number.isFinite(fret) || fret < 0 || fret > 24) return null;
+
+  const after = line[col + (isTwoDigit ? 2 : 1)] ?? '';
+  const technique: TabNote['technique'] | undefined =
+    after === 'h'
+      ? 'h'
+      : after === 'p'
+        ? 'p'
+        : after === 'b'
+          ? 'b'
+          : after === '/' || after === '\\'
+            ? 's'
+            : after === '~'
+              ? 'v'
+              : undefined;
+
+  return { fret, technique };
+}
+
+/**
+ * Parses standard 6-string ASCII guitar tab text into structured bars, columns, and MIDI notes.
+ * Works cleanly with multi-stanza tabs, barlines (`|`), chords/power chords, and two-digit frets.
+ */
+export function parseAsciiTabToBars(ascii: string): TabBar[] {
+  const rawLines = ascii.replace(/\r\n/g, '\n').split('\n');
+  const groups: string[][] = [];
+  let current: string[] = [];
+
+  for (const line of rawLines) {
+    if (isLikelyTabLine(line)) {
+      current.push(line);
+      if (current.length === 6) {
+        groups.push(current);
+        current = [];
+      }
+    } else if (current.length > 0 && line.trim() !== '') {
+      // Non-tab text breaks an incomplete group
+      if (current.length >= 4) groups.push(current);
+      current = [];
+    }
+  }
+  if (current.length >= 4) groups.push(current);
+
+  const bars: TabBar[] = [];
+
+  for (const group of groups) {
+    const parsedStrings = group.map((line, idx) => {
+      const m = STRING_LINE_RE.exec(line);
+      const letter = m?.[1];
+      const body = (m?.[2] ?? '').replace(/\|\*|\*\|/g, '|').replace(/\|:+|:+\|/g, '|').replace(/\|{2,}/g, '|');
+      return {
+        stringIndex: stringLetterToIndex(letter, idx),
+        segments: body
+          .split('|')
+          .map((seg) => seg.trimEnd())
+          .filter((seg) => seg.length >= 2),
+      };
+    });
+
+    const barCount = Math.max(...parsedStrings.map((s) => s.segments.length), 0);
+    for (let b = 0; b < barCount; b++) {
+      const segs = parsedStrings.map((s) => ({
+        stringIndex: s.stringIndex,
+        text: s.segments[b] ?? '',
+      }));
+      const maxLen = Math.max(...segs.map((s) => s.text.length), 0);
+      if (maxLen === 0) continue;
+
+      const rawEvents: { charCol: number; notes: TabNote[] }[] = [];
+      for (let c = 0; c < maxLen; c++) {
+        const notes: TabNote[] = [];
+        for (const s of segs) {
+          const hit = readFretAt(s.text, c);
+          if (!hit) continue;
+          const openMidi = STRING_MIDI_ROOTS[s.stringIndex] ?? 40;
+          notes.push({
+            stringIndex: s.stringIndex,
+            fret: hit.fret,
+            midiNote: openMidi + hit.fret,
+            technique: hit.technique,
+          });
+        }
+        if (notes.length > 0) {
+          rawEvents.push({ charCol: c, notes });
+        }
+      }
+
+      if (rawEvents.length === 0) continue;
+
+      // Quantize character columns onto an 8-step or 16-step bar grid preserving relative timing
+      const stepsPerBar = rawEvents.length > 8 ? 16 : 8;
+      const barIndex = bars.length;
+      const colMap = new Map<number, TabNote[]>();
+
+      for (const ev of rawEvents) {
+        let slot = Math.min(stepsPerBar - 1, Math.round((ev.charCol / Math.max(1, maxLen - 1)) * (stepsPerBar - 1)));
+        // Avoid colliding consecutive rapid notes onto the same slot if the next slot is free
+        while (colMap.has(slot) && slot < stepsPerBar - 1) {
+          slot++;
+        }
+        const existing = colMap.get(slot) ?? [];
+        colMap.set(slot, [...existing, ...ev.notes]);
+      }
+
+      const columns: TabColumn[] = Array.from({ length: stepsPerBar }, (_, stepInBar) => ({
+        id: `b${barIndex}-s${stepInBar}`,
+        barIndex,
+        stepInBar,
+        notes: colMap.get(stepInBar) ?? [],
+      }));
+
+      bars.push({ index: barIndex, stepsPerBar, columns });
+    }
+  }
+
+  return bars;
+}
+
+/** Starter songs so users can test synth playback, tone switching, looping & live matching immediately. */
+export function createStarterTabSongs(): UploadedTabSong[] {
+  const gallopRhythmAscii = `e|--------------------------------|--------------------------------|
+B|--------------------------------|--------------------------------|
+G|--------------------------------|------------5-----------7-------|
+D|--------------------------------|------------5-----------7-------|
+A|--------------------------------|----3-3-3---3---5-5-5---5-------|
+E|0---0-0-0---0-0-0---0-0-0---0-0-|--------------------------------|`;
+
+  const gallopLeadAscii = `e|--------------------------------|--------------------------------|
+B|--------------------------------|--------------------------------|
+G|9p7---7-9p7---7-9---7-----------|7p5---5-7p5---5-7---9---11------|
+D|----9-------9-----------9---7---|----7-------7-------------------|
+A|--------------------------------|--------------------------------|
+E|--------------------------------|--------------------------------|`;
+
+  const bluesRhythmAscii = `e|--------------------------------|--------------------------------|
+B|--------------------------------|--------------------------------|
+G|--------------------------------|--------------------------------|
+D|--------------------------------|--------------------------------|
+A|2---2---4---2---5---4---2---4---|2---2---4---2---5---4---2-------|
+E|0---0---0---0---0---0---0---0---|0---0---0---0---0---0---0-------|`;
+
+  const bluesSoloAscii = `e|--------------------------------|--------12------15------12------|
+B|----------------12------15------|15b17-------15------12----------|
+G|--------12--14------14----------|--------------------------------|
+D|12--14--------------------------|--------------------------------|
+A|--------------------------------|--------------------------------|
+E|--------------------------------|--------------------------------|`;
+
+  const now = new Date().toISOString();
+  return [
+    {
+      id: 'song-demo-nwobhm',
+      title: 'Iron Gallop Study (Demo)',
+      artist: 'Standard E · Rhythm & Lead',
+      bpm: 145,
+      updatedAt: now,
+      tracks: [
+        {
+          id: 'trk-gallop-rhythm',
+          name: 'Rhythm Guitar',
+          role: 'rhythm',
+          bpm: 145,
+          rawAscii: gallopRhythmAscii,
+          bars: parseAsciiTabToBars(gallopRhythmAscii),
+        },
+        {
+          id: 'trk-gallop-lead',
+          name: 'Lead Harmony',
+          role: 'lead',
+          bpm: 145,
+          rawAscii: gallopLeadAscii,
+          bars: parseAsciiTabToBars(gallopLeadAscii),
+        },
+      ],
+    },
+    {
+      id: 'song-demo-blues',
+      title: 'E Minor Blues Shuffle (Demo)',
+      artist: 'Standard E · Rhythm & Solo',
+      bpm: 112,
+      updatedAt: now,
+      tracks: [
+        {
+          id: 'trk-blues-rhythm',
+          name: 'Blues Rhythm',
+          role: 'rhythm',
+          bpm: 112,
+          rawAscii: bluesRhythmAscii,
+          bars: parseAsciiTabToBars(bluesRhythmAscii),
+        },
+        {
+          id: 'trk-blues-solo',
+          name: 'Lead Solo',
+          role: 'solo',
+          bpm: 112,
+          rawAscii: bluesSoloAscii,
+          bars: parseAsciiTabToBars(bluesSoloAscii),
+        },
+      ],
+    },
+  ];
+}

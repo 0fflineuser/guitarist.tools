@@ -1,0 +1,40 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Guitarist Tools",
+  "version": "2.0.0",
+  "identifier": "tools.guitarist.studio",
+  "build": {
+    "beforeDevCommand": "npm run dev -- --port 5179 --strictPort",
+    "devUrl": "http://localhost:5179",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "guitarist.tools — Studio Precision (CoreAudio)",
+        "width": 1280,
+        "height": 860,
+        "minWidth": 420,
+        "minHeight": 640,
+        "resizable": true
+      }
+    ],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns"
+    ],
+    "macOS": {
+      "minimumSystemVersion": "12.0"
+    }
+  }
+}

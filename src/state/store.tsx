@@ -1,0 +1,225 @@
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
+import type {
+  BpmLogEntry,
+  MetronomeSound,
+  PracticeData,
+  RoutineLength,
+  SessionRecord,
+  SongProgressState,
+  StageBlockOverride,
+  Subdivision,
+  Workout,
+} from '../domain/types';
+import type { UploadedTabSong } from '../domain/tabModel';
+import type { PedalboardConfig } from '../domain/pedalboard';
+import { MASTERY_STAGES } from '../data/stages';
+import { createInitialPracticeData, loadPracticeData, savePracticeData } from './storage';
+import { PracticeContext, type PracticeContextValue } from './practiceContext';
+
+// eslint-disable-next-line react-refresh/only-export-components
+export { usePractice } from './practiceContext';
+
+function makeId(prefix: string): string {
+  return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+}
+
+export function PracticeProvider({ children }: { children: ReactNode }) {
+  const [data, setData] = useState<PracticeData>(() => loadPracticeData());
+
+  useEffect(() => {
+    savePracticeData(data);
+  }, [data]);
+
+  const setActiveStage = useCallback((stageId: string) => {
+    setData((prev) => ({ ...prev, activeStageId: stageId }));
+  }, []);
+
+  const graduateStage = useCallback((stageId: string) => {
+    setData((prev) => {
+      const graduated = prev.graduatedStageIds.includes(stageId)
+        ? prev.graduatedStageIds
+        : [...prev.graduatedStageIds, stageId];
+      const currentIdx = MASTERY_STAGES.findIndex((s) => s.id === stageId);
+      const nextStage = MASTERY_STAGES[currentIdx + 1];
+      return {
+        ...prev,
+        graduatedStageIds: graduated,
+        activeStageId: nextStage ? nextStage.id : prev.activeStageId,
+      };
+    });
+  }, []);
+
+  const setActiveSong = useCallback((songId: string, part?: 'rhythm' | 'solo') => {
+    setData((prev) => ({
+      ...prev,
+      activeSongId: songId,
+      activeSongPart: part ?? prev.activeSongPart,
+    }));
+  }, []);
+
+  const setRoutineLength = useCallback((routineLength: RoutineLength) => {
+    setData((prev) => ({ ...prev, routineLength }));
+  }, []);
+
+  const setMetronomeSound = useCallback((metronomeSound: MetronomeSound) => {
+    setData((prev) => ({ ...prev, metronomeSound }));
+  }, []);
+
+  const setStageBlockOverride = useCallback((exerciseId: string, patch: StageBlockOverride) => {
+    setData((prev) => ({
+      ...prev,
+      stageOverrides: {
+        ...prev.stageOverrides,
+        [exerciseId]: { ...prev.stageOverrides[exerciseId], ...patch },
+      },
+    }));
+  }, []);
+
+  const rememberExerciseBpm = useCallback((exerciseId: string, bpm: number) => {
+    setData((prev) => {
+      if (prev.lastBpmByExercise[exerciseId] === bpm) return prev;
+      return {
+        ...prev,
+        lastBpmByExercise: { ...prev.lastBpmByExercise, [exerciseId]: bpm },
+      };
+    });
+  }, []);
+
+  const logBpm = useCallback((exerciseId: string, bpm: number, subdivision: Subdivision, note?: string) => {
+    const entry: BpmLogEntry = {
+      id: makeId('bpm'),
+      exerciseId,
+      bpm,
+      subdivision,
+      dateIso: new Date().toISOString(),
+      note: note?.trim() || undefined,
+    };
+    setData((prev) => ({
+      ...prev,
+      lastBpmByExercise: { ...prev.lastBpmByExercise, [exerciseId]: bpm },
+      bpmLogs: [...prev.bpmLogs, entry],
+    }));
+    return entry;
+  }, []);
+
+  const recordSession = useCallback((record: Omit<SessionRecord, 'id' | 'dateIso'>) => {
+    const entry: SessionRecord = {
+      ...record,
+      id: makeId('sess'),
+      dateIso: new Date().toISOString(),
+    };
+    setData((prev) => ({ ...prev, sessions: [entry, ...prev.sessions] }));
+  }, []);
+
+  const updateSongProgress = useCallback((songId: string, patch: Partial<SongProgressState>) => {
+    setData((prev) => {
+      const existing = prev.songProgress[songId] ?? { rhythmStatus: 'not-started', soloStatus: 'not-started' };
+      return {
+        ...prev,
+        songProgress: {
+          ...prev.songProgress,
+          [songId]: { ...existing, ...patch },
+        },
+      };
+    });
+  }, []);
+
+  const upsertCustomWorkout = useCallback((workout: Workout) => {
+    const stamped: Workout = { ...workout, updatedAt: new Date().toISOString() };
+    setData((prev) => {
+      const exists = prev.customWorkouts.some((w) => w.id === stamped.id);
+      const customWorkouts = exists
+        ? prev.customWorkouts.map((w) => (w.id === stamped.id ? stamped : w))
+        : [stamped, ...prev.customWorkouts];
+      return { ...prev, customWorkouts };
+    });
+  }, []);
+
+  const deleteCustomWorkout = useCallback((workoutId: string) => {
+    setData((prev) => ({
+      ...prev,
+      customWorkouts: prev.customWorkouts.filter((w) => w.id !== workoutId),
+    }));
+  }, []);
+
+  const upsertTabSong = useCallback((song: UploadedTabSong) => {
+    const stamped: UploadedTabSong = { ...song, updatedAt: new Date().toISOString() };
+    setData((prev) => {
+      const exists = prev.tabSongs.some((s) => s.id === stamped.id);
+      const tabSongs = exists
+        ? prev.tabSongs.map((s) => (s.id === stamped.id ? stamped : s))
+        : [stamped, ...prev.tabSongs];
+      return { ...prev, tabSongs };
+    });
+  }, []);
+
+  const deleteTabSong = useCallback((songId: string) => {
+    setData((prev) => ({
+      ...prev,
+      tabSongs: prev.tabSongs.filter((s) => s.id !== songId),
+    }));
+  }, []);
+
+  const setPedalboard = useCallback((pedalboard: PedalboardConfig) => {
+    setData((prev) => ({ ...prev, pedalboard }));
+  }, []);
+
+  const setGeminiApiKey = useCallback((key: string) => {
+    setData((prev) => ({ ...prev, geminiApiKey: key.trim() || undefined }));
+  }, []);
+
+  const replaceAllData = useCallback((next: PracticeData) => {
+    setData(next);
+  }, []);
+
+  const resetAllData = useCallback(() => {
+    setData(createInitialPracticeData());
+  }, []);
+
+  const value = useMemo<PracticeContextValue>(
+    () => ({
+      data,
+      setActiveStage,
+      graduateStage,
+      setActiveSong,
+      setRoutineLength,
+      setMetronomeSound,
+      setStageBlockOverride,
+      rememberExerciseBpm,
+      logBpm,
+      recordSession,
+      updateSongProgress,
+      upsertCustomWorkout,
+      deleteCustomWorkout,
+      upsertTabSong,
+      deleteTabSong,
+      setPedalboard,
+      setGeminiApiKey,
+      replaceAllData,
+      resetAllData,
+    }),
+    [
+      data,
+      setActiveStage,
+      graduateStage,
+      setActiveSong,
+      setRoutineLength,
+      setMetronomeSound,
+      setStageBlockOverride,
+      rememberExerciseBpm,
+      logBpm,
+      recordSession,
+      updateSongProgress,
+      upsertCustomWorkout,
+      deleteCustomWorkout,
+      upsertTabSong,
+      deleteTabSong,
+      setPedalboard,
+      setGeminiApiKey,
+      replaceAllData,
+      resetAllData,
+    ],
+  );
+
+  return <PracticeContext.Provider value={value}>{children}</PracticeContext.Provider>;
+}

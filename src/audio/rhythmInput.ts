@@ -1,0 +1,315 @@
+import { getSharedAudioContext } from './audioContext';
+import { ONSET_WORKLET_SOURCE } from './onsetWorkletSource';
+
+export type InputChannelMode = 'auto' | 'ch1-2' | 'ch3-4';
+
+export interface RhythmInputSnapshot {
+  status: 'idle' | 'connecting' | 'connected' | 'error';
+  error: string | null;
+  devices: MediaDeviceInfo[];
+  selectedDeviceId: string;
+  threshold: number;
+  latencyMs: number;
+  detectedChannelCount: number;
+  channelMode: InputChannelMode;
+  engineMode: 'worklet' | 'analyser' | 'idle';
+  hardwareLatencyMs: number;
+  sampleRate: number;
+}
+
+export type RhythmFrameListener = (rms: number, peak: number, audioTime: number) => void;
+export type RhythmAttackListener = (compensatedAudioTime: number, strength: number, rawAudioTime: number) => void;
+
+const STORAGE_THRESHOLD = 'gt_rhythm_threshold';
+const STORAGE_LATENCY = 'gt_rhythm_latency_ms';
+const STORAGE_CHANNEL_MODE = 'gt_rhythm_channel_mode';
+
+function readNumber(key: string, fallback: number): number {
+  try {
+    const raw = window.localStorage.getItem(key);
+    const val = raw !== null ? Number(raw) : NaN;
+    return Number.isFinite(val) ? val : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function readChannelMode(): InputChannelMode {
+  try {
+    const raw = window.localStorage.getItem(STORAGE_CHANNEL_MODE);
+    if (raw === 'ch1-2' || raw === 'ch3-4') return raw;
+  } catch {
+    // Ignore storage read errors.
+  }
+  return 'auto';
+}
+
+function writeString(key: string, value: string): void {
+  try {
+    window.localStorage.setItem(key, value);
+  } catch {
+    // Storage failures fail gracefully.
+  }
+}
+
+function mapInputError(err: unknown): string {
+  if (!navigator.mediaDevices?.getUserMedia) {
+    return 'Audio input is not supported in this browser.';
+  }
+  const name = err instanceof Error ? err.name : '';
+  if (name === 'NotAllowedError' || name === 'SecurityError') {
+    return 'Microphone permission was blocked. Allow microphone access in browser settings.';
+  }
+  if (name === 'NotFoundError' || name === 'OverconstrainedError') {
+    return 'No microphone or audio interface detected.';
+  }
+  return 'Could not connect to the audio input.';
+}
+
+/**
+ * Low-latency guitar onset & envelope engine powered by AudioWorklet (128-sample / 2.67ms @ 48kHz),
+ * with multi-channel support for USB-C audio interfaces like Fractal AM4 (Ch 1-2 Wet / Ch 3-4 Dry DI).
+ */
+export class RhythmInputEngine {
+  private snapshot: RhythmInputSnapshot = {
+    status: 'idle',
+    error: null,
+    devices: [],
+    selectedDeviceId: '',
+    threshold: readNumber(STORAGE_THRESHOLD, 0.045),
+    latencyMs: readNumber(STORAGE_LATENCY, 25),
+    detectedChannelCount: 1,
+    channelMode: readChannelMode(),
+    engineMode: 'idle',
+    hardwareLatencyMs: 0,
+    sampleRate: 48000,
+  };
+
+  private stateListeners = new Set<() => void>();
+  private frameListeners = new Set<RhythmFrameListener>();
+  private attackListeners = new Set<RhythmAttackListener>();
+
+  private stream: MediaStream | null = null;
+  private source: MediaStreamAudioSourceNode | null = null;
+  private workletNode: AudioWorkletNode | null = null;
+  private silentGain: GainNode | null = null;
+  private fallbackAnalyser: AnalyserNode | null = null;
+  private rafId: number | null = null;
+  private workletLoadedCtx: WeakSet<AudioContext> = new WeakSet();
+  private minDebounceSec = 0.045;
+
+  public getSnapshot = (): RhythmInputSnapshot => this.snapshot;
+
+  public subscribe = (listener: () => void): (() => void) => {
+    this.stateListeners.add(listener);
+    return () => this.stateListeners.delete(listener);
+  };
+
+  public onFrame = (listener: RhythmFrameListener): (() => void) => {
+    this.frameListeners.add(listener);
+    return () => this.frameListeners.delete(listener);
+  };
+
+  public onAttack = (listener: RhythmAttackListener): (() => void) => {
+    this.attackListeners.add(listener);
+    return () => this.attackListeners.delete(listener);
+  };
+
+  public setMinDebounceSec(sec: number): void {
+    this.minDebounceSec = Math.max(0.028, Math.min(0.12, sec));
+    this.workletNode?.port.postMessage({ minDebounceSec: this.minDebounceSec });
+  }
+
+  public setThreshold(value: number): void {
+    const clamped = Math.max(0.01, Math.min(0.25, Math.round(value * 1000) / 1000));
+    writeString(STORAGE_THRESHOLD, String(clamped));
+    this.workletNode?.port.postMessage({ threshold: clamped });
+    this.update({ threshold: clamped });
+  }
+
+  public setLatencyMs(ms: number): void {
+    const clamped = Math.max(-80, Math.min(180, Math.round(ms)));
+    writeString(STORAGE_LATENCY, String(clamped));
+    this.update({ latencyMs: clamped });
+  }
+
+  public setChannelMode(mode: InputChannelMode): void {
+    writeString(STORAGE_CHANNEL_MODE, mode);
+    this.workletNode?.port.postMessage({ channelMode: mode });
+    this.update({ channelMode: mode });
+  }
+
+  public async connect(deviceId = this.snapshot.selectedDeviceId): Promise<void> {
+    if (this.snapshot.status === 'connecting') return;
+    const ctx = getSharedAudioContext();
+    if (ctx.state === 'suspended') void ctx.resume();
+
+    this.teardown();
+    this.update({ status: 'connecting', error: null });
+
+    try {
+      if (!navigator.mediaDevices?.getUserMedia) throw new Error('unsupported');
+      // Request up to 4 channels so USB-C interfaces like Fractal AM4 can expose Ch 3-4 Dry DI.
+      this.stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          ...(deviceId ? { deviceId: { ideal: deviceId } } : {}),
+          channelCount: { ideal: 4 },
+          echoCancellation: false,
+          autoGainControl: false,
+          noiseSuppression: false,
+        },
+      });
+
+      const devices = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'audioinput');
+      const trackSettings = this.stream.getAudioTracks()[0]?.getSettings();
+      const activeId = trackSettings?.deviceId ?? deviceId;
+      const detectedChannels = trackSettings?.channelCount ?? 1;
+      const hwLatencyMs = Math.round(((ctx.baseLatency ?? 0) + (ctx.outputLatency ?? 0)) * 1000);
+
+      this.source = ctx.createMediaStreamSource(this.stream);
+      const usedWorklet = await this.attachWorklet(ctx, detectedChannels);
+
+      if (!usedWorklet) {
+        this.attachFallbackAnalyser(ctx);
+      }
+
+      this.update({
+        status: 'connected',
+        devices,
+        selectedDeviceId: activeId,
+        detectedChannelCount: detectedChannels,
+        engineMode: usedWorklet ? 'worklet' : 'analyser',
+        hardwareLatencyMs: hwLatencyMs,
+        sampleRate: ctx.sampleRate,
+      });
+    } catch (err) {
+      this.teardown();
+      this.update({ status: 'error', error: mapInputError(err), engineMode: 'idle' });
+    }
+  }
+
+  public disconnect(): void {
+    this.teardown();
+    this.update({ status: 'idle', error: null, engineMode: 'idle' });
+  }
+
+  public selectDevice(deviceId: string): void {
+    this.update({ selectedDeviceId: deviceId });
+    if (this.snapshot.status === 'connected') {
+      void this.connect(deviceId);
+    }
+  }
+
+  private async attachWorklet(ctx: AudioContext, channelCount: number): Promise<boolean> {
+    if (!ctx.audioWorklet || !this.source) return false;
+    try {
+      if (!this.workletLoadedCtx.has(ctx)) {
+        const blob = new Blob([ONSET_WORKLET_SOURCE], { type: 'application/javascript' });
+        const url = URL.createObjectURL(blob);
+        try {
+          await ctx.audioWorklet.addModule(url);
+          this.workletLoadedCtx.add(ctx);
+        } finally {
+          URL.revokeObjectURL(url);
+        }
+      }
+
+      const node = new AudioWorkletNode(ctx, 'guitar-onset-processor', {
+        numberOfInputs: 1,
+        numberOfOutputs: 1,
+        channelCount: Math.max(1, channelCount),
+        channelCountMode: 'explicit',
+        channelInterpretation: 'discrete',
+      });
+
+      node.port.postMessage({
+        threshold: this.snapshot.threshold,
+        minDebounceSec: this.minDebounceSec,
+        channelMode: this.snapshot.channelMode,
+      });
+
+      node.port.onmessage = (event: MessageEvent) => {
+        const msg = event.data as
+          | { type: 'frame'; rms: number; peak: number; audioTime: number }
+          | { type: 'attack'; audioTime: number; strength: number };
+        if (!msg) return;
+        if (msg.type === 'frame') {
+          this.frameListeners.forEach((fn) => fn(msg.rms, msg.peak, msg.audioTime));
+        } else if (msg.type === 'attack') {
+          const compensated = msg.audioTime - this.snapshot.latencyMs / 1000;
+          this.attackListeners.forEach((fn) => fn(compensated, msg.strength, msg.audioTime));
+        }
+      };
+
+      // Connect through a zero-gain sink so Web Audio keeps pulling the worklet graph without monitoring feedback.
+      this.silentGain = ctx.createGain();
+      this.silentGain.gain.value = 0;
+      this.source.connect(node);
+      node.connect(this.silentGain);
+      this.silentGain.connect(ctx.destination);
+      this.workletNode = node;
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  private attachFallbackAnalyser(ctx: AudioContext): void {
+    if (!this.source) return;
+    this.fallbackAnalyser = ctx.createAnalyser();
+    this.fallbackAnalyser.fftSize = 1024;
+    this.source.connect(this.fallbackAnalyser);
+
+    const buf = new Float32Array(this.fallbackAnalyser.fftSize);
+    let prevRms = 0;
+    let lastAttack = -Infinity;
+
+    const tick = () => {
+      this.rafId = window.requestAnimationFrame(tick);
+      if (!this.fallbackAnalyser) return;
+      this.fallbackAnalyser.getFloatTimeDomainData(buf);
+      let sumSq = 0;
+      let peak = 0;
+      for (let i = 0; i < buf.length; i++) {
+        const s = buf[i] ?? 0;
+        if (Math.abs(s) > peak) peak = Math.abs(s);
+        sumSq += s * s;
+      }
+      const rms = Math.sqrt(sumSq / buf.length);
+      const now = ctx.currentTime;
+      this.frameListeners.forEach((fn) => fn(rms, peak, now));
+      if (rms >= this.snapshot.threshold && rms > prevRms * 1.35 && now - lastAttack >= this.minDebounceSec) {
+        lastAttack = now;
+        const compensated = now - this.snapshot.latencyMs / 1000;
+        this.attackListeners.forEach((fn) => fn(compensated, Math.min(1, rms * 4), now));
+      }
+      prevRms = rms;
+    };
+    tick();
+  }
+
+  private teardown(): void {
+    if (this.rafId !== null) {
+      window.cancelAnimationFrame(this.rafId);
+      this.rafId = null;
+    }
+    this.workletNode?.port.close();
+    this.workletNode?.disconnect();
+    this.workletNode = null;
+    this.silentGain?.disconnect();
+    this.silentGain = null;
+    this.fallbackAnalyser?.disconnect();
+    this.fallbackAnalyser = null;
+    this.source?.disconnect();
+    this.source = null;
+    this.stream?.getTracks().forEach((t) => t.stop());
+    this.stream = null;
+  }
+
+  private update(patch: Partial<RhythmInputSnapshot>): void {
+    this.snapshot = { ...this.snapshot, ...patch };
+    this.stateListeners.forEach((l) => l());
+  }
+}
+
+export const rhythmInput = new RhythmInputEngine();

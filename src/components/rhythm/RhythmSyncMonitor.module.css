@@ -1,0 +1,483 @@
+@layer components {
+  .wrapper {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-4);
+  }
+
+  .patternCard {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
+  }
+
+  .patternHeader {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: var(--space-4);
+  }
+
+  .badges {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+    margin-block-end: var(--space-2);
+  }
+
+  .patternTitle {
+    font-size: var(--text-xl);
+  }
+
+  .patternSub {
+    font-size: var(--text-sm);
+    color: var(--text-secondary);
+    margin-block-start: var(--space-1);
+    max-inline-size: 40rem;
+  }
+
+  .controlGrid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 21rem), 1fr));
+    gap: var(--space-4);
+  }
+
+  .controlCard {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-4);
+  }
+
+  .cardTop {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: var(--space-3);
+  }
+
+  .cardHeading {
+    font-size: var(--text-md);
+  }
+
+  .cardHint {
+    font-size: var(--text-xs);
+    color: var(--text-secondary);
+    margin-block-start: var(--space-1);
+  }
+
+  .errorBox {
+    padding: var(--space-3);
+    border-radius: var(--radius-sm);
+    background: var(--status-danger-soft);
+    border: 1px solid var(--status-danger);
+    color: var(--status-danger);
+    font-size: var(--text-xs);
+  }
+
+  .inlineField {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-3);
+    font-size: var(--text-xs);
+    color: var(--text-secondary);
+  }
+
+  .inlineField select {
+    flex: 1;
+    max-inline-size: 16rem;
+    background: var(--control-bg);
+    border: 1px solid var(--control-border);
+    border-radius: var(--control-radius);
+    padding-inline: var(--space-2);
+    font-size: var(--text-xs);
+  }
+
+  .meterWrap {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+  }
+
+  .channelMeters {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: var(--space-2);
+  }
+
+  .chMeterItem {
+    display: flex;
+    flex-direction: column;
+    gap: 0.2rem;
+    font-size: 0.6875rem;
+    color: var(--text-muted);
+  }
+
+  .chTrack {
+    block-size: 0.35rem;
+    border-radius: var(--radius-full);
+    background: var(--surface-sunken);
+    border: 1px solid var(--border-subtle);
+    overflow: hidden;
+  }
+
+  .chFill {
+    inline-size: 0%;
+    block-size: 100%;
+    background: var(--status-info);
+    transition: inline-size 45ms linear;
+  }
+
+  .meterLabelRow {
+    display: flex;
+    justify-content: space-between;
+    font-size: var(--text-xs);
+    color: var(--text-secondary);
+  }
+
+  .levelTrack {
+    position: relative;
+    inline-size: 100%;
+    block-size: 0.7rem;
+    border-radius: var(--radius-full);
+    background: var(--surface-sunken);
+    border: 1px solid var(--border-subtle);
+    overflow: hidden;
+  }
+
+  .levelFill {
+    inline-size: 0%;
+    block-size: 100%;
+    background: linear-gradient(90deg, var(--status-success), var(--accent-primary));
+    transition: inline-size 40ms linear;
+  }
+
+  .gateMarker {
+    position: absolute;
+    inset-block: 0;
+    inline-size: 2px;
+    background: var(--status-info);
+  }
+
+  .slidersRow {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr));
+    gap: var(--space-3);
+  }
+
+  .sliderField {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-1);
+    font-size: var(--text-xs);
+    color: var(--text-secondary);
+  }
+
+  .sliderTop {
+    display: flex;
+    justify-content: space-between;
+    gap: var(--space-2);
+  }
+
+  .calibrateRow {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-2);
+    padding-block-start: var(--space-2);
+    border-block-start: 1px solid var(--border-subtle);
+  }
+
+  .calHint {
+    font-size: var(--text-xs);
+    color: var(--text-muted);
+  }
+
+  .cycleCustomRow {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-3);
+  }
+
+  .cycleSelect {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-2);
+    font-size: var(--text-xs);
+    color: var(--text-secondary);
+  }
+
+  .cycleSelect select {
+    background: var(--control-bg);
+    border: 1px solid var(--control-border);
+    border-radius: var(--control-radius);
+    padding-inline: var(--space-2);
+    font-size: var(--text-xs);
+  }
+
+  .soundChips {
+    display: inline-flex;
+    gap: var(--space-1);
+  }
+
+  .soundChip {
+    padding-inline: var(--space-2);
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-subtle);
+    background: var(--surface-elevated);
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    font-weight: var(--weight-semibold);
+    color: var(--text-secondary);
+  }
+
+  .soundChipActive {
+    background: var(--accent-soft);
+    border-color: var(--accent-primary);
+    color: var(--accent-primary);
+  }
+
+  .bpmRow {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-2);
+  }
+
+  .nudgePair {
+    display: flex;
+    gap: var(--space-1);
+  }
+
+  .nudgeBtn {
+    min-inline-size: 2.65rem;
+    min-block-size: 2.65rem;
+    border-radius: var(--radius-sm);
+    background: var(--surface-elevated);
+    border: 1px solid var(--border-strong);
+    font-family: var(--font-mono);
+    font-weight: var(--weight-bold);
+    font-size: var(--text-sm);
+  }
+
+  .nudgeBtn:hover {
+    border-color: var(--accent-primary);
+    color: var(--accent-primary);
+  }
+
+  .bpmReadout {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    line-height: 1;
+  }
+
+  .bpmDigits {
+    font-size: var(--text-2xl);
+    font-weight: var(--weight-extrabold);
+  }
+
+  .bpmUnit {
+    font-family: var(--font-mono);
+    font-size: 0.7rem;
+    letter-spacing: 0.12em;
+    color: var(--text-muted);
+    margin-block-start: var(--space-1);
+  }
+
+  .transportRow {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+  }
+
+  .startBtn {
+    flex: 1 1 9rem;
+  }
+
+  .scopeCard,
+  .telemetryCard {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-4);
+  }
+
+  .scopeHeader,
+  .telemetryHeader {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: var(--space-3);
+  }
+
+  .legendRow {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-3);
+    font-size: var(--text-xs);
+    color: var(--text-secondary);
+  }
+
+  .legendItem {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-1);
+  }
+
+  .dot {
+    inline-size: 0.6rem;
+    block-size: 0.6rem;
+    border-radius: var(--radius-full);
+  }
+
+  .dotTight { background: var(--status-success); }
+  .dotClose { background: var(--accent-primary); }
+  .dotOff { background: var(--status-danger); }
+
+  .canvasWrap {
+    content-visibility: auto;
+    contain-intrinsic-size: auto none auto 220px;
+    inline-size: 100%;
+    border-radius: var(--radius-md);
+    overflow: hidden;
+    border: 1px solid var(--border-strong);
+  }
+
+  .canvas {
+    display: block;
+    inline-size: 100%;
+    block-size: 13.5rem;
+  }
+
+  .stepGrid {
+    display: grid;
+    grid-template-columns: repeat(16, minmax(0, 1fr));
+    gap: 0.25rem;
+  }
+
+  .slotCell {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    block-size: 2.2rem;
+    border-radius: var(--radius-xs);
+    font-size: var(--text-xs);
+    font-weight: var(--weight-bold);
+    border: 1px solid var(--border-subtle);
+    transition: background-color 60ms linear, border-color 60ms linear;
+  }
+
+  .slotBeatStart {
+    border-inline-start: 2px solid var(--accent-primary);
+  }
+
+  .slotTarget {
+    background: var(--surface-elevated);
+    color: var(--text-primary);
+  }
+
+  .slotRest {
+    background: var(--surface-sunken);
+    color: var(--text-muted);
+    opacity: 0.55;
+  }
+
+  .slotNow {
+    outline: 2px solid var(--text-primary);
+    outline-offset: 1px;
+  }
+
+  .grade_tight {
+    background: var(--status-success-soft);
+    border-color: var(--status-success);
+    color: var(--status-success);
+  }
+
+  .grade_close {
+    background: var(--accent-soft);
+    border-color: var(--accent-primary);
+    color: var(--accent-primary);
+  }
+
+  .grade_off {
+    background: var(--status-danger-soft);
+    border-color: var(--status-danger);
+    color: var(--status-danger);
+  }
+
+  .biasBarWrap {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+  }
+
+  .biasLabels {
+    display: flex;
+    justify-content: space-between;
+    font-size: var(--text-xs);
+    color: var(--text-secondary);
+  }
+
+  .biasTrack {
+    position: relative;
+    block-size: 1rem;
+    border-radius: var(--radius-full);
+    background: var(--surface-sunken);
+    border: 1px solid var(--border-strong);
+  }
+
+  .biasCenter {
+    position: absolute;
+    inset-block: 0;
+    inset-inline-start: 50%;
+    inline-size: 2px;
+    background: var(--status-success);
+    transform: translateX(-50%);
+  }
+
+  .biasNeedle {
+    position: absolute;
+    inset-block: 2px;
+    inline-size: 8px;
+    border-radius: var(--radius-full);
+    background: var(--accent-primary);
+    transform: translateX(-50%);
+    transition: inset-inline-start 120ms var(--ease-standard);
+  }
+
+  .metricsGrid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(8.5rem, 1fr));
+    gap: var(--space-3);
+  }
+
+  .metricBox {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-1);
+    padding: var(--space-3);
+    border-radius: var(--radius-sm);
+    background: var(--surface-elevated);
+    border: 1px solid var(--border-subtle);
+  }
+
+  .metricLabel {
+    font-size: var(--text-xs);
+    color: var(--text-secondary);
+  }
+
+  .metricVal {
+    font-size: var(--text-lg);
+    font-weight: var(--weight-extrabold);
+  }
+
+  @media (max-width: 600px) {
+    .stepGrid {
+      grid-template-columns: repeat(8, minmax(0, 1fr));
+    }
+  }
+}

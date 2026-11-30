@@ -1,0 +1,215 @@
+@layer components {
+  .deck {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-4);
+    padding: var(--space-5);
+    border-radius: var(--card-radius);
+    background: var(--surface-panel);
+    border: 1px solid var(--border-subtle);
+  }
+
+  .headerRow {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-3);
+  }
+
+  .ledStrip {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+  }
+
+  .led {
+    inline-size: 0.75rem;
+    block-size: 0.75rem;
+    border-radius: var(--radius-full);
+    background: var(--led-idle);
+    transition: background-color 60ms linear, transform 60ms linear;
+  }
+
+  .ledAccent {
+    background: var(--led-accent);
+    transform: scale(1.25);
+    box-shadow: 0 0 10px var(--led-accent);
+  }
+
+  .ledBeat {
+    background: var(--led-beat);
+    transform: scale(1.18);
+    box-shadow: 0 0 10px var(--led-beat);
+  }
+
+  .subDot {
+    inline-size: 0.45rem;
+    block-size: 0.45rem;
+    border-radius: var(--radius-full);
+    background: var(--led-idle);
+    margin-inline-start: var(--space-1);
+  }
+
+  .ledSub {
+    background: var(--led-sub);
+  }
+
+  .metaReadout {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2);
+    font-size: var(--text-xs);
+    color: var(--text-secondary);
+  }
+
+  .pbChip,
+  .goalChip {
+    padding: 0.15rem var(--space-2);
+    border-radius: var(--radius-full);
+    font-family: var(--font-mono);
+    font-weight: var(--weight-semibold);
+  }
+
+  .pbChip {
+    background: var(--status-success-soft);
+    color: var(--status-success);
+  }
+
+  .goalChip {
+    background: var(--accent-soft);
+    color: var(--accent-primary);
+  }
+
+  .bpmRow {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-3);
+  }
+
+  .nudgeGroup {
+    display: flex;
+    gap: var(--space-2);
+  }
+
+  .nudgeBtn {
+    min-inline-size: 2.85rem;
+    min-block-size: 2.85rem;
+    border-radius: var(--radius-sm);
+    background: var(--surface-elevated);
+    border: 1px solid var(--border-strong);
+    font-family: var(--font-mono);
+    font-weight: var(--weight-bold);
+    font-size: var(--text-sm);
+    color: var(--text-primary);
+  }
+
+  .nudgeBtn:hover {
+    border-color: var(--accent-primary);
+    color: var(--accent-primary);
+  }
+
+  .bpmDisplay {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    line-height: 1;
+  }
+
+  .bpmNumber {
+    font-size: var(--text-display);
+    font-weight: var(--weight-extrabold);
+    letter-spacing: -0.04em;
+    color: var(--text-primary);
+  }
+
+  .bpmUnit {
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    letter-spacing: 0.14em;
+    color: var(--text-muted);
+    margin-block-start: var(--space-1);
+  }
+
+  .slider {
+    inline-size: 100%;
+    cursor: pointer;
+  }
+
+  .actionsRow {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+  }
+
+  .playBtn {
+    flex: 1 1 10rem;
+  }
+
+  .configRow {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-3);
+    padding-block-start: var(--space-3);
+    border-block-start: 1px solid var(--border-subtle);
+  }
+
+  .rightConfig {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2);
+  }
+
+  .chipGroup {
+    display: inline-flex;
+    flex-wrap: wrap;
+    gap: var(--space-1);
+  }
+
+  .chip {
+    padding-inline: var(--space-2);
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-subtle);
+    background: var(--surface-elevated);
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    font-weight: var(--weight-semibold);
+    color: var(--text-secondary);
+  }
+
+  .chipActive {
+    background: var(--accent-soft);
+    border-color: var(--accent-primary);
+    color: var(--accent-primary);
+  }
+
+  .meterSelect select {
+    background: var(--surface-elevated);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-sm);
+    padding-inline: var(--space-2);
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    font-weight: var(--weight-semibold);
+  }
+
+  @media (max-width: 520px) {
+    .bpmRow {
+      flex-direction: column;
+    }
+
+    .nudgeGroup {
+      inline-size: 100%;
+      justify-content: center;
+    }
+
+    .nudgeBtn {
+      flex: 1;
+    }
+  }
+}

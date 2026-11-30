@@ -1,0 +1,150 @@
+import { useEffect, useState, useSyncExternalStore } from 'react';
+import { NOTES, STANDARD_STRINGS } from '../../domain/music';
+import { tunerEngine } from '../../audio/tunerEngine';
+import { Button, Card } from '../ui/Primitives';
+import styles from './ChromaticTuner.module.css';
+
+const IN_TUNE_CENTS = 5;
+const HOLD_MS = 1100;
+
+/** Precision Standard-E Chromatic Tuner powered by Pitchy Web Audio detection. */
+export function ChromaticTuner() {
+  const snap = useSyncExternalStore(tunerEngine.subscribe, tunerEngine.getSnapshot);
+  const [smoothed, setSmoothed] = useState({ midi: null as number | null, cents: 0, hz: 0, live: false });
+
+  useEffect(() => {
+    let rafId = 0;
+    let avgCents = 0;
+    let held = tunerEngine.getSnapshot().pitch;
+    let heldAt = 0;
+
+    const tick = () => {
+      rafId = window.requestAnimationFrame(tick);
+      const livePitch = tunerEngine.getSnapshot().pitch;
+      const now = performance.now();
+      if (livePitch) {
+        held = livePitch;
+        heldAt = now;
+      } else if (held && now - heldAt > HOLD_MS) {
+        held = null;
+      }
+
+      const target = livePitch ? livePitch.cents : held ? avgCents : 0;
+      avgCents = avgCents * 0.8 + target * 0.2;
+      const rounded = Math.round(avgCents * 10) / 10;
+
+      setSmoothed((prev) => {
+        const nextMidi = held ? held.midiNote : null;
+        const nextLive = Boolean(livePitch);
+        const nextHz = held ? Math.round(held.frequency * 10) / 10 : 0;
+        if (prev.midi === nextMidi && prev.cents === rounded && prev.live === nextLive && prev.hz === nextHz) {
+          return prev;
+        }
+        return { midi: nextMidi, cents: rounded, hz: nextHz, live: nextLive };
+      });
+    };
+
+    tick();
+    return () => window.cancelAnimationFrame(rafId);
+  }, []);
+
+  const isConnected = snap.status === 'connected';
+  const hasNote = smoothed.midi !== null;
+  const inTune = hasNote && Math.abs(smoothed.cents) <= IN_TUNE_CENTS;
+  const tone = !hasNote ? 'idle' : inTune ? 'good' : Math.abs(smoothed.cents) <= 15 ? 'close' : 'off';
+
+  const statusText = !isConnected
+    ? 'Enable microphone or audio interface to tune'
+    : !hasNote
+      ? 'Pluck an open string (Standard E)'
+      : inTune
+        ? 'In Tune'
+        : smoothed.cents > 0
+          ? 'Sharp — tune down'
+          : 'Flat — tune up';
+
+  const closestIndex = hasNote
+    ? STANDARD_STRINGS.reduce(
+        (best, str, idx) => {
+          const diff = Math.abs((smoothed.midi ?? 0) - str.midi);
+          return diff < best.diff && diff <= 3 ? { idx, diff } : best;
+        },
+        { idx: -1, diff: Infinity },
+      ).idx
+    : -1;
+
+  const gaugePercent = 50 + Math.max(-50, Math.min(50, smoothed.cents));
+
+  return (
+    <Card className={styles.tunerCard}>
+      <div className={styles.topRow}>
+        <div>
+          <h2 className={styles.title}>Chromatic Tuner</h2>
+          <p className={styles.subtitle}>Standard E (E2 · A2 · D3 · G3 · B3 · E4) · A4 = 440 Hz</p>
+        </div>
+
+        <div className={styles.connControls}>
+          {snap.devices.length > 1 && (
+            <select
+              className={styles.deviceSelect}
+              value={snap.selectedDeviceId}
+              onChange={(e) => tunerEngine.selectDevice(e.target.value)}
+              aria-label="Audio input device"
+            >
+              {snap.devices.map((d, i) => (
+                <option key={d.deviceId || i} value={d.deviceId}>
+                  {d.label || `Audio Input ${i + 1}`}
+                </option>
+              ))}
+            </select>
+          )}
+          <Button
+            variant={isConnected ? 'secondary' : 'primary'}
+            icon={isConnected ? 'mic_off' : 'mic'}
+            onClick={() => (isConnected ? tunerEngine.disconnect() : void tunerEngine.connect())}
+          >
+            {snap.status === 'connecting' ? 'Connecting…' : isConnected ? 'Disconnect' : 'Enable Mic'}
+          </Button>
+        </div>
+      </div>
+
+      {snap.error && (
+        <div className={styles.errorBanner} role="alert">
+          {snap.error}
+        </div>
+      )}
+
+      <div className={styles.readoutBox} data-tone={tone}>
+        <div className={`${styles.noteRow} mono-tabular ${smoothed.live ? '' : styles.noteHeld}`}>
+          <span className={styles.noteName}>{hasNote ? NOTES[smoothed.midi! % 12] : '—'}</span>
+          {hasNote && <span className={styles.octave}>{Math.floor(smoothed.midi! / 12) - 1}</span>}
+        </div>
+
+        <div className={styles.meterTrack} aria-hidden="true">
+          <div className={styles.centerTick} />
+          <div className={styles.inTuneZone} />
+          <div className={styles.needle} style={{ insetInlineStart: `${gaugePercent}%` }} />
+        </div>
+
+        <div className={styles.statusRow} aria-live="polite">
+          <span className={styles.statusLabel}>{statusText}</span>
+          {hasNote && (
+            <span className={`${styles.centsDetail} mono-tabular`}>
+              {smoothed.cents > 0 ? '+' : ''}
+              {Math.round(smoothed.cents)}¢ · {smoothed.hz.toFixed(1)} Hz
+            </span>
+          )}
+        </div>
+      </div>
+
+      <div className={styles.stringsGrid}>
+        {STANDARD_STRINGS.map((str, idx) => (
+          <div key={str.label} className={`${styles.stringPill} ${closestIndex === idx ? styles.stringActive : ''}`}>
+            <span className={`${styles.stringNote} mono-tabular`}>{str.note}</span>
+            <span className={styles.stringMeta}>{str.name}</span>
+          </div>
+        ))}
+      </div>
+    </Card>
+  );
+}

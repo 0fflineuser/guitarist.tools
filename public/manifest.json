@@ -1,11 +1,11 @@
 {
   "name": "guitarist.tools",
   "short_name": "Guitarist",
-  "description": "Practice tools for guitarists: CAGED fretboard trainer, tuner, metronome, rhythm, legato and blues coaching.",
+  "description": "Focused Metal & Blues guitar practice studio: mastery curriculum, routine builder, CAGED fretboard, metronome, and chromatic tuner.",
   "start_url": ".",
   "display": "standalone",
-  "background_color": "#000000",
-  "theme_color": "#000000",
+  "background_color": "#0d0e11",
+  "theme_color": "#0d0e11",
   "icons": [
     {
       "src": "icon-192.png",

@@ -1,0 +1,192 @@
+import type { UploadedTabSong } from './tabModel';
+import type { PedalboardConfig } from './pedalboard';
+
+export type CagedShape = 'C' | 'A' | 'G' | 'E' | 'D';
+
+export type ScaleType =
+  | 'minor'
+  | 'major'
+  | 'minor-pentatonic'
+  | 'major-pentatonic'
+  | 'blues'
+  | 'dorian'
+  | 'harmonic-minor';
+
+export type Subdivision = 1 | 2 | 3 | 4;
+
+export type MetronomeSound = 'woodblock' | 'synth' | 'cowbell';
+
+export type ExerciseCategory =
+  | 'scale-caged'
+  | 'gallop'
+  | 'legato'
+  | 'bends'
+  | 'picking'
+  | 'rhythm'
+  | 'song-rhythm'
+  | 'song-solo'
+  | 'custom';
+
+export type CompletionMode = 'timer' | 'caged-stepper';
+
+export type SongStatus = 'not-started' | 'learning' | 'mastered';
+
+export type SongTrack = 'metal' | 'blues';
+
+export type RoutineLength = 'quick' | 'full';
+
+export type ThemePreference = 'system' | 'light' | 'dark';
+
+export interface CagedConfig {
+  keyIndex: number; // 0 = C ... 11 = B
+  scaleType: ScaleType;
+  shapes: CagedShape[];
+  showPentatonic: boolean;
+  showChord: boolean;
+  showBluesNote: boolean;
+}
+
+export interface ResourceLink {
+  label: string;
+  url: string;
+}
+
+/** A reusable exercise in the built-in catalog or technique library. */
+export interface ExerciseTemplate {
+  id: string;
+  title: string;
+  subtitle: string;
+  category: ExerciseCategory;
+  mode: CompletionMode;
+  defaultDurationMin: number;
+  quickDurationMin: number;
+  defaultBpm: number;
+  subdivision: Subdivision;
+  beatsPerBar: number;
+  graduationBpm?: number;
+  graduationNote?: string;
+  caged?: CagedConfig;
+  cues: string[];
+  tab?: string;
+  links?: ResourceLink[];
+}
+
+/** One configurable block inside a runnable workout or custom routine. */
+export interface WorkoutBlock {
+  id: string;
+  exerciseId: string;
+  title: string;
+  subtitle?: string;
+  category: ExerciseCategory;
+  mode: CompletionMode;
+  durationMin: number;
+  defaultBpm: number;
+  subdivision: Subdivision;
+  beatsPerBar: number;
+  graduationBpm?: number;
+  caged?: CagedConfig;
+  cues: string[];
+  tab?: string;
+  notes?: string;
+  links?: ResourceLink[];
+  songId?: string;
+  songPart?: 'rhythm' | 'solo';
+}
+
+export interface Workout {
+  id: string;
+  name: string;
+  description: string;
+  isBuiltIn?: boolean;
+  isPinned?: boolean;
+  blocks: WorkoutBlock[];
+  updatedAt: string;
+}
+
+export interface MasteryStage {
+  id: string;
+  stageNumber: 1 | 2 | 3 | 4;
+  title: string;
+  tagline: string;
+  focusSummary: string;
+  warmupExerciseId: string;
+  /** Strictly at most 3 focused techniques practiced every day until graduation. */
+  techniqueIds: [string, string, string];
+  songPhaseLabel: string;
+}
+
+export interface SongSectionMeta {
+  targetBpm: number;
+  subdivision: Subdivision;
+  focus: string;
+  cues: string[];
+}
+
+export interface SongItem {
+  id: string;
+  order: number;
+  track: SongTrack;
+  tier: string;
+  title: string;
+  artist: string;
+  bpm: number;
+  keyIndex: number;
+  scaleType: ScaleType;
+  rhythm: SongSectionMeta;
+  solo: SongSectionMeta;
+  defaultRhythmStatus: SongStatus;
+  defaultSoloStatus: SongStatus;
+  ugSearchUrl: string;
+  songsterrSearchUrl: string;
+}
+
+export interface SongProgressState {
+  rhythmStatus: SongStatus;
+  soloStatus: SongStatus;
+  rhythmTab?: string;
+  soloTab?: string;
+  notes?: string;
+}
+
+export interface BpmLogEntry {
+  id: string;
+  exerciseId: string;
+  bpm: number;
+  subdivision: Subdivision;
+  dateIso: string;
+  note?: string;
+}
+
+export interface SessionRecord {
+  id: string;
+  workoutId: string;
+  workoutName: string;
+  dateIso: string;
+  durationSec: number;
+  completedBlockIds: string[];
+}
+
+export interface StageBlockOverride {
+  durationMin?: number;
+  defaultBpm?: number;
+  subdivision?: Subdivision;
+}
+
+export interface PracticeData {
+  version: 2;
+  activeStageId: string;
+  graduatedStageIds: string[];
+  activeSongId: string;
+  activeSongPart: 'rhythm' | 'solo';
+  routineLength: RoutineLength;
+  songProgress: Record<string, SongProgressState>;
+  stageOverrides: Record<string, StageBlockOverride>;
+  lastBpmByExercise: Record<string, number>;
+  bpmLogs: BpmLogEntry[];
+  sessions: SessionRecord[];
+  customWorkouts: Workout[];
+  tabSongs: UploadedTabSong[];
+  pedalboard: PedalboardConfig;
+  geminiApiKey?: string;
+  metronomeSound: MetronomeSound;
+}

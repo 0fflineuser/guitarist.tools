@@ -1,0 +1,327 @@
+@layer components {
+  .page {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-5);
+  }
+
+  .header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: var(--space-4);
+  }
+
+  .kicker {
+    display: inline-block;
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: var(--accent-primary);
+    margin-block-end: var(--space-1);
+  }
+
+  .title {
+    font-size: var(--text-2xl);
+  }
+
+  .subtitle {
+    color: var(--text-secondary);
+    max-inline-size: 46rem;
+    margin-block-start: var(--space-2);
+  }
+
+  .savedStrip {
+    display: flex;
+    gap: var(--space-2);
+    overflow-x: auto;
+    padding-block-end: var(--space-1);
+  }
+
+  .savedTab {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0.15rem;
+    padding: var(--space-2) var(--space-4);
+    border-radius: var(--radius-md);
+    border: 1px solid var(--border-subtle);
+    background: var(--surface-panel);
+    white-space: nowrap;
+  }
+
+  .savedTabActive {
+    border-color: var(--accent-primary);
+    background: var(--accent-soft);
+  }
+
+  .savedName {
+    font-size: var(--text-sm);
+    font-weight: var(--weight-bold);
+  }
+
+  .savedMeta {
+    font-size: var(--text-xs);
+    color: var(--text-secondary);
+  }
+
+  .builderLayout {
+    display: grid;
+    grid-template-columns: minmax(0, 1.35fr) minmax(0, 0.95fr);
+    gap: var(--space-4);
+    align-items: start;
+  }
+
+  @media (max-width: 980px) {
+    .builderLayout {
+      grid-template-columns: 1fr;
+    }
+  }
+
+  .canvasCard,
+  .paletteCard {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-4);
+  }
+
+  .canvasHeader {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: var(--space-3);
+  }
+
+  .nameInputs {
+    flex: 1 1 14rem;
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+  }
+
+  .titleInput {
+    font-size: var(--text-lg);
+    font-weight: var(--weight-bold);
+    background: var(--surface-sunken);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-sm);
+    padding: var(--space-2) var(--space-3);
+  }
+
+  .descInput {
+    font-size: var(--text-xs);
+    color: var(--text-secondary);
+    background: var(--surface-sunken);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-sm);
+    padding: var(--space-1) var(--space-3);
+  }
+
+  .canvasActions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+  }
+
+  .dropZone {
+    min-block-size: 14rem;
+    border-radius: var(--radius-md);
+    border: 1px dashed var(--border-strong);
+    padding: var(--space-3);
+    background: var(--surface-sunken);
+    transition: border-color var(--duration-fast) var(--ease-standard),
+      background-color var(--duration-fast) var(--ease-standard);
+  }
+
+  .dropZoneActive {
+    border-color: var(--accent-primary);
+    background: var(--accent-soft);
+  }
+
+  .emptyDrop {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: var(--space-3);
+    min-block-size: 10rem;
+    text-align: center;
+    font-size: var(--text-sm);
+    color: var(--text-secondary);
+    padding: var(--space-4);
+  }
+
+  .blockList {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+  }
+
+  .blockItem {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-3);
+    padding: var(--space-3);
+    border-radius: var(--radius-sm);
+    background: var(--surface-panel);
+    border: 1px solid var(--border-subtle);
+    transition: border-color var(--duration-fast) var(--ease-standard), opacity var(--duration-fast);
+  }
+
+  .dragging {
+    opacity: 0.45;
+  }
+
+  .dropHighlight {
+    border-color: var(--accent-primary);
+    box-shadow: 0 -2px 0 0 var(--accent-primary);
+  }
+
+  .dragHandle {
+    display: inline-flex;
+    align-items: center;
+    color: var(--text-muted);
+    cursor: grab;
+  }
+
+  .blkInfo {
+    flex: 1 1 12rem;
+    min-inline-size: 0;
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+  }
+
+  .blkTitleRow {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2);
+  }
+
+  .blkTitle {
+    font-weight: var(--weight-bold);
+    font-size: var(--text-sm);
+  }
+
+  .blkQuickRow {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-3);
+  }
+
+  .miniInput {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-1);
+    font-size: var(--text-xs);
+    color: var(--text-secondary);
+  }
+
+  .miniInput input {
+    inline-size: 4rem;
+    text-align: center;
+    font-family: var(--font-mono);
+    font-weight: var(--weight-semibold);
+    font-size: var(--text-xs);
+    background: var(--surface-elevated);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-xs);
+    padding-inline: var(--space-1);
+  }
+
+  .blkActions {
+    display: flex;
+    align-items: center;
+    gap: var(--space-1);
+  }
+
+  .iconAction {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    inline-size: var(--target-size);
+    block-size: var(--target-size);
+    border-radius: var(--radius-sm);
+    color: var(--text-secondary);
+  }
+
+  .iconAction:hover:not(:disabled) {
+    background: var(--surface-elevated);
+    color: var(--text-primary);
+  }
+
+  .canvasFooter {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-2);
+  }
+
+  .autoSaveHint {
+    font-size: var(--text-xs);
+    color: var(--text-muted);
+  }
+
+  .paletteHeader {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-2);
+  }
+
+  .paletteTitle {
+    font-size: var(--text-lg);
+  }
+
+  .paletteHint {
+    font-size: var(--text-xs);
+    color: var(--text-secondary);
+  }
+
+  .paletteList {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+    max-block-size: 36rem;
+    overflow-y: auto;
+  }
+
+  .paletteItem {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-2);
+    padding: var(--space-2) var(--space-3);
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-subtle);
+    background: var(--surface-elevated);
+    cursor: grab;
+  }
+
+  .paletteInfo {
+    min-inline-size: 0;
+  }
+
+  .paletteName {
+    font-size: var(--text-sm);
+    font-weight: var(--weight-semibold);
+  }
+
+  .paletteMeta {
+    font-size: var(--text-xs);
+    color: var(--text-secondary);
+  }
+
+  .songAddBtns {
+    display: flex;
+    gap: var(--space-1);
+    flex-shrink: 0;
+  }
+}

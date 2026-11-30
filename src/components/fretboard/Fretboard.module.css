@@ -1,0 +1,210 @@
+@layer components {
+  .scroller {
+    inline-size: 100%;
+    overflow-x: auto;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--border-subtle);
+    background: var(--fretboard-wood);
+    padding: var(--space-3) var(--space-2) var(--space-2);
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .boardFrame {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+  }
+
+  .board {
+    position: relative;
+    block-size: 11.5rem;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+  }
+
+  .fretsLayer {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    pointer-events: none;
+  }
+
+  .fretSlot {
+    flex: 1;
+    border-inline-end: 1.5px solid var(--fretboard-wire);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    position: relative;
+  }
+
+  .nutSlot {
+    flex: 0 0 2.75rem;
+    border-inline-end: 4px solid var(--fretboard-nut);
+    background: var(--surface-sunken);
+  }
+
+  .inlayDot {
+    inline-size: 0.65rem;
+    block-size: 0.65rem;
+    border-radius: var(--radius-full);
+    background: var(--fretboard-inlay);
+  }
+
+  .doubleDot {
+    display: flex;
+    flex-direction: column;
+    gap: 3.5rem;
+  }
+
+  .stringsLayer {
+    position: relative;
+    z-index: 1;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    block-size: 100%;
+    padding-block: var(--space-2);
+  }
+
+  .stringRow {
+    position: relative;
+    display: flex;
+    align-items: center;
+    flex: 1;
+  }
+
+  .stringLine {
+    position: absolute;
+    inset-inline: 0;
+    background: var(--fretboard-string);
+    opacity: 0.65;
+    pointer-events: none;
+  }
+
+  .gauge_0 { block-size: 1px; }
+  .gauge_1 { block-size: 1.3px; }
+  .gauge_2 { block-size: 1.7px; }
+  .gauge_3 { block-size: 2.1px; }
+  .gauge_4 { block-size: 2.5px; }
+  .gauge_5 { block-size: 3px; }
+
+  .cell {
+    flex: 1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    position: relative;
+    z-index: 2;
+  }
+
+  .openCell {
+    flex: 0 0 2.75rem;
+  }
+
+  .openLabel {
+    font-family: var(--font-mono);
+    font-size: 0.7rem;
+    color: var(--text-muted);
+    background: var(--fretboard-wood);
+    padding-inline: 0.25rem;
+  }
+
+  .noteDot {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    inline-size: 1.65rem;
+    block-size: 1.65rem;
+    border-radius: var(--radius-full);
+    font-family: var(--font-mono);
+    font-size: 0.7rem;
+    font-weight: var(--weight-bold);
+    transition: transform var(--duration-fast) var(--ease-standard);
+  }
+
+  .var_root {
+    background: var(--fretboard-root-bg);
+    color: var(--fretboard-root-text);
+    box-shadow: 0 0 0 2px var(--accent-soft);
+  }
+
+  .var_scale {
+    background: var(--fretboard-scale-bg);
+    color: var(--text-primary);
+    border: 1px solid var(--border-strong);
+  }
+
+  .var_blue {
+    background: var(--fretboard-blue-bg);
+    color: var(--fretboard-blue-text);
+  }
+
+  .pentatonic {
+    box-shadow: 0 0 0 2px var(--accent-primary);
+  }
+
+  .chordTone {
+    outline: 2px solid var(--fretboard-chord-ring);
+    outline-offset: 2px;
+  }
+
+  .noteHit {
+    background: var(--status-success);
+    color: var(--accent-contrast);
+    border-color: var(--status-success);
+  }
+
+  .noteWrong {
+    background: var(--status-danger);
+    color: var(--accent-contrast);
+    border-color: var(--status-danger);
+  }
+
+  .liveHalo {
+    position: absolute;
+    inline-size: 2.35rem;
+    block-size: 2.35rem;
+    border-radius: var(--radius-full);
+    border: 2.5px solid var(--status-info);
+    box-shadow: 0 0 12px var(--status-info);
+    pointer-events: none;
+  }
+
+  .fretNumbers {
+    display: flex;
+    font-size: 0.7rem;
+    color: var(--text-muted);
+  }
+
+  .fretNum {
+    flex: 1;
+    text-align: center;
+  }
+
+  .openNum {
+    flex: 0 0 2.75rem;
+  }
+
+  .legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-4);
+    font-size: var(--text-xs);
+    color: var(--text-secondary);
+  }
+
+  .legendItem {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-2);
+  }
+
+  .swatch {
+    display: inline-block;
+    inline-size: 0.85rem;
+    block-size: 0.85rem;
+    border-radius: var(--radius-full);
+  }
+}

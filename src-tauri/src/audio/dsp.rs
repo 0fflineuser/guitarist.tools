@@ -1,0 +1,335 @@
+use std::f32::consts::TAU;
+
+/// Channel selector for multi-channel USB-C audio interfaces like Fractal AM4.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChannelSelect {
+    Auto,
+    Ch12,
+    Ch34,
+    Single(usize),
+}
+
+impl ChannelSelect {
+    /// Extracts the active audio sample without halving mono DI signals when the paired channel is silent.
+    pub fn extract(&self, frame: &[f32]) -> f32 {
+        let len = frame.len();
+        if len == 0 {
+            return 0.0;
+        }
+        match *self {
+            Self::Ch34 if len >= 4 => pick_stronger(frame[2], frame[3]),
+            Self::Ch34 if len >= 3 => frame[2],
+            Self::Ch12 if len >= 2 => pick_stronger(frame[0], frame[1]),
+            Self::Single(idx) if idx < len => frame[idx],
+            _ => frame[0],
+        }
+    }
+}
+
+#[inline]
+fn pick_stronger(a: f32, b: f32) -> f32 {
+    if a.abs() >= b.abs() {
+        a
+    } else {
+        b
+    }
+}
+
+/// Real-time, zero-allocation pick-attack onset detector tuned for rapid metal gallops.
+/// Uses a cascaded 2nd-order high-pass filter (~1.4 kHz) to reject ringing 82 Hz low-E sustain
+/// so rapid 16th-note down-up gallop pairs register cleanly even when the upstroke is softer.
+pub struct OnsetDetector {
+    sample_rate: f64,
+    hp1_prev_x: f32,
+    hp1_prev_y: f32,
+    hp2_prev_x: f32,
+    hp2_prev_y: f32,
+    fast_env: f32,
+    slow_env: f32,
+    peak_since_attack: f32,
+    armed: bool,
+    sample_counter: u64,
+    last_attack_sample: i64,
+}
+
+impl OnsetDetector {
+    pub fn new(sample_rate: f64) -> Self {
+        Self {
+            sample_rate: sample_rate.max(8000.0),
+            hp1_prev_x: 0.0,
+            hp1_prev_y: 0.0,
+            hp2_prev_x: 0.0,
+            hp2_prev_y: 0.0,
+            fast_env: 0.0,
+            slow_env: 0.0,
+            peak_since_attack: 0.0,
+            armed: true,
+            sample_counter: 0,
+            last_attack_sample: -1_000_000,
+        }
+    }
+
+    /// Processes a single sample. Returns `Some(strength)` on the exact sample of a pick onset.
+    pub fn process_sample(&mut self, x: f32, threshold: f32, min_debounce_sec: f64) -> Option<f32> {
+        let sr = self.sample_rate;
+        let fast_coeff = (-1.0 / (sr * 0.0015)).exp() as f32;
+        // 16ms baseline resets cleanly between rapid 16th-note gallop strokes (even at 200 BPM = 75ms)
+        let slow_coeff = (-1.0 / (sr * 0.016)).exp() as f32;
+        let debounce_samples = (min_debounce_sec * sr).round() as i64;
+
+        // 2-stage high-pass (~1.4 kHz @ 48 kHz) isolates crisp pick scratch & attack, rejecting ringing low-E body
+        let hp_alpha = 0.84_f32;
+        let hp1 = hp_alpha * (self.hp1_prev_y + x - self.hp1_prev_x);
+        self.hp1_prev_x = x;
+        self.hp1_prev_y = hp1;
+
+        let hp2 = hp_alpha * (self.hp2_prev_y + hp1 - self.hp2_prev_x);
+        self.hp2_prev_x = hp1;
+        self.hp2_prev_y = hp2;
+
+        // Blend high-pass transient (primary) with full-band envelope (safety net for dark neck pickups)
+        let transient = (hp2.abs() * 1.8).max(x.abs() * 0.55);
+
+        self.fast_env = fast_coeff * self.fast_env + (1.0 - fast_coeff) * transient;
+        self.slow_env = slow_coeff * self.slow_env + (1.0 - slow_coeff) * transient;
+
+        if self.fast_env > self.peak_since_attack {
+            self.peak_since_attack = self.fast_env;
+        }
+        // Re-arm once the transient dips below 68% of its peak or below gate
+        if !self.armed && (self.fast_env < self.peak_since_attack * 0.68 || self.fast_env < threshold * 0.85) {
+            self.armed = true;
+        }
+
+        let idx = self.sample_counter as i64;
+        self.sample_counter += 1;
+
+        let is_above_gate = self.fast_env >= threshold;
+        let is_sharp_rise = self.fast_env > self.slow_env * 1.28;
+        let is_debounced = idx - self.last_attack_sample >= debounce_samples;
+
+        if self.armed && is_above_gate && is_sharp_rise && is_debounced {
+            self.last_attack_sample = idx;
+            self.peak_since_attack = self.fast_env;
+            self.armed = false;
+            let strength = (self.fast_env / (threshold * 3.0).max(0.05)).min(1.0);
+            Some(strength)
+        } else {
+            None
+        }
+    }
+}
+
+/// Zero-allocation woodblock/click oscillator rendered directly inside the CoreAudio output callback.
+pub struct ClickVoice {
+    remaining_samples: u32,
+    total_samples: u32,
+    phase: f32,
+    start_freq: f32,
+    end_freq: f32,
+    gain: f32,
+    is_chirp: bool,
+}
+
+impl ClickVoice {
+    pub fn new() -> Self {
+        Self {
+            remaining_samples: 0,
+            total_samples: 1,
+            phase: 0.0,
+            start_freq: 1100.0,
+            end_freq: 550.0,
+            gain: 0.0,
+            is_chirp: false,
+        }
+    }
+
+    /// Triggers a click voice with 3-tier dynamic hierarchy: 2 = bar accent, 1 = beat, 0 = subdivision.
+    pub fn trigger_click(&mut self, sample_rate: f32, click_tier: u8, sound_kind: u8) {
+        let dur_sec = if sound_kind == 2 {
+            0.065
+        } else if click_tier == 0 {
+            0.028
+        } else {
+            0.042
+        };
+        self.total_samples = (sample_rate * dur_sec).max(16.0) as u32;
+        self.remaining_samples = self.total_samples;
+        self.phase = 0.0;
+        self.is_chirp = false;
+        self.gain = match click_tier {
+            2 => 0.68,
+            1 => 0.46,
+            _ => 0.24,
+        };
+        match sound_kind {
+            1 => {
+                self.start_freq = match click_tier {
+                    2 => 1120.0,
+                    1 => 840.0,
+                    _ => 640.0,
+                };
+                self.end_freq = self.start_freq;
+            }
+            2 => {
+                self.start_freq = match click_tier {
+                    2 => 980.0,
+                    1 => 780.0,
+                    _ => 620.0,
+                };
+                self.end_freq = self.start_freq * 0.92;
+            }
+            _ => {
+                self.start_freq = match click_tier {
+                    2 => 1520.0,
+                    1 => 1140.0,
+                    _ => 880.0,
+                };
+                self.end_freq = self.start_freq * 0.5;
+            }
+        }
+    }
+
+    /// Fires a razor-sharp 3ms high-frequency impulse burst used by the loopback ping latency test.
+    pub fn trigger_loopback_ping(&mut self, sample_rate: f32) {
+        self.total_samples = (sample_rate * 0.003).max(24.0) as u32;
+        self.remaining_samples = self.total_samples;
+        self.phase = 0.0;
+        self.start_freq = 2800.0;
+        self.end_freq = 4200.0;
+        self.gain = 0.85;
+        self.is_chirp = true;
+    }
+
+    pub fn next_sample(&mut self, sample_rate: f32) -> f32 {
+        if self.remaining_samples == 0 {
+            return 0.0;
+        }
+        let progress = 1.0 - (self.remaining_samples as f32 / self.total_samples as f32);
+        let freq = self.start_freq + (self.end_freq - self.start_freq) * progress;
+        self.phase = (self.phase + TAU * freq / sample_rate) % TAU;
+
+        let env = if self.is_chirp {
+            (1.0 - progress).powf(0.8)
+        } else {
+            (-progress * 6.0).exp()
+        };
+
+        self.remaining_samples -= 1;
+        self.phase.sin() * env * self.gain
+    }
+}
+
+/// Returns the click tier (`Some(2)` downbeat, `Some(1)` beat, `Some(0)` subdivision) for a 16th-note slot.
+/// `subdivision_code`: 0 = half (1/2), 1 = quarter (1/4), 2 = eighth (1/8), 3 = sixteenth (1/16).
+pub fn click_tier_for_slot(slot_in_bar: u32, subdivision_code: u8) -> Option<u8> {
+    let step: u32 = match subdivision_code {
+        0 => 8,
+        2 => 2,
+        3 => 1,
+        _ => 4,
+    };
+    if slot_in_bar % step != 0 {
+        return None;
+    }
+    if slot_in_bar == 0 {
+        Some(2)
+    } else if slot_in_bar % 4 == 0 {
+        Some(1)
+    } else {
+        Some(0)
+    }
+}
+
+/// Computes median and sample standard deviation (jitter) for a slice of millisecond readings.
+pub fn summarize_latency_ms(readings: &[f64]) -> (f64, f64) {
+    if readings.is_empty() {
+        return (0.0, 0.0);
+    }
+    let mut sorted = readings.to_vec();
+    sorted.sort_by(|a, b| a.total_cmp(b));
+    let mid = sorted.len() / 2;
+    let median = if sorted.len() % 2 == 0 {
+        (sorted[mid - 1] + sorted[mid]) * 0.5
+    } else {
+        sorted[mid]
+    };
+
+    let mean = readings.iter().sum::<f64>() / readings.len() as f64;
+    let variance = readings
+        .iter()
+        .map(|v| {
+            let d = v - mean;
+            d * d
+        })
+        .sum::<f64>()
+        / readings.len() as f64;
+
+    ((median * 100.0).round() / 100.0, (variance.sqrt() * 100.0).round() / 100.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extracts_am4_mono_di_without_halving_amplitude() {
+        // Mono Dry DI on Ch 3 while Ch 4 is silent
+        let frame = [0.6_f32, 0.5, -0.18, 0.0];
+        assert!((ChannelSelect::Ch34.extract(&frame) - (-0.18)).abs() < 1e-6);
+        assert!((ChannelSelect::Ch12.extract(&frame) - 0.6).abs() < 1e-6);
+    }
+
+    #[test]
+    fn detects_all_three_hits_of_165bpm_palm_muted_gallop_with_ringing_low_e() {
+        let sr = 48_000.0;
+        let mut det = OnsetDetector::new(sr);
+        // 165 BPM gallop: D at 0.050s, D at 0.232s (+182ms), softer U at 0.323s (+91ms)
+        let strike_times = [0.050_f64, 0.232, 0.323];
+        let strike_gains = [0.14_f32, 0.13, 0.085]; // Upstroke 35% softer on Dry DI!
+        let mut detected_times = Vec::new();
+
+        for i in 0..24_000 {
+            let t = i as f64 / sr;
+            let mut sample = 0.0_f32;
+            for (&st, &gain) in strike_times.iter().zip(strike_gains.iter()) {
+                if t >= st {
+                    let dt = (t - st) as f32;
+                    // Ringing palm-muted 82.4 Hz low-E body + short 2.4kHz pick attack burst
+                    let body = (TAU * 82.4 * dt).sin() * (-dt * 12.0).exp() * gain * 0.9;
+                    let pick = (TAU * 2400.0 * dt).sin() * (-dt * 280.0).exp() * gain * 0.85;
+                    sample += body + pick;
+                }
+            }
+            if det.process_sample(sample, 0.015, 0.045).is_some() {
+                detected_times.push(t);
+            }
+        }
+
+        assert_eq!(detected_times.len(), 3, "Expected all 3 gallop strikes, got {:?}", detected_times);
+        for (got, expected) in detected_times.iter().zip(strike_times.iter()) {
+            let err_ms = ((got - expected) * 1000.0).abs();
+            assert!(err_ms < 2.5, "Onset error too high: {err_ms:.2}ms");
+        }
+    }
+
+    #[test]
+    fn summarizes_loopback_median_and_jitter() {
+        let (med, jitter) = summarize_latency_ms(&[4.2, 4.4, 4.3, 4.5, 4.3]);
+        assert!((med - 4.3).abs() < 0.01);
+        assert!(jitter < 0.15);
+    }
+
+    #[test]
+    fn maps_click_subdivisions_for_half_quarter_eighth_and_sixteenth() {
+        let count_hits = |code: u8| {
+            (0..16)
+                .filter(|&slot| click_tier_for_slot(slot, code).is_some())
+                .count()
+        };
+        assert_eq!(count_hits(0), 2);
+        assert_eq!(count_hits(1), 4);
+        assert_eq!(count_hits(2), 8);
+        assert_eq!(count_hits(3), 16);
+    }
+}

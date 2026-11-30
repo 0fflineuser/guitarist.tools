@@ -1,76 +1,25 @@
 # guitarist.tools
 
-Practice tools for guitarists that run in the browser, installable as a PWA.
+Focused **Metal & Blues** guitar practice studio (Standard E) built as an offline-ready PWA with **React 19, TypeScript, Vite 8**, and a **3-tier Studio Precision design token system**.
 
-## Features
+## Core Features
 
-- **CAGED: Explore**: any major/minor scale in each of the five CAGED shapes, with note-name or interval labels and pentatonic/chord highlighting.
-- **CAGED: Practice**: random key/scale/shape challenges (filterable); with a guitar connected, play the shape root to root and back to solve them.
-- **Rhythm**: downpicking, gallop and sixteenth-note timing drills with streaks and accuracy.
-- **Play**: an audio-reactive visualizer, and an "infinite tab" that transcribes what you play (copyable as text).
-- **Tabs**: paste a plain-text tab (or load an example) and play it in wait mode. The cursor advances when you play the right note and marks clean, corrected and skipped notes. Supports practice sections, looping and alternate tunings from string labels.
-- **Legato**: hammer-on/pull-off drills that detect whether a note was picked.
-- **Blues Coach**: 12-bar backing track in five keys, strumming grading, and a blues-scale fretboard with live chord tones.
-- **Tools** (floating button): guitar/mic connection with level meter, tuner, and metronome.
+- **Focused Mastery Curriculum (4 Stages × 3 Daily Techniques):** Practice at most 3 core techniques daily (10-minute configurable defaults) alongside your CAGED warm-up until hitting Graduation BPM targets, then graduate cleanly to the next stage.
+- **Progressive Standard E Song Ladder:** Sequenced from *Breaking the Law* & *Holy Diver* through *For Whom the Bell Tolls*, *Seek & Destroy*, *Run to the Hills*, *The Trooper*, *Fade to Black*, *Creeping Death*, *Hallowed Be Thy Name*, *One*, and *Master of Puppets* — plus Electric Blues-Rock milestones. Includes Rhythm & Solo progress tracking, 1-click Ultimate Guitar / Songsterr lookup links, and a private **Personal Tab Paste Editor**.
+- **Ergonomic Workout Runner:** Integrated drift-free Web Audio Metronome (30–300 BPM, subdivisions, tap tempo, Spacebar toggle), countdown timer with gentle end chime + manual *Done & Next*, interactive **CAGED 5-Shape Stepper (`C → A → G → E → D`)**, per-exercise BPM memory & personal-best sparklines, and mobile **Screen Wake Lock**.
+- **Drag-and-Drop Routine Builder:** Drag exercises from the Technique & Song libraries into custom routines, drag handles to reorder (plus mobile/keyboard move buttons), and configure every block's duration, BPM, subdivision, CAGED scale, cues, and ASCII tabs.
+- **Essential Studio Tools:** Full 22-fret **CAGED Fretboard Explorer** (pentatonic, triad & `b5` blue-note overlays), standalone **Metronome**, and Pitchy-powered **Chromatic Tuner**.
+- **Local-First & Portable:** Zero backend — all progress, custom routines, BPM history, and personal pasted tabs persist in `localStorage` with 1-click **JSON Export / Import** backup.
 
-## Architecture notes
-
-- `src/audio/guitarInput.js`: the audio engine (mic stream, pitch, onset and attack detection). It lives outside React; components use the hooks in `src/audio/hooks.js` so the tree is not re-rendered every animation frame.
-- `src/utils/metronomeLogic.js`: a lookahead Web Audio `Metronome` class. Each feature creates its own instance.
-- `src/audio/useTimingTrainer.js`: shared grading, streak and latency-calibration logic for Rhythm and Blues.
-- `src/utils/tabParser.js` / `src/utils/tabFollower.js`: text-tab parsing and the wait-mode score follower (pure functions).
-- `src/components/Fretboard.jsx`: a data-driven fretboard (`getNote(string, fret, midi)`) used by every mode.
-
-## Getting Started
-
-### Prerequisites
-
-- Node.js (and npm)
-
-### Installation
-
-1. Install the dependencies:
-   ```bash
-   npm install
-   ```
-
-### Development
-
-To start the development server with Hot Module Replacement (HMR):
+## Development
 
 ```bash
-npm run dev
+npm install
+npm run dev        # Start web PWA dev server
+npm run tauri:dev  # Launch native macOS Rust CoreAudio desktop app (64-sample / 1.33ms + Fractal AM4 Ch 3-4 Dry DI)
+npm run tauri:build# Build native macOS .app bundle
+npm run test       # Run Vitest domain test suite
+npm run typecheck  # Strict TypeScript check
+npm run lint       # ESLint check
+npm run build      # Typecheck + production Vite bundle
 ```
-
-This will start the app locally (usually at `http://localhost:5173`).
-
-## Production Build
-
-To produce an optimized production bundle:
-
-```bash
-npm run build
-```
-
-This command will output the production-ready static files into the `dist` directory.
-
-You can preview the production build locally by running:
-
-```bash
-npm run preview
-```
-
-## Deployment
-
-This application is configured to deploy automatically to GitHub Pages via a GitHub Actions workflow.
-
-### Deploying to GitHub Pages
-
-Deployment is completely automated. Any code pushed to the `main` branch will automatically trigger the GitHub Actions workflow (`.github/workflows/deploy.yml`), which builds the static assets and publishes them to GitHub Pages.
-
-To deploy a new version:
-1. Commit your changes.
-2. Push to the `main` branch:
-   ```bash
-   git push origin main
-   ```

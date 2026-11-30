@@ -1,0 +1,199 @@
+import { useEffect, useId, useRef, type ButtonHTMLAttributes, type ReactNode } from 'react';
+import styles from './Primitives.module.css';
+
+export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
+  variant?: 'primary' | 'secondary' | 'ghost' | 'danger';
+  size?: 'sm' | 'md' | 'lg';
+  icon?: string;
+}
+
+export function Button({
+  variant = 'secondary',
+  size = 'md',
+  icon,
+  className = '',
+  children,
+  type = 'button',
+  ...rest
+}: ButtonProps) {
+  return (
+    <button
+      type={type}
+      className={`${styles.button} ${styles[variant]} ${styles[size]} ${className}`}
+      {...rest}
+    >
+      {icon && (
+        <span className="material-symbols-outlined" aria-hidden="true">
+          {icon}
+        </span>
+      )}
+      {children}
+    </button>
+  );
+}
+
+export function Card({
+  children,
+  className = '',
+  padded = true,
+}: {
+  children: ReactNode;
+  className?: string;
+  padded?: boolean;
+}) {
+  return <section className={`${styles.card} ${padded ? styles.cardPadded : ''} ${className}`}>{children}</section>;
+}
+
+export function Badge({
+  children,
+  tone = 'neutral',
+}: {
+  children: ReactNode;
+  tone?: 'neutral' | 'accent' | 'success' | 'danger' | 'info';
+}) {
+  return <span className={`${styles.badge} ${styles[`tone_${tone}`]}`}>{children}</span>;
+}
+
+export function ProgressBar({
+  percent,
+  tone = 'accent',
+  label,
+}: {
+  percent: number;
+  tone?: 'accent' | 'success';
+  label?: string;
+}) {
+  const clamped = Math.max(0, Math.min(100, Math.round(percent)));
+  return (
+    <div
+      className={styles.progressTrack}
+      role="progressbar"
+      aria-valuenow={clamped}
+      aria-valuemin={0}
+      aria-valuemax={100}
+      aria-label={label ?? 'Progress'}
+    >
+      <div className={`${styles.progressFill} ${styles[`fill_${tone}`]}`} style={{ inlineSize: `${clamped}%` }} />
+    </div>
+  );
+}
+
+export interface SegmentedOption<T extends string> {
+  value: T;
+  label: string;
+}
+
+export function SegmentedControl<T extends string>({
+  options,
+  value,
+  onChange,
+  ariaLabel,
+}: {
+  options: readonly SegmentedOption<T>[];
+  value: T;
+  onChange: (next: T) => void;
+  ariaLabel: string;
+}) {
+  return (
+    <div className={styles.segmented} role="radiogroup" aria-label={ariaLabel}>
+      {options.map((opt) => {
+        const isActive = opt.value === value;
+        return (
+          <button
+            key={opt.value}
+            type="button"
+            role="radio"
+            aria-checked={isActive}
+            className={`${styles.segmentBtn} ${isActive ? styles.segmentActive : ''}`}
+            onClick={() => onChange(opt.value)}
+          >
+            {opt.label}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+/**
+ * Accessible native modal `<dialog>` using `showModal()`, `closedby="any"` with
+ * pointer-bounds light-dismiss fallback for browsers without `closedBy`.
+ */
+export function ModalDialog({
+  open,
+  title,
+  onClose,
+  children,
+  footer,
+  size = 'md',
+}: {
+  open: boolean;
+  title: string;
+  onClose: () => void;
+  children: ReactNode;
+  footer?: ReactNode;
+  size?: 'md' | 'xl';
+}) {
+  const dialogRef = useRef<HTMLDialogElement | null>(null);
+  const titleId = useId();
+
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (!dialog) return;
+    if (open && !dialog.open) {
+      dialog.showModal();
+    } else if (!open && dialog.open) {
+      dialog.close();
+    }
+  }, [open]);
+
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (!dialog || 'closedBy' in HTMLDialogElement.prototype) return;
+
+    let pressedOutside = false;
+    const isOutside = (e: PointerEvent) => {
+      if (e.target !== dialog) return false;
+      const r = dialog.getBoundingClientRect();
+      return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+    };
+    const onDown = (e: PointerEvent) => {
+      pressedOutside = isOutside(e);
+    };
+    const onUp = (e: PointerEvent) => {
+      if (pressedOutside && isOutside(e)) dialog.close();
+    };
+    dialog.addEventListener('pointerdown', onDown);
+    dialog.addEventListener('pointerup', onUp);
+    return () => {
+      dialog.removeEventListener('pointerdown', onDown);
+      dialog.removeEventListener('pointerup', onUp);
+    };
+  }, []);
+
+  return (
+    <dialog
+      ref={dialogRef}
+      className={`${styles.modal} ${size === 'xl' ? styles.modalWide : ''}`}
+      aria-labelledby={titleId}
+      onClose={() => {
+        if (dialogRef.current) dialogRef.current.returnValue = '';
+        onClose();
+      }}
+      {...({ closedby: 'any' } as Record<string, string>)}
+    >
+      <div className={styles.modalHeader}>
+        <h1 id={titleId} className={styles.modalTitle}>
+          {title}
+        </h1>
+        <button type="button" className={styles.closeBtn} onClick={onClose} aria-label="Close dialog">
+          <span className="material-symbols-outlined" aria-hidden="true">
+            close
+          </span>
+        </button>
+      </div>
+      <div className={styles.modalBody}>{children}</div>
+      {footer && <div className={styles.modalFooter}>{footer}</div>}
+    </dialog>
+  );
+}

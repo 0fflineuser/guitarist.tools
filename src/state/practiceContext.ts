@@ -1,0 +1,44 @@
+import { createContext, useContext } from 'react';
+import type {
+  BpmLogEntry,
+  MetronomeSound,
+  PracticeData,
+  RoutineLength,
+  SessionRecord,
+  SongProgressState,
+  StageBlockOverride,
+  Subdivision,
+  Workout,
+} from '../domain/types';
+import type { UploadedTabSong } from '../domain/tabModel';
+import type { PedalboardConfig } from '../domain/pedalboard';
+
+export interface PracticeContextValue {
+  data: PracticeData;
+  setActiveStage: (stageId: string) => void;
+  graduateStage: (stageId: string) => void;
+  setActiveSong: (songId: string, part?: 'rhythm' | 'solo') => void;
+  setRoutineLength: (length: RoutineLength) => void;
+  setMetronomeSound: (sound: MetronomeSound) => void;
+  setStageBlockOverride: (exerciseId: string, patch: StageBlockOverride) => void;
+  rememberExerciseBpm: (exerciseId: string, bpm: number) => void;
+  logBpm: (exerciseId: string, bpm: number, subdivision: Subdivision, note?: string) => BpmLogEntry;
+  recordSession: (record: Omit<SessionRecord, 'id' | 'dateIso'>) => void;
+  updateSongProgress: (songId: string, patch: Partial<SongProgressState>) => void;
+  upsertCustomWorkout: (workout: Workout) => void;
+  deleteCustomWorkout: (workoutId: string) => void;
+  upsertTabSong: (song: UploadedTabSong) => void;
+  deleteTabSong: (songId: string) => void;
+  setPedalboard: (board: PedalboardConfig) => void;
+  setGeminiApiKey: (key: string) => void;
+  replaceAllData: (next: PracticeData) => void;
+  resetAllData: () => void;
+}
+
+export const PracticeContext = createContext<PracticeContextValue | null>(null);
+
+export function usePractice(): PracticeContextValue {
+  const ctx = useContext(PracticeContext);
+  if (!ctx) throw new Error('usePractice must be used inside <PracticeProvider>.');
+  return ctx;
+}

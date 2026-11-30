@@ -1,0 +1,198 @@
+import { useEffect, useRef, useState } from 'react';
+import { NOTES } from '../domain/music';
+import {
+  isTauriRuntime,
+  listNativeAudioDevices,
+  startNativeAudioEngine,
+  stopNativeAudioEngine,
+  subscribeNativeAudioEvents,
+} from '../audio/nativeRhythmBridge';
+import { tunerEngine } from '../audio/tunerEngine';
+
+export interface LivePitchState {
+  isConnecting: boolean;
+  isListening: boolean;
+  midiNote: number | null;
+  noteName: string | null;
+  frequency: number;
+  cents: number;
+  driverLabel: string | null;
+  inputLatencyMs: number;
+  error: string | null;
+}
+
+export interface LivePitchCallbacks {
+  onPitchSample?: (midiNote: number, compensatedAtMs: number) => void;
+  onPickOnset?: (compensatedAtMs: number, peak: number) => void;
+}
+
+const IDLE_STATE: LivePitchState = {
+  isConnecting: false,
+  isListening: false,
+  midiNote: null,
+  noteName: null,
+  frequency: 0,
+  cents: 0,
+  driverLabel: null,
+  inputLatencyMs: 0,
+  error: null,
+};
+
+/**
+ * Unified real-time guitar pitch & onset hook: connects directly at the CoreAudio driver
+ * level to your Fractal AM4 (32-frame buffer, Ch 3-4 Dry DI, HAL latency telemetry) inside
+ * the desktop app, and falls back to Pitchy Web Audio in the browser.
+ */
+export function useLivePitch(enabled: boolean, callbacks?: LivePitchCallbacks): LivePitchState {
+  const [state, setState] = useState<LivePitchState>(IDLE_STATE);
+  const cbRef = useRef<LivePitchCallbacks | undefined>(callbacks);
+
+  useEffect(() => {
+    cbRef.current = callbacks;
+  });
+
+  useEffect(() => {
+    if (!enabled) {
+      return;
+    }
+
+    let cancelled = false;
+
+    if (isTauriRuntime()) {
+      let unsubEvents: (() => void) | null = null;
+      let startedByUs = false;
+
+      const bootNative = async () => {
+        setState((prev) => ({ ...prev, isConnecting: true, error: null }));
+        try {
+          const list = await listNativeAudioDevices();
+          if (cancelled) return;
+          const recIn = list.recommendedInput ?? list.inputs[0]?.name ?? null;
+          const recOut = list.recommendedOutput ?? list.outputs[0]?.name ?? null;
+          const inMeta = list.inputs.find((d) => d.name === recIn);
+          const chMode = inMeta && inMeta.channels >= 3 ? 'ch3-4' : 'auto';
+
+          // Match Gallop's lowest-latency 32-frame CoreAudio driver configuration on AM4
+          const status = await startNativeAudioEngine({
+            inputDevice: recIn,
+            outputDevice: recOut,
+            bufferFrames: 32,
+            channelMode: chMode,
+            bpm: 120,
+            threshold: 0.014,
+            soundType: 'woodblock',
+            fineTrimMs: 0,
+          });
+          if (cancelled) {
+            void stopNativeAudioEngine();
+            return;
+          }
+          startedByUs = true;
+
+          const inputLatencyMs = status.hal?.inputTotalMs ?? 4.0;
+          // Half of the 1536-sample YIN window (~16ms) + HAL hardware input latency
+          const pitchCompMs = inputLatencyMs + 16;
+          const shortDev = (status.hal?.inputDeviceName ?? recIn ?? 'CoreAudio').replace(
+            /Fractal Audio Systems\s*/i,
+            '',
+          );
+          const bufFrames = status.hal?.bufferFrames ?? 32;
+          const driverLabel = `${shortDev} (${chMode === 'ch3-4' ? 'Ch 3–4 DI' : 'Auto'}) · ${bufFrames}f · ${inputLatencyMs.toFixed(1)}ms`;
+
+          unsubEvents = await subscribeNativeAudioEvents({
+            onAttack: (attack) => {
+              if (cancelled) return;
+              // Hardware-compensated CoreAudio pick transient from Rust DSP
+              cbRef.current?.onPickOnset?.(performance.now() - inputLatencyMs, attack.strength);
+            },
+            onPitch: (pitch) => {
+              if (cancelled) return;
+              if (!pitch) {
+                setState((prev) =>
+                  prev.midiNote === null
+                    ? prev
+                    : { ...prev, midiNote: null, noteName: null, frequency: 0, cents: 0 },
+                );
+                return;
+              }
+              cbRef.current?.onPitchSample?.(pitch.midiNote, performance.now() - pitchCompMs);
+              const name = `${NOTES[((pitch.midiNote % 12) + 12) % 12] ?? ''}${Math.floor(pitch.midiNote / 12) - 1}`;
+              setState({
+                isConnecting: false,
+                isListening: true,
+                midiNote: pitch.midiNote,
+                noteName: name,
+                frequency: pitch.frequency,
+                cents: pitch.cents,
+                driverLabel,
+                inputLatencyMs,
+                error: null,
+              });
+            },
+          });
+
+          setState((prev) => ({
+            ...prev,
+            isConnecting: false,
+            isListening: true,
+            driverLabel,
+            inputLatencyMs,
+          }));
+        } catch (err) {
+          if (cancelled) return;
+          setState({
+            ...IDLE_STATE,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
+      };
+
+      void bootNative();
+
+      return () => {
+        cancelled = true;
+        unsubEvents?.();
+        if (startedByUs) {
+          void stopNativeAudioEngine();
+        }
+      };
+    }
+
+    // Browser fallback via Pitchy tunerEngine
+    const syncFromTuner = () => {
+      const snap = tunerEngine.getSnapshot();
+      const pitch = snap.pitch;
+      if (pitch) {
+        cbRef.current?.onPitchSample?.(pitch.midiNote, performance.now() - 28);
+      }
+      const name = pitch
+        ? `${NOTES[((pitch.midiNote % 12) + 12) % 12] ?? ''}${Math.floor(pitch.midiNote / 12) - 1}`
+        : null;
+      setState({
+        isConnecting: snap.status === 'connecting',
+        isListening: snap.status === 'connected',
+        midiNote: pitch?.midiNote ?? null,
+        noteName: name,
+        frequency: pitch ? Math.round(pitch.frequency * 10) / 10 : 0,
+        cents: pitch ? Math.round(pitch.cents * 10) / 10 : 0,
+        driverLabel: 'Web Audio Mic',
+        inputLatencyMs: 22,
+        error: snap.error,
+      });
+    };
+
+    const unsub = tunerEngine.subscribe(syncFromTuner);
+    if (tunerEngine.getSnapshot().status !== 'connected') {
+      void tunerEngine.connect();
+    } else {
+      syncFromTuner();
+    }
+
+    return () => {
+      cancelled = true;
+      unsub();
+    };
+  }, [enabled]);
+
+  return enabled ? state : IDLE_STATE;
+}

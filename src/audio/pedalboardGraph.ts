@@ -1,0 +1,724 @@
+import type {
+  GuitarPickupId,
+  NamConfig,
+  PedalboardConfig,
+  PedalInstance,
+} from '../domain/pedalboard';
+import { NamNodeController } from './namNodeManager';
+import { loadCabinetIrBytes } from './namLibraryDb';
+
+function midiToHz(midi: number): number {
+  return 440 * Math.pow(2, (midi - 69) / 12);
+}
+
+/** Asymmetric soft/hard waveshaper curve simulating tube stages and diode clipping pedals. */
+function makeClippingCurve(drive: number, asymmetry = 0.15, hardClip = false): Float32Array<ArrayBuffer> {
+  const samples = 2048;
+  const curve = new Float32Array(new ArrayBuffer(samples * 4));
+  if (drive <= 0.05) {
+    for (let i = 0; i < samples; i++) curve[i] = (i * 2) / samples - 1;
+    return curve;
+  }
+  const k = drive;
+  for (let i = 0; i < samples; i++) {
+    const x = (i * 2) / samples - 1;
+    const shifted = x + asymmetry * 0.14;
+    let y: number;
+    if (hardClip) {
+      y = Math.max(-0.82, Math.min(0.82, Math.tanh(shifted * k * 1.45) * 1.15));
+    } else {
+      y = Math.tanh(shifted * k);
+    }
+    const dcZero = hardClip
+      ? Math.max(-0.82, Math.min(0.82, Math.tanh(asymmetry * 0.14 * k * 1.45) * 1.15))
+      : Math.tanh(asymmetry * 0.14 * k);
+    curve[i] = y - dcZero;
+  }
+  return curve;
+}
+
+/**
+ * Generates a realistic electric-guitar DI plucked-string buffer tuned to concert pitch
+ * with fractional-delay waveguide synthesis, smooth plucked string displacement,
+ * magnetic pickup comb & RLC resonant voicing, and NAM-calibrated DI output level.
+ */
+export function synthesizeGuitarPluckBuffer(
+  ctx: AudioContext,
+  midiNote: number,
+  pickup: GuitarPickupId,
+  durationSec = 1.8,
+): AudioBuffer {
+  const sr = ctx.sampleRate;
+  const freq = midiToHz(midiNote);
+  const length = Math.max(2048, Math.floor(sr * durationSec));
+  const buffer = ctx.createBuffer(1, length, sr);
+  const out = buffer.getChannelData(0);
+
+  // Exact fractional delay length eliminates detuning on upper frets
+  const exactPeriod = sr / freq;
+  const intPeriod = Math.max(8, Math.floor(exactPeriod));
+  const frac = exactPeriod - intPeriod;
+  const bufSize = intPeriod + 4;
+  const ring = new Float32Array(bufSize);
+
+  // Realistic guitar string pluck excitation:
+  // Blend a smooth triangular pluck shape (fundamental + natural odd/even string harmonics)
+  // with band-limited plectrum noise so it sounds like a real steel string, not raw white noise.
+  const pluckRatio = pickup === 'humbucker-bridge' ? 0.17 : pickup === 'single-coil' ? 0.22 : 0.30;
+  const pickIndex = Math.max(1, Math.min(intPeriod - 1, Math.round(intPeriod * pluckRatio)));
+  const excitation = new Float32Array(intPeriod);
+  let noiseLp = 0;
+  const noiseBright = pickup === 'humbucker-neck' ? 0.24 : pickup === 'single-coil' ? 0.45 : 0.36;
+
+  for (let i = 0; i < intPeriod; i++) {
+    // Triangular plucked displacement wave
+    const tri =
+      i <= pickIndex
+        ? i / pickIndex
+        : (intPeriod - i) / Math.max(1, intPeriod - pickIndex);
+    const centeredTri = tri * 2 - 1;
+    // Soft band-limited plectrum texture
+    const white = Math.random() * 2 - 1;
+    noiseLp = noiseLp + noiseBright * (white - noiseLp);
+    excitation[i] = centeredTri * 0.78 + noiseLp * 0.22;
+  }
+
+  // Magnetic pickup position comb filter (simulates where pickup coils sense the vibrating string)
+  const pickupPos = pickup === 'humbucker-bridge' ? 0.11 : pickup === 'single-coil' ? 0.19 : 0.27;
+  const pickupDelay = Math.max(1, Math.round(intPeriod * pickupPos));
+  for (let i = 0; i < intPeriod; i++) {
+    const delayed = excitation[(i - pickupDelay + intPeriod) % intPeriod]!;
+    ring[i] = excitation[i]! - delayed * 0.55;
+  }
+
+  // Frequency-dependent string damping: high overtones decay warmly while fundamental sustains
+  const decayFactor = midiNote < 48 ? 0.9978 : midiNote < 60 ? 0.9968 : 0.9952;
+  const dampAlpha = pickup === 'humbucker-neck' ? 0.34 : pickup === 'humbucker-bridge' ? 0.46 : 0.52;
+
+  // 2nd-order RLC magnetic pickup resonant low-pass filter (gives unmistakable electric guitar DI voice!)
+  const pickupResHz =
+    pickup === 'single-coil' ? 3700 : pickup === 'humbucker-bridge' ? 2750 : 2100;
+  const pickupQ = pickup === 'single-coil' ? 2.1 : pickup === 'humbucker-bridge' ? 1.85 : 1.45;
+  const w0 = (2 * Math.PI * pickupResHz) / sr;
+  const cosW0 = Math.cos(w0);
+  const alpha = Math.sin(w0) / (2 * pickupQ);
+  const b0 = (1 - cosW0) / 2;
+  const b1 = 1 - cosW0;
+  const b2 = (1 - cosW0) / 2;
+  const a0 = 1 + alpha;
+  const a1 = -2 * cosW0;
+  const a2 = 1 - alpha;
+  const nb0 = b0 / a0;
+  const nb1 = b1 / a0;
+  const nb2 = b2 / a0;
+  const na1 = a1 / a0;
+  const na2 = a2 / a0;
+
+  let writePtr = 0;
+  let lpPrev = 0;
+  let x1 = 0;
+  let x2 = 0;
+  let y1 = 0;
+  let y2 = 0;
+  let dcX = 0;
+  let dcY = 0;
+
+  for (let i = 0; i < length; i++) {
+    // Fractional linear interpolation read from waveguide delay line
+    const readA = (writePtr - intPeriod + bufSize) % bufSize;
+    const readB = (writePtr - intPeriod - 1 + bufSize) % bufSize;
+    const delayedSample = ring[readA]! * (1 - frac) + ring[readB]! * frac;
+
+    // One-pole string damping filter inside feedback loop
+    const damped = decayFactor * (dampAlpha * delayedSample + (1 - dampAlpha) * lpPrev);
+    lpPrev = damped;
+    ring[writePtr] = damped;
+    writePtr = (writePtr + 1) % bufSize;
+
+    // Subtle plectrum attack in first 3 ms
+    const attackEnv = i < sr * 0.003 ? 1 - i / (sr * 0.003) : 0;
+    const rawString = delayedSample + attackEnv * (Math.random() * 2 - 1) * 0.06;
+
+    // Magnetic pickup RLC biquad coloration
+    const picked = nb0 * rawString + nb1 * x1 + nb2 * x2 - na1 * y1 - na2 * y2;
+    x2 = x1;
+    x1 = rawString;
+    y2 = y1;
+    y1 = picked;
+
+    // DC blocker
+    dcY = picked - dcX + 0.995 * dcY;
+    dcX = picked;
+    out[i] = dcY;
+  }
+
+  // Calibrate to realistic electric guitar DI level for NAM (~0.24 single-coil, ~0.32 humbucker peak)
+  let peak = 0;
+  for (let i = 0; i < length; i++) {
+    const a = Math.abs(out[i]!);
+    if (a > peak) peak = a;
+  }
+  const targetPeak = pickup === 'single-coil' ? 0.24 : 0.32;
+  if (peak > 1e-4) {
+    const scale = targetPeak / peak;
+    for (let i = 0; i < length; i++) out[i] = out[i]! * scale;
+  }
+
+  return buffer;
+}
+
+/** Generates a synthetic stereo spring/hall reverb impulse response buffer. */
+function createReverbImpulse(ctx: AudioContext, decaySec: number, tone01: number): AudioBuffer {
+  const sr = ctx.sampleRate;
+  const length = Math.max(1024, Math.floor(sr * Math.max(0.35, Math.min(3.5, decaySec))));
+  const impulse = ctx.createBuffer(2, length, sr);
+  const lpAlpha = 0.12 + tone01 * 0.55;
+
+  for (let ch = 0; ch < 2; ch++) {
+    const data = impulse.getChannelData(ch);
+    let lp = 0;
+    for (let i = 0; i < length; i++) {
+      const t = i / length;
+      const env = Math.pow(1 - t, 2.6);
+      const white = Math.random() * 2 - 1;
+      lp = lp + lpAlpha * (white - lp);
+      data[i] = lp * env;
+    }
+  }
+  return impulse;
+}
+
+interface NodeChainPair {
+  input: AudioNode;
+  output: AudioNode;
+  dispose: () => void;
+}
+
+function buildPedalNodes(ctx: AudioContext, pedal: PedalInstance): NodeChainPair {
+  const p = pedal.params;
+  const cleanups: Array<() => void> = [];
+  const dispose = () => {
+    for (const fn of cleanups) {
+      try {
+        fn();
+      } catch {
+        // Ignore already-stopped nodes
+      }
+    }
+  };
+
+  switch (pedal.type) {
+    case 'comp': {
+      const comp = ctx.createDynamicsCompressor();
+      const sustain = (p.sustain ?? 55) / 100;
+      const level = (p.level ?? 65) / 100;
+      comp.threshold.value = -8 - sustain * 30;
+      comp.knee.value = 14;
+      comp.ratio.value = 2.5 + sustain * 6.5;
+      comp.attack.value = 0.004;
+      comp.release.value = 0.16;
+      const out = ctx.createGain();
+      out.gain.value = 0.65 + level * 1.1;
+      comp.connect(out);
+      cleanups.push(() => {
+        comp.disconnect();
+        out.disconnect();
+      });
+      return { input: comp, output: out, dispose };
+    }
+
+    case 'ts808': {
+      const drive = (p.drive ?? 35) / 100;
+      const tone = (p.tone ?? 60) / 100;
+      const level = (p.level ?? 75) / 100;
+
+      // Iconic TS808 low-cut + 720 Hz mid-hump before soft clipping
+      const hp = ctx.createBiquadFilter();
+      hp.type = 'highpass';
+      hp.frequency.value = 160;
+      const midHump = ctx.createBiquadFilter();
+      midHump.type = 'peaking';
+      midHump.frequency.value = 740;
+      midHump.Q.value = 1.1;
+      midHump.gain.value = 4.5 + drive * 3.5;
+      const preGain = ctx.createGain();
+      preGain.gain.value = 1.2 + drive * 3.8;
+      const shaper = ctx.createWaveShaper();
+      shaper.curve = makeClippingCurve(2.2 + drive * 9.5, 0.08, false);
+      shaper.oversample = '2x';
+      const toneLp = ctx.createBiquadFilter();
+      toneLp.type = 'lowpass';
+      toneLp.frequency.value = 1800 + tone * 4600;
+      const out = ctx.createGain();
+      out.gain.value = 0.55 + level * 1.35;
+
+      hp.connect(midHump);
+      midHump.connect(preGain);
+      preGain.connect(shaper);
+      shaper.connect(toneLp);
+      toneLp.connect(out);
+      cleanups.push(() => {
+        hp.disconnect();
+        midHump.disconnect();
+        preGain.disconnect();
+        shaper.disconnect();
+        toneLp.disconnect();
+        out.disconnect();
+      });
+      return { input: hp, output: out, dispose };
+    }
+
+    case 'klon': {
+      const gain = (p.gain ?? 40) / 100;
+      const treble = (p.treble ?? 58) / 100;
+      const output = (p.output ?? 70) / 100;
+
+      // Centaur clean-blend + germanium soft clip + high shelf
+      const input = ctx.createGain();
+      const dry = ctx.createGain();
+      dry.gain.value = Math.max(0.15, 0.72 - gain * 0.48);
+      const wetDrive = ctx.createGain();
+      wetDrive.gain.value = 1.0 + gain * 4.2;
+      const shaper = ctx.createWaveShaper();
+      shaper.curve = makeClippingCurve(1.8 + gain * 8.0, 0.18, false);
+      shaper.oversample = '2x';
+      const wetMix = ctx.createGain();
+      wetMix.gain.value = 0.45 + gain * 0.55;
+      const shelf = ctx.createBiquadFilter();
+      shelf.type = 'highshelf';
+      shelf.frequency.value = 2600;
+      shelf.gain.value = (treble - 0.5) * 12;
+      const out = ctx.createGain();
+      out.gain.value = 0.55 + output * 1.25;
+
+      input.connect(dry);
+      dry.connect(shelf);
+      input.connect(wetDrive);
+      wetDrive.connect(shaper);
+      shaper.connect(wetMix);
+      wetMix.connect(shelf);
+      shelf.connect(out);
+      cleanups.push(() => {
+        input.disconnect();
+        dry.disconnect();
+        wetDrive.disconnect();
+        shaper.disconnect();
+        wetMix.disconnect();
+        shelf.disconnect();
+        out.disconnect();
+      });
+      return { input, output: out, dispose };
+    }
+
+    case 'ds1':
+    case 'rat':
+    case 'metal-dist': {
+      const driveAmt =
+        pedal.type === 'ds1'
+          ? (p.dist ?? 65) / 100
+          : pedal.type === 'rat'
+            ? (p.distortion ?? 70) / 100
+            : (p.gain ?? 80) / 100;
+      const levelAmt =
+        pedal.type === 'rat' ? (p.volume ?? 68) / 100 : (p.level ?? 65) / 100;
+
+      const hp = ctx.createBiquadFilter();
+      hp.type = 'highpass';
+      hp.frequency.value = pedal.type === 'metal-dist' ? 115 : 95;
+      const pre = ctx.createGain();
+      pre.gain.value = 1.6 + driveAmt * (pedal.type === 'metal-dist' ? 8.5 : 6.0);
+      const shaper = ctx.createWaveShaper();
+      shaper.curve = makeClippingCurve(
+        4 + driveAmt * (pedal.type === 'metal-dist' ? 28 : 18),
+        pedal.type === 'rat' ? 0.25 : 0.14,
+        true,
+      );
+      shaper.oversample = '2x';
+
+      const eq = ctx.createBiquadFilter();
+      if (pedal.type === 'metal-dist') {
+        eq.type = 'peaking';
+        eq.frequency.value = 820;
+        eq.Q.value = 1.2;
+        eq.gain.value = -((p.scoop ?? 65) / 100) * 11;
+      } else if (pedal.type === 'rat') {
+        eq.type = 'lowpass';
+        // Classic Rat filter works in reverse: higher filter = darker
+        eq.frequency.value = 5600 - ((p.filter ?? 45) / 100) * 3900;
+      } else {
+        eq.type = 'lowpass';
+        eq.frequency.value = 1900 + ((p.tone ?? 50) / 100) * 4400;
+      }
+
+      const out = ctx.createGain();
+      out.gain.value = 0.35 + levelAmt * 0.9;
+
+      hp.connect(pre);
+      pre.connect(shaper);
+      shaper.connect(eq);
+      eq.connect(out);
+      cleanups.push(() => {
+        hp.disconnect();
+        pre.disconnect();
+        shaper.disconnect();
+        eq.disconnect();
+        out.disconnect();
+      });
+      return { input: hp, output: out, dispose };
+    }
+
+    case 'eq7': {
+      const bass = ctx.createBiquadFilter();
+      bass.type = 'lowshelf';
+      bass.frequency.value = 140;
+      bass.gain.value = (((p.bass ?? 55) - 50) / 50) * 10;
+
+      const mid = ctx.createBiquadFilter();
+      mid.type = 'peaking';
+      mid.frequency.value = 850;
+      mid.Q.value = 1.0;
+      mid.gain.value = (((p.mid ?? 45) - 50) / 50) * 10;
+
+      const treble = ctx.createBiquadFilter();
+      treble.type = 'highshelf';
+      treble.frequency.value = 2800;
+      treble.gain.value = (((p.treble ?? 60) - 50) / 50) * 10;
+
+      bass.connect(mid);
+      mid.connect(treble);
+      cleanups.push(() => {
+        bass.disconnect();
+        mid.disconnect();
+        treble.disconnect();
+      });
+      return { input: bass, output: treble, dispose };
+    }
+
+    case 'chorus': {
+      const rate = 0.25 + ((p.rate ?? 35) / 100) * 3.8;
+      const depth = 0.001 + ((p.depth ?? 55) / 100) * 0.0055;
+      const mix = (p.mix ?? 45) / 100;
+
+      const input = ctx.createGain();
+      const dry = ctx.createGain();
+      dry.gain.value = 1 - mix * 0.45;
+      const wet = ctx.createGain();
+      wet.gain.value = mix * 0.8;
+      const delay = ctx.createDelay(0.05);
+      delay.delayTime.value = 0.015;
+      const lfo = ctx.createOscillator();
+      lfo.type = 'sine';
+      lfo.frequency.value = rate;
+      const lfoGain = ctx.createGain();
+      lfoGain.gain.value = depth;
+      const out = ctx.createGain();
+
+      lfo.connect(lfoGain);
+      lfoGain.connect(delay.delayTime);
+      lfo.start();
+
+      input.connect(dry);
+      dry.connect(out);
+      input.connect(delay);
+      delay.connect(wet);
+      wet.connect(out);
+
+      cleanups.push(() => {
+        lfo.stop();
+        lfo.disconnect();
+        lfoGain.disconnect();
+        input.disconnect();
+        dry.disconnect();
+        delay.disconnect();
+        wet.disconnect();
+        out.disconnect();
+      });
+      return { input, output: out, dispose };
+    }
+
+    case 'delay': {
+      const timeSec = Math.max(0.06, Math.min(0.85, (p.time ?? 320) / 1000));
+      const feedbackAmt = Math.min(0.82, (p.feedback ?? 35) / 100);
+      const mix = (p.mix ?? 28) / 100;
+
+      const input = ctx.createGain();
+      const dry = ctx.createGain();
+      dry.gain.value = 1;
+      const delay = ctx.createDelay(1.0);
+      delay.delayTime.value = timeSec;
+      const analogLp = ctx.createBiquadFilter();
+      analogLp.type = 'lowpass';
+      analogLp.frequency.value = 3200;
+      const fb = ctx.createGain();
+      fb.gain.value = feedbackAmt;
+      const wet = ctx.createGain();
+      wet.gain.value = mix * 0.78;
+      const out = ctx.createGain();
+
+      input.connect(dry);
+      dry.connect(out);
+      input.connect(delay);
+      delay.connect(analogLp);
+      analogLp.connect(fb);
+      fb.connect(delay);
+      analogLp.connect(wet);
+      wet.connect(out);
+
+      cleanups.push(() => {
+        input.disconnect();
+        dry.disconnect();
+        delay.disconnect();
+        analogLp.disconnect();
+        fb.disconnect();
+        wet.disconnect();
+        out.disconnect();
+      });
+      return { input, output: out, dispose };
+    }
+
+    case 'reverb': {
+      const decaySec = 0.4 + ((p.decay ?? 45) / 100) * 2.4;
+      const tone01 = (p.tone ?? 60) / 100;
+      const mix = (p.mix ?? 26) / 100;
+
+      const input = ctx.createGain();
+      const dry = ctx.createGain();
+      dry.gain.value = 1 - mix * 0.3;
+      const convolver = ctx.createConvolver();
+      convolver.buffer = createReverbImpulse(ctx, decaySec, tone01);
+      const wet = ctx.createGain();
+      wet.gain.value = mix * 0.9;
+      const out = ctx.createGain();
+
+      input.connect(dry);
+      dry.connect(out);
+      input.connect(convolver);
+      convolver.connect(wet);
+      wet.connect(out);
+
+      cleanups.push(() => {
+        input.disconnect();
+        dry.disconnect();
+        convolver.disconnect();
+        wet.disconnect();
+        out.disconnect();
+      });
+      return { input, output: out, dispose };
+    }
+  }
+}
+
+function buildNamPostEqAndCabNodes(
+  ctx: AudioContext,
+  nam: NamConfig,
+  decodedIrBuffer: AudioBuffer | null,
+): NodeChainPair {
+  const nodes: AudioNode[] = [];
+
+  if (nam.eqEnabled) {
+    const bass = ctx.createBiquadFilter();
+    bass.type = 'lowshelf';
+    bass.frequency.value = 135;
+    bass.gain.value = ((nam.bass - 50) / 50) * 9;
+
+    const mid = ctx.createBiquadFilter();
+    mid.type = 'peaking';
+    mid.frequency.value = 820;
+    mid.Q.value = 1.05;
+    mid.gain.value = ((nam.mid - 50) / 50) * 10;
+
+    const treble = ctx.createBiquadFilter();
+    treble.type = 'highshelf';
+    treble.frequency.value = 2600;
+    treble.gain.value = ((nam.treble - 50) / 50) * 9;
+
+    nodes.push(bass, mid, treble);
+  }
+
+  if (nam.cabEnabled && decodedIrBuffer) {
+    const conv = ctx.createConvolver();
+    conv.normalize = true;
+    conv.buffer = decodedIrBuffer;
+    nodes.push(conv);
+  } else if (nam.cabEnabled) {
+    // Gentle safety rolloff while the .wav cabinet IR decodes asynchronously
+    const safetyLp = ctx.createBiquadFilter();
+    safetyLp.type = 'lowpass';
+    safetyLp.frequency.value = 5200;
+    nodes.push(safetyLp);
+  }
+
+  if (nodes.length === 0) {
+    const pass = ctx.createGain();
+    return { input: pass, output: pass, dispose: () => pass.disconnect() };
+  }
+
+  for (let i = 0; i < nodes.length - 1; i++) {
+    nodes[i]!.connect(nodes[i + 1]!);
+  }
+
+  return {
+    input: nodes[0]!,
+    output: nodes[nodes.length - 1]!,
+    dispose: () => {
+      for (const node of nodes) {
+        try {
+          node.disconnect();
+        } catch {
+          // Ignore
+        }
+      }
+    },
+  };
+}
+
+/**
+ * Manages the live Web Audio DSP signal chain for a configured guitar Pedalboard + NAM WASM + Cab IR.
+ */
+export class PedalboardAudioChain {
+  private readonly ctx: AudioContext;
+  public readonly input: GainNode;
+  public readonly masterGain: GainNode;
+  private readonly limiter: DynamicsCompressorNode;
+  private readonly namController: NamNodeController;
+  private activeDisposables: Array<() => void> = [];
+
+  private loadedIrId: string | null = null;
+  private loadedIrBuffer: AudioBuffer | null = null;
+  private latestBoard: PedalboardConfig | null = null;
+  private readyPromise: Promise<void> = Promise.resolve();
+
+  constructor(ctx: AudioContext) {
+    this.ctx = ctx;
+    this.input = ctx.createGain();
+    this.namController = new NamNodeController(ctx);
+    this.limiter = ctx.createDynamicsCompressor();
+    this.limiter.threshold.value = -3;
+    this.limiter.knee.value = 6;
+    this.limiter.ratio.value = 12;
+    this.limiter.attack.value = 0.002;
+    this.limiter.release.value = 0.08;
+    this.masterGain = ctx.createGain();
+    this.masterGain.gain.value = 0.78;
+
+    this.limiter.connect(this.masterGain);
+    this.masterGain.connect(ctx.destination);
+    this.input.connect(this.limiter);
+  }
+
+  public setNamStatusListener(
+    listener: ((status: { state: 'idle' | 'loading' | 'ready' | 'error'; message?: string }) => void) | null,
+  ): void {
+    this.namController.onStatusChange = listener;
+  }
+
+  public setVolume(volume: number): void {
+    this.masterGain.gain.setTargetAtTime(Math.max(0, Math.min(1, volume)) * 0.9, this.ctx.currentTime, 0.015);
+  }
+
+  public waitUntilReady(): Promise<void> {
+    return this.readyPromise;
+  }
+
+  public rebuild(board: PedalboardConfig): void {
+    this.latestBoard = board;
+    this.teardownChain();
+
+    const stages: NodeChainPair[] = [];
+
+    // 1. Pre-Amp Pedals (in exact signal-chain order)
+    for (const pedal of board.pedals) {
+      if (pedal.enabled && pedal.position === 'pre') {
+        stages.push(buildPedalNodes(this.ctx, pedal));
+      }
+    }
+
+    // 2. Neural Amp Modeler (NAM WASM) + Post-NAM EQ + Real Convolver .wav Speaker Cabinet IR
+    const useNam = board.nam.enabled;
+    const pendingTasks: Array<Promise<void>> = [this.namController.syncConfig(board.nam, useNam)];
+
+    if (!useNam) {
+      const gentle = this.ctx.createBiquadFilter();
+      gentle.type = 'lowpass';
+      gentle.frequency.value = 7200;
+      stages.push({ input: gentle, output: gentle, dispose: () => gentle.disconnect() });
+    } else {
+      stages.push({
+        input: this.namController.input,
+        output: this.namController.output,
+        dispose: () => {
+          try {
+            this.namController.output.disconnect();
+          } catch {
+            // Ignore
+          }
+        },
+      });
+      const irBufForActive =
+        board.nam.cabEnabled && board.nam.activeIrId && board.nam.activeIrId === this.loadedIrId
+          ? this.loadedIrBuffer
+          : null;
+      stages.push(buildNamPostEqAndCabNodes(this.ctx, board.nam, irBufForActive));
+
+      if (board.nam.cabEnabled && board.nam.activeIrId && board.nam.activeIrId !== this.loadedIrId) {
+        pendingTasks.push(this.loadCabinetIrAndRebuild(board.nam.activeIrId));
+      }
+    }
+
+    this.readyPromise = Promise.all(pendingTasks).then(() => undefined);
+
+    // 3. FX Loop / Post-Amp Pedals (in exact signal-chain order)
+    for (const pedal of board.pedals) {
+      if (pedal.enabled && pedal.position === 'post') {
+        stages.push(buildPedalNodes(this.ctx, pedal));
+      }
+    }
+
+    // Wire everything sequentially: input -> stage[0] -> ... -> limiter -> masterGain -> destination
+    let cursor: AudioNode = this.input;
+    for (const stage of stages) {
+      cursor.connect(stage.input);
+      cursor = stage.output;
+      this.activeDisposables.push(stage.dispose);
+    }
+    cursor.connect(this.limiter);
+  }
+
+  private async loadCabinetIrAndRebuild(irId: string): Promise<void> {
+    const raw = await loadCabinetIrBytes(irId);
+    if (!raw) return;
+    try {
+      const decoded = await this.ctx.decodeAudioData(raw);
+      this.loadedIrId = irId;
+      this.loadedIrBuffer = decoded;
+      if (this.latestBoard && this.latestBoard.nam.activeIrId === irId) {
+        this.rebuild(this.latestBoard);
+      }
+    } catch {
+      // Ignore corrupt IR WAV decode errors
+    }
+  }
+
+  private teardownChain(): void {
+    try {
+      this.input.disconnect();
+    } catch {
+      // Ignore
+    }
+    for (const fn of this.activeDisposables) {
+      fn();
+    }
+    this.activeDisposables = [];
+  }
+
+  public dispose(): void {
+    this.teardownChain();
+    this.namController.dispose();
+    try {
+      this.limiter.disconnect();
+      this.masterGain.disconnect();
+    } catch {
+      // Ignore
+    }
+  }
+}

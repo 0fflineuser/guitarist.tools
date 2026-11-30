@@ -1,0 +1,41 @@
+@layer components {
+  .page {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-5);
+  }
+
+  .header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: var(--space-4);
+  }
+
+  .kicker {
+    display: inline-block;
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: var(--accent-primary);
+    margin-block-end: var(--space-1);
+  }
+
+  .title {
+    font-size: var(--text-2xl);
+  }
+
+  .subtitle {
+    color: var(--text-secondary);
+    max-inline-size: 46rem;
+    margin-block-start: var(--space-2);
+  }
+
+  .cagedStack {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-4);
+  }
+}

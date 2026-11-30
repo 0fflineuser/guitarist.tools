@@ -1,0 +1,630 @@
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import type { MetronomeSound } from '../../domain/types';
+import {
+  computeDebounceSec,
+  computeTimingStats,
+  getRhythmPattern,
+  isTargetSlot,
+  matchAttackToTarget,
+  RHYTHM_PATTERNS,
+  type HitJudgment,
+  type RhythmPatternId,
+  type ScheduledTarget,
+} from '../../domain/rhythm';
+import { MetronomeEngine, type MetronomeStepInfo } from '../../audio/metronome';
+import { rhythmInput } from '../../audio/rhythmInput';
+import { usePractice } from '../../state/store';
+import { getExerciseStats } from '../../domain/progress';
+import type { ClickSubdivision } from '../../audio/nativeRhythmBridge';
+import { Badge, Button, Card, SegmentedControl } from '../ui/Primitives';
+import { RhythmSyncCanvas, type RhythmCanvasStateRef } from './RhythmSyncCanvas';
+import { TimingTelemetryCard } from './TimingTelemetryCard';
+import styles from './RhythmSyncMonitor.module.css';
+
+const SOUNDS: readonly { value: MetronomeSound; label: string }[] = [
+  { value: 'woodblock', label: 'Wood' },
+  { value: 'synth', label: 'Click' },
+  { value: 'cowbell', label: 'Bell' },
+];
+
+const CLICK_SUBDIVISIONS: readonly { value: ClickSubdivision; label: string }[] = [
+  { value: '1/2', label: '1/2' },
+  { value: '1/4', label: '1/4' },
+  { value: '1/8', label: '1/8' },
+  { value: '1/16', label: '1/16' },
+];
+
+const MAX_JUDGMENTS = 64;
+const SLOTS_PER_BAR = 16;
+
+interface RhythmSyncMonitorProps {
+  initialPatternId?: RhythmPatternId;
+}
+
+/** Interactive guitar-to-metronome rhythm synchronization trainer (Gallop, Downpicking, 16ths). */
+export function RhythmSyncMonitor({ initialPatternId = 'gallop' }: RhythmSyncMonitorProps) {
+  const { data, logBpm, rememberExerciseBpm, setMetronomeSound } = usePractice();
+  const inputSnap = useSyncExternalStore(rhythmInput.subscribe, rhythmInput.getSnapshot);
+
+  const [patternId, setPatternId] = useState<RhythmPatternId>(initialPatternId);
+  const pattern = getRhythmPattern(patternId);
+
+  const [bpm, setBpm] = useState<number>(
+    () => data.lastBpmByExercise[pattern.linkedExerciseId] ?? pattern.defaultBpm,
+  );
+  const [clickSubdivision, setClickSubdivision] = useState<ClickSubdivision>('1/4');
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [activeSlot, setActiveSlot] = useState<number>(-1);
+  const [slotGrades, setSlotGrades] = useState<Record<number, HitJudgment['grade']>>({});
+  const [judgments, setJudgments] = useState<HitJudgment[]>([]);
+  const [lastJudgment, setLastJudgment] = useState<HitJudgment | null>(null);
+  const [justLogged, setJustLogged] = useState(false);
+  const [calibrating, setCalibrating] = useState(false);
+  const [calibrationCount, setCalibrationCount] = useState(0);
+  const calibrationOffsetsRef = useRef<number[]>([]);
+  const calibratingRef = useRef(false);
+
+  const levelBarRef = useRef<HTMLDivElement | null>(null);
+  const metronomeRef = useRef<MetronomeEngine | null>(null);
+  const scheduledTargetsRef = useRef<ScheduledTarget[]>([]);
+  const consumedTargetIdsRef = useRef<Set<number>>(new Set());
+  const nextTargetIdRef = useRef(1);
+  const patternRef = useRef(pattern);
+
+  const canvasStateRef = useRef<RhythmCanvasStateRef>({
+    isPlaying: false,
+    bpm,
+    barIndex: 0,
+    barStartAudioTime: 0,
+    barDurationSec: (60 / bpm) * 4,
+    threshold: inputSnap.threshold,
+    samples: [],
+    markers: [],
+    getCurrentAudioTime: () => metronomeRef.current?.getCurrentAudioTime() ?? 0,
+  });
+
+  useEffect(() => {
+    patternRef.current = pattern;
+  }, [pattern]);
+
+  useEffect(() => {
+    canvasStateRef.current.threshold = inputSnap.threshold;
+  }, [inputSnap.threshold]);
+
+  useEffect(() => {
+    rhythmInput.setMinDebounceSec(computeDebounceSec(bpm));
+    canvasStateRef.current.bpm = bpm;
+    canvasStateRef.current.barDurationSec = (60 / bpm) * 4;
+    metronomeRef.current?.setTempo(bpm);
+  }, [bpm]);
+
+  useEffect(() => {
+    metronomeRef.current?.setSoundType(data.metronomeSound);
+  }, [data.metronomeSound]);
+
+  useEffect(() => {
+    const engine = metronomeRef.current;
+    if (!engine) return;
+    if (clickSubdivision === '1/2') {
+      engine.halfNoteClick = true;
+      engine.setSubdivision(1);
+    } else {
+      engine.halfNoteClick = false;
+      engine.setSubdivision(clickSubdivision === '1/16' ? 4 : clickSubdivision === '1/8' ? 2 : 1);
+    }
+  }, [clickSubdivision]);
+
+  // Mount persistent MetronomeEngine & audio-clock scheduler
+  useEffect(() => {
+    const engine = new MetronomeEngine({
+      tempo: bpm,
+      beatsPerBar: 4,
+      subdivision: 1, // Quarter-note click keeps gallop groove super clear without clutter
+      soundType: data.metronomeSound,
+    });
+
+    engine.onStep = (step: MetronomeStepInfo) => {
+      // Every 3 ticks on the 12-ticks/beat grid equals one 16th-note slot (0..15)
+      if (step.tick % 3 !== 0) return;
+      const slotInBar = Math.floor(step.tick / 3);
+      const curState = canvasStateRef.current;
+
+      if (slotInBar === 0) {
+        curState.barIndex = step.barIndex;
+        curState.barStartAudioTime = step.audioTime;
+        curState.barDurationSec = step.barDurationSec;
+        curState.samples = curState.samples.filter((s) => step.barIndex - s.barIndex <= 1);
+        curState.markers = curState.markers.filter((m) => step.barIndex - m.barIndex <= 1);
+        scheduledTargetsRef.current = scheduledTargetsRef.current.filter(
+          (t) => step.audioTime - t.audioTime < 3,
+        );
+      }
+
+      if (isTargetSlot(patternRef.current, slotInBar)) {
+        scheduledTargetsRef.current.push({
+          id: nextTargetIdRef.current++,
+          barIndex: step.barIndex,
+          slotInBar,
+          audioTime: step.audioTime,
+        });
+      }
+
+      const delayMs = Math.max(0, (step.audioTime - engine.getCurrentAudioTime()) * 1000);
+      window.setTimeout(() => {
+        if (!engine.isPlaying) return;
+        setActiveSlot(slotInBar);
+        if (slotInBar === 0) {
+          setSlotGrades({});
+        }
+      }, delayMs);
+    };
+
+    metronomeRef.current = engine;
+    return () => {
+      engine.stop();
+      metronomeRef.current = null;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Subscribe to 60fps guitar waveform envelope & pick-attack timestamps
+  useEffect(() => {
+    const unsubFrame = rhythmInput.onFrame((rms, _peak, audioTime) => {
+      if (levelBarRef.current) {
+        const pct = Math.min(100, Math.round((rms / 0.25) * 100));
+        levelBarRef.current.style.inlineSize = `${pct}%`;
+      }
+
+      const cs = canvasStateRef.current;
+      if (!cs.isPlaying || cs.barDurationSec <= 0) return;
+
+      const elapsed = audioTime - cs.barStartAudioTime;
+      const barDelta = Math.floor(elapsed / cs.barDurationSec);
+      const frac = ((elapsed / cs.barDurationSec) % 1 + 1) % 1;
+      cs.samples.push({
+        barFraction: frac,
+        rms,
+        barIndex: cs.barIndex + Math.max(0, barDelta),
+      });
+      if (cs.samples.length > 480) {
+        cs.samples.splice(0, cs.samples.length - 480);
+      }
+    });
+
+    const unsubAttack = rhythmInput.onAttack((compensatedAudioTime, _strength, rawAudioTime) => {
+      const cs = canvasStateRef.current;
+      if (!cs.isPlaying || cs.barDurationSec <= 0) return;
+
+      // Calibration mode: measure raw signed latency on quarter-note clicks and set median offset
+      if (calibratingRef.current) {
+        const beatSec = 60 / cs.bpm;
+        const beatIndex = Math.round((rawAudioTime - cs.barStartAudioTime) / beatSec);
+        const expectedBeatTime = cs.barStartAudioTime + beatIndex * beatSec;
+        const rawOffsetMs = Math.round((rawAudioTime - expectedBeatTime) * 1000);
+        if (Math.abs(rawOffsetMs) <= 180) {
+          calibrationOffsetsRef.current.push(rawOffsetMs);
+          const count = calibrationOffsetsRef.current.length;
+          setCalibrationCount(count);
+          if (count >= 8) {
+            const sorted = [...calibrationOffsetsRef.current].sort((a, b) => a - b);
+            const median = sorted[Math.floor(sorted.length / 2)] ?? 0;
+            rhythmInput.setLatencyMs(median);
+            calibratingRef.current = false;
+            setCalibrating(false);
+            calibrationOffsetsRef.current = [];
+          }
+        }
+        return;
+      }
+
+      const sixteenthSec = 60 / cs.bpm / 4;
+      const maxWindowSec = Math.min(0.11, sixteenthSec * 0.72);
+      const judgment = matchAttackToTarget(
+        compensatedAudioTime,
+        scheduledTargetsRef.current,
+        consumedTargetIdsRef.current,
+        maxWindowSec,
+      );
+
+      const elapsed = compensatedAudioTime - cs.barStartAudioTime;
+      const barFrac = ((elapsed / cs.barDurationSec) % 1 + 1) % 1;
+
+      if (judgment) {
+        consumedTargetIdsRef.current.add(judgment.targetId);
+        cs.markers.push({
+          barFraction: barFrac,
+          barIndex: cs.barIndex,
+          grade: judgment.grade,
+          deltaMs: judgment.deltaMs,
+        });
+        setLastJudgment(judgment);
+        setSlotGrades((prev) => ({ ...prev, [judgment.slotInBar]: judgment.grade }));
+        setJudgments((prev) => [...prev.slice(-(MAX_JUDGMENTS - 1)), judgment]);
+      } else {
+        cs.markers.push({
+          barFraction: barFrac,
+          barIndex: cs.barIndex,
+          grade: 'off',
+          deltaMs: 99,
+        });
+      }
+    });
+
+    return () => {
+      unsubFrame();
+      unsubAttack();
+    };
+  }, []);
+
+  const handleSelectPattern = (nextId: RhythmPatternId) => {
+    const nextPattern = getRhythmPattern(nextId);
+    setPatternId(nextId);
+    const nextBpm = data.lastBpmByExercise[nextPattern.linkedExerciseId] ?? nextPattern.defaultBpm;
+    setBpm(nextBpm);
+    setJudgments([]);
+    setLastJudgment(null);
+    setSlotGrades({});
+    scheduledTargetsRef.current = [];
+    consumedTargetIdsRef.current.clear();
+    canvasStateRef.current.markers = [];
+  };
+
+  const togglePlay = useCallback(() => {
+    const engine = metronomeRef.current;
+    if (!engine) return;
+    if (engine.isPlaying) {
+      engine.stop();
+      setIsPlaying(false);
+      setActiveSlot(-1);
+      canvasStateRef.current.isPlaying = false;
+    } else {
+      scheduledTargetsRef.current = [];
+      consumedTargetIdsRef.current.clear();
+      canvasStateRef.current.samples = [];
+      canvasStateRef.current.markers = [];
+      const startAt = engine.start();
+      canvasStateRef.current.barIndex = 0;
+      canvasStateRef.current.barStartAudioTime = startAt;
+      canvasStateRef.current.barDurationSec = (60 / engine.tempo) * 4;
+      canvasStateRef.current.isPlaying = true;
+      setIsPlaying(true);
+    }
+  }, []);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.code !== 'Space') return;
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'BUTTON') return;
+      e.preventDefault();
+      togglePlay();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [togglePlay]);
+
+  const updateBpm = (next: number) => {
+    const clamped = Math.max(40, Math.min(260, Math.round(next)));
+    setBpm(clamped);
+    rememberExerciseBpm(pattern.linkedExerciseId, clamped);
+  };
+
+  const handleLogBpm = () => {
+    logBpm(pattern.linkedExerciseId, bpm, pattern.subdivision, `${pattern.title} sync (${stats.onGridPercent}% on-grid)`);
+    setJustLogged(true);
+    window.setTimeout(() => setJustLogged(false), 1600);
+  };
+
+  const stats = computeTimingStats(judgments);
+  const exerciseStats = getExerciseStats(pattern.linkedExerciseId, data.bpmLogs);
+  const isConnected = inputSnap.status === 'connected';
+  const gatePercent = Math.min(100, Math.round((inputSnap.threshold / 0.25) * 100));
+
+  return (
+    <div className={styles.wrapper}>
+      <Card className={styles.patternCard}>
+        <div className={styles.patternHeader}>
+          <div>
+            <div className={styles.badges}>
+              <Badge tone="accent">Live Audio Rhythm Sync</Badge>
+              <Badge tone="neutral">Goal {pattern.graduationBpm} BPM</Badge>
+              {exerciseStats.bestBpm && <Badge tone="success">PB {exerciseStats.bestBpm} BPM</Badge>}
+            </div>
+            <h2 className={styles.patternTitle}>{pattern.title}</h2>
+            <p className={styles.patternSub}>{pattern.subtitle}</p>
+          </div>
+
+          <SegmentedControl<RhythmPatternId>
+            ariaLabel="Rhythm pattern"
+            value={patternId}
+            onChange={handleSelectPattern}
+            options={RHYTHM_PATTERNS.map((p) => ({ value: p.id, label: p.shortLabel }))}
+          />
+        </div>
+      </Card>
+
+      <div className={styles.controlGrid}>
+        <Card className={styles.controlCard}>
+          <div className={styles.cardTop}>
+            <div>
+              <h3 className={styles.cardHeading}>Guitar Audio Input</h3>
+              <p className={styles.cardHint}>
+                {isConnected
+                  ? `${inputSnap.engineMode === 'worklet' ? 'AudioWorklet 2.7ms' : 'Analyser'} · ${(inputSnap.sampleRate / 1000).toFixed(1)}kHz · ${inputSnap.detectedChannelCount}ch${inputSnap.hardwareLatencyMs > 0 ? ` · OS ~${inputSnap.hardwareLatencyMs}ms` : ''}`
+                  : 'Connect USB-C interface (e.g. Fractal AM4) or mic to view live waveform.'}
+              </p>
+            </div>
+            <Button
+              variant={isConnected ? 'secondary' : 'primary'}
+              size="sm"
+              icon={isConnected ? 'mic_off' : 'mic'}
+              onClick={() => (isConnected ? rhythmInput.disconnect() : void rhythmInput.connect())}
+            >
+              {inputSnap.status === 'connecting' ? 'Connecting…' : isConnected ? 'Disconnect' : 'Enable Mic'}
+            </Button>
+          </div>
+
+          {inputSnap.error && (
+            <div className={styles.errorBox} role="alert">
+              {inputSnap.error}
+            </div>
+          )}
+
+          {inputSnap.devices.length > 1 && (
+            <label className={styles.inlineField}>
+              <span>Input Device</span>
+              <select
+                value={inputSnap.selectedDeviceId}
+                onChange={(e) => rhythmInput.selectDevice(e.target.value)}
+              >
+                {inputSnap.devices.map((d, i) => (
+                  <option key={d.deviceId || i} value={d.deviceId}>
+                    {d.label || `Audio Input ${i + 1}`}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+
+          {isConnected && inputSnap.detectedChannelCount >= 3 && (
+            <label className={styles.inlineField}>
+              <span>USB Channels (Dry DI recommended)</span>
+              <select
+                value={inputSnap.channelMode}
+                onChange={(e) => rhythmInput.setChannelMode(e.target.value as 'auto' | 'ch1-2' | 'ch3-4')}
+              >
+                <option value="ch3-4">Ch 3–4 (Dry DI — cleanest pick attacks)</option>
+                <option value="ch1-2">Ch 1–2 (Wet Amp Output)</option>
+                <option value="auto">Ch 1 (Default Mono)</option>
+              </select>
+            </label>
+          )}
+
+          <div className={styles.meterWrap}>
+            <div className={styles.meterLabelRow}>
+              <span>Input Level vs. Pick Gate</span>
+              <span className="mono-tabular">{isConnected ? 'Live' : 'Idle'}</span>
+            </div>
+            <div className={styles.levelTrack} aria-hidden="true">
+              <div ref={levelBarRef} className={styles.levelFill} />
+              <div className={styles.gateMarker} style={{ insetInlineStart: `${gatePercent}%` }} />
+            </div>
+          </div>
+
+          <div className={styles.slidersRow}>
+            <label className={styles.sliderField}>
+              <div className={styles.sliderTop}>
+                <span>Pick Sensitivity Gate</span>
+                <span className="mono-tabular">{Math.round(inputSnap.threshold * 1000)}</span>
+              </div>
+              <input
+                type="range"
+                min={0.01}
+                max={0.22}
+                step={0.005}
+                value={inputSnap.threshold}
+                onChange={(e) => rhythmInput.setThreshold(Number(e.target.value))}
+              />
+            </label>
+
+            <label className={styles.sliderField}>
+              <div className={styles.sliderTop}>
+                <span>Latency Offset</span>
+                <span className="mono-tabular">
+                  {inputSnap.latencyMs > 0 ? '+' : ''}
+                  {inputSnap.latencyMs} ms
+                </span>
+              </div>
+              <input
+                type="range"
+                min={-60}
+                max={160}
+                step={2}
+                value={inputSnap.latencyMs}
+                onChange={(e) => rhythmInput.setLatencyMs(Number(e.target.value))}
+              />
+            </label>
+          </div>
+
+          <div className={styles.calibrateRow}>
+            <Button
+              variant={calibrating ? 'primary' : 'secondary'}
+              size="sm"
+              icon="tune"
+              disabled={!isConnected}
+              onClick={() => {
+                if (calibrating) {
+                  calibratingRef.current = false;
+                  setCalibrating(false);
+                  calibrationOffsetsRef.current = [];
+                  return;
+                }
+                calibrationOffsetsRef.current = [];
+                setCalibrationCount(0);
+                calibratingRef.current = true;
+                setCalibrating(true);
+                if (!isPlaying) togglePlay();
+              }}
+            >
+              {calibrating ? `Play 8 quarter notes (${calibrationCount}/8)…` : 'Auto-Calibrate Latency'}
+            </Button>
+            <span className={styles.calHint}>Zeros out USB-C / OS audio delay</span>
+          </div>
+        </Card>
+
+        <Card className={styles.controlCard}>
+          <div className={styles.cardTop}>
+            <div>
+              <h3 className={styles.cardHeading}>Metronome Lock</h3>
+              <p className={styles.cardHint}>Press Spacebar to start/stop the click.</p>
+            </div>
+            <div className={styles.soundChips} role="radiogroup" aria-label="Click sound">
+              {SOUNDS.map((s) => (
+                <button
+                  key={s.value}
+                  type="button"
+                  role="radio"
+                  aria-checked={data.metronomeSound === s.value}
+                  className={`${styles.soundChip} ${data.metronomeSound === s.value ? styles.soundChipActive : ''}`}
+                  onClick={() => setMetronomeSound(s.value)}
+                >
+                  {s.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className={styles.bpmRow}>
+            <div className={styles.nudgePair}>
+              <button type="button" className={styles.nudgeBtn} onClick={() => updateBpm(bpm - 5)}>
+                −5
+              </button>
+              <button type="button" className={styles.nudgeBtn} onClick={() => updateBpm(bpm - 1)}>
+                −1
+              </button>
+            </div>
+
+            <div className={styles.bpmReadout}>
+              <span className={`${styles.bpmDigits} mono-tabular`}>{bpm}</span>
+              <span className={styles.bpmUnit}>BPM</span>
+            </div>
+
+            <div className={styles.nudgePair}>
+              <button type="button" className={styles.nudgeBtn} onClick={() => updateBpm(bpm + 1)}>
+                +1
+              </button>
+              <button type="button" className={styles.nudgeBtn} onClick={() => updateBpm(bpm + 5)}>
+                +5
+              </button>
+            </div>
+          </div>
+
+          <input
+            type="range"
+            min={50}
+            max={240}
+            value={bpm}
+            onChange={(e) => updateBpm(Number(e.target.value))}
+            aria-label="Tempo slider"
+          />
+
+          <div className={styles.calibrateRow}>
+            <span className={styles.calHint}>Click Subdivision</span>
+            <div className={styles.soundChips} role="radiogroup" aria-label="Metronome click subdivision">
+              {CLICK_SUBDIVISIONS.map((sub) => (
+                <button
+                  key={sub.value}
+                  type="button"
+                  role="radio"
+                  aria-checked={clickSubdivision === sub.value}
+                  className={`${styles.soundChip} ${clickSubdivision === sub.value ? styles.soundChipActive : ''}`}
+                  onClick={() => setClickSubdivision(sub.value)}
+                >
+                  {sub.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className={styles.transportRow}>
+            <Button
+              variant="primary"
+              size="lg"
+              icon={isPlaying ? 'stop' : 'play_arrow'}
+              className={styles.startBtn}
+              onClick={togglePlay}
+            >
+              {isPlaying ? 'Stop Sync' : 'Start Sync'}
+            </Button>
+            <Button
+              variant={justLogged ? 'primary' : 'secondary'}
+              size="lg"
+              icon={justLogged ? 'check' : 'bookmark_add'}
+              onClick={handleLogBpm}
+            >
+              {justLogged ? 'Logged!' : `Log ${bpm}`}
+            </Button>
+          </div>
+        </Card>
+      </div>
+
+      <Card className={styles.scopeCard}>
+        <div className={styles.scopeHeader}>
+          <div>
+            <h3 className={styles.cardHeading}>Waveform vs. Metronome Grid (1 Bar)</h3>
+            <p className={styles.cardHint}>{pattern.coachingTip}</p>
+          </div>
+          <div className={styles.legendRow}>
+            <span className={styles.legendItem}>
+              <span className={`${styles.dot} ${styles.dotTight}`} /> Tight (±25ms)
+            </span>
+            <span className={styles.legendItem}>
+              <span className={`${styles.dot} ${styles.dotClose}`} /> Close (±55ms)
+            </span>
+            <span className={styles.legendItem}>
+              <span className={`${styles.dot} ${styles.dotOff}`} /> Off-Grid
+            </span>
+          </div>
+        </div>
+
+        <RhythmSyncCanvas pattern={pattern} stateRef={canvasStateRef} />
+
+        <div className={styles.stepGrid} aria-label="16th-note bar rhythm pattern">
+          {Array.from({ length: SLOTS_PER_BAR }, (_, slot) => {
+            const isTarget = isTargetSlot(pattern, slot);
+            const isCurrent = isPlaying && activeSlot === slot;
+            const grade = slotGrades[slot];
+            const label = pattern.slotLabels[slot % 4] ?? '·';
+            return (
+              <div
+                key={slot}
+                className={[
+                  styles.slotCell,
+                  slot % 4 === 0 ? styles.slotBeatStart : '',
+                  isTarget ? styles.slotTarget : styles.slotRest,
+                  isCurrent ? styles.slotNow : '',
+                  grade ? styles[`grade_${grade}`] : '',
+                ]
+                  .filter(Boolean)
+                  .join(' ')}
+              >
+                <span className="mono-tabular">{label}</span>
+              </div>
+            );
+          })}
+        </div>
+      </Card>
+
+      <TimingTelemetryCard
+        stats={stats}
+        lastJudgment={lastJudgment}
+        onReset={() => {
+          setJudgments([]);
+          setLastJudgment(null);
+          setSlotGrades({});
+          canvasStateRef.current.markers = [];
+        }}
+      />
+    </div>
+  );
+}

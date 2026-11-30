@@ -1,0 +1,740 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import type { MetronomeSound } from '../../domain/types';
+import {
+  BAR_CYCLE_PRESETS,
+  computeTimingStats,
+  getBarPhase,
+  getRhythmPattern,
+  isTargetSlot,
+  matchAttackToTarget,
+  RHYTHM_PATTERNS,
+  type BarPhaseInfo,
+  type HitJudgment,
+  type RhythmPatternId,
+  type ScheduledTarget,
+} from '../../domain/rhythm';
+import {
+  listNativeAudioDevices,
+  runNativeLoopbackTest,
+  setNativeMetronomeRunning,
+  startNativeAudioEngine,
+  stopNativeAudioEngine,
+  subscribeNativeAudioEvents,
+  updateNativeAudioParams,
+  type ClickSubdivision,
+  type HalLatencyReport,
+  type NativeAudioDeviceList,
+} from '../../audio/nativeRhythmBridge';
+import { usePractice } from '../../state/store';
+import { getExerciseStats } from '../../domain/progress';
+import { Badge, Button, Card, SegmentedControl } from '../ui/Primitives';
+import { RhythmSyncCanvas, type RhythmCanvasStateRef } from './RhythmSyncCanvas';
+import { TimingTelemetryCard } from './TimingTelemetryCard';
+import { LatencyTestBench } from './LatencyTestBench';
+import styles from './RhythmSyncMonitor.module.css';
+
+const SOUNDS: readonly { value: MetronomeSound; label: string }[] = [
+  { value: 'woodblock', label: 'Wood' },
+  { value: 'synth', label: 'Click' },
+  { value: 'cowbell', label: 'Bell' },
+];
+
+const CLICK_SUBDIVISIONS: readonly { value: ClickSubdivision; label: string; title: string }[] = [
+  { value: '1/2', label: '1/2', title: 'Half notes (beats 1 & 3)' },
+  { value: '1/4', label: '1/4', title: 'Quarter notes (every beat)' },
+  { value: '1/8', label: '1/8', title: 'Eighth notes (1 & 2 & 3 & 4 &)' },
+  { value: '1/16', label: '1/16', title: 'Sixteenth notes (1 e & a)' },
+];
+
+const SLOTS_PER_BAR = 16;
+const MAX_JUDGMENTS = 64;
+
+/** Native Rust CoreAudio rhythm sync monitor for near-zero-latency macOS desktop practice. */
+export function NativeCoreAudioSync({ initialPatternId = 'gallop' }: { initialPatternId?: RhythmPatternId }) {
+  const { data, logBpm, rememberExerciseBpm, setMetronomeSound } = usePractice();
+  const [patternId, setPatternId] = useState<RhythmPatternId>(initialPatternId);
+  const pattern = getRhythmPattern(patternId);
+
+  const [devices, setDevices] = useState<NativeAudioDeviceList | null>(null);
+  const [inputDevice, setInputDevice] = useState<string>('');
+  const [outputDevice, setOutputDevice] = useState<string>('');
+  const [bufferFrames, setBufferFrames] = useState<number>(64);
+  const [channelMode, setChannelMode] = useState<string>('ch3-4');
+  const [clickSubdivision, setClickSubdivision] = useState<ClickSubdivision>('1/4');
+  const [threshold, setThreshold] = useState<number>(0.015);
+  const [fineTrimMs, setFineTrimMs] = useState<number>(0);
+
+  const [engineRunning, setEngineRunning] = useState(false);
+  const [engineError, setEngineError] = useState<string | null>(null);
+  const [hal, setHal] = useState<HalLatencyReport | null>(null);
+
+  const [bpm, setBpm] = useState<number>(
+    () => data.lastBpmByExercise[pattern.linkedExerciseId] ?? pattern.defaultBpm,
+  );
+  const [playBars, setPlayBars] = useState<number>(2);
+  const [restBars, setRestBars] = useState<number>(1);
+  const [barPhase, setBarPhase] = useState<BarPhaseInfo>({ mode: 'play', barInPhase: 1, phaseLength: 2 });
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [isConnecting, setIsConnecting] = useState(true);
+  const [activeSlot, setActiveSlot] = useState<number>(-1);
+  const [slotGrades, setSlotGrades] = useState<Record<number, HitJudgment['grade']>>({});
+  const [judgments, setJudgments] = useState<HitJudgment[]>([]);
+  const [lastJudgment, setLastJudgment] = useState<HitJudgment | null>(null);
+  const [justLogged, setJustLogged] = useState(false);
+
+  const [isClickVerifying, setIsClickVerifying] = useState(false);
+  const [clickSamplesMs, setClickSamplesMs] = useState<number[]>([]);
+  const clickVerifyRef = useRef(false);
+
+  const levelBarRef = useRef<HTMLDivElement | null>(null);
+  const chBarRefs = useRef<(HTMLDivElement | null)[]>([null, null, null, null]);
+  const patternRef = useRef(pattern);
+  const cycleRef = useRef({ playBars, restBars });
+  const targetsRef = useRef<ScheduledTarget[]>([]);
+  const scheduledBarsRef = useRef<Set<number>>(new Set());
+  const consumedRef = useRef<Set<number>>(new Set());
+  const nextTargetIdRef = useRef(1);
+  const lastAudioTimeRef = useRef(0);
+  const lastPerfTimeRef = useRef(0);
+
+  const canvasStateRef = useRef<RhythmCanvasStateRef>({
+    isPlaying: false,
+    isRestBar: false,
+    bpm,
+    barIndex: 0,
+    barStartAudioTime: 0,
+    barDurationSec: (60 / bpm) * 4,
+    threshold,
+    samples: [],
+    markers: [],
+    getCurrentAudioTime: () => {
+      if (lastPerfTimeRef.current === 0) return lastAudioTimeRef.current;
+      return lastAudioTimeRef.current + (performance.now() - lastPerfTimeRef.current) / 1000;
+    },
+  });
+
+  useEffect(() => {
+    patternRef.current = pattern;
+  }, [pattern]);
+
+  useEffect(() => {
+    cycleRef.current = { playBars, restBars };
+    scheduledBarsRef.current.clear();
+    targetsRef.current = [];
+  }, [playBars, restBars]);
+
+  const startCoreAudio = useCallback(
+    async (opts: {
+      inDev: string;
+      outDev: string;
+      buf: number;
+      chMode: string;
+      curBpm: number;
+      gate: number;
+      trim: number;
+      snd: MetronomeSound;
+      clickSub: ClickSubdivision;
+    }) => {
+      setEngineError(null);
+      setIsConnecting(true);
+      try {
+        const status = await startNativeAudioEngine({
+          inputDevice: opts.inDev || null,
+          outputDevice: opts.outDev || null,
+          bufferFrames: opts.buf,
+          channelMode: opts.chMode,
+          bpm: opts.curBpm,
+          threshold: opts.gate,
+          soundType: opts.snd,
+          fineTrimMs: opts.trim,
+          clickSubdivision: opts.clickSub,
+        });
+        setEngineRunning(status.running);
+        setHal(status.hal);
+      } catch (err) {
+        setEngineRunning(false);
+        setEngineError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setIsConnecting(false);
+      }
+    },
+    [],
+  );
+
+  // Discover CoreAudio devices & auto-connect to Fractal AM4 (Ch 3-4 Dry DI, 64 smp = 1.33ms)
+  useEffect(() => {
+    let active = true;
+    void listNativeAudioDevices().then((list) => {
+      if (!active) return;
+      setDevices(list);
+      const recIn = list.recommendedInput ?? list.inputs[0]?.name ?? '';
+      const recOut = list.recommendedOutput ?? list.outputs[0]?.name ?? '';
+      const inMeta = list.inputs.find((d) => d.name === recIn);
+      const bestCh = inMeta && inMeta.channels >= 3 ? 'ch3-4' : 'auto';
+      setInputDevice(recIn);
+      setOutputDevice(recOut);
+      setChannelMode(bestCh);
+      void startCoreAudio({
+        inDev: recIn,
+        outDev: recOut,
+        buf: 64,
+        chMode: bestCh,
+        curBpm: bpm,
+        gate: threshold,
+        trim: fineTrimMs,
+        snd: data.metronomeSound,
+        clickSub: clickSubdivision,
+      });
+    });
+
+    return () => {
+      active = false;
+      void stopNativeAudioEngine();
+    };
+    // Run once on mount to auto-connect Fractal AM4 / CoreAudio.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Subscribe to real-time Rust CoreAudio events
+  useEffect(() => {
+    let cleanup: (() => void) | null = null;
+    void subscribeNativeAudioEvents({
+      onFrame: (ev) => {
+        lastAudioTimeRef.current = ev.audioTime;
+        lastPerfTimeRef.current = performance.now();
+        if (levelBarRef.current) {
+          // Use peak level scaled for Dry DI readability (0.15 full-scale)
+          const pct = Math.min(100, Math.round((ev.peak / 0.15) * 100));
+          levelBarRef.current.style.inlineSize = `${pct}%`;
+        }
+        if (ev.channelPeaks) {
+          for (let i = 0; i < 4; i++) {
+            const el = chBarRefs.current[i];
+            if (el) {
+              const p = Math.min(100, Math.round(((ev.channelPeaks[i] ?? 0) / 0.18) * 100));
+              el.style.inlineSize = `${p}%`;
+            }
+          }
+        }
+        const cs = canvasStateRef.current;
+        if (!cs.isPlaying || cs.barDurationSec <= 0) return;
+        const elapsed = ev.audioTime - cs.barStartAudioTime;
+        const frac = (((elapsed / cs.barDurationSec) % 1) + 1) % 1;
+        cs.samples.push({ barFraction: frac, rms: ev.peak * 0.85, barIndex: cs.barIndex });
+        if (cs.samples.length > 520) cs.samples.splice(0, cs.samples.length - 520);
+      },
+      onStep: (step) => {
+        lastAudioTimeRef.current = step.audioTime;
+        lastPerfTimeRef.current = performance.now();
+        const cs = canvasStateRef.current;
+
+        // Pre-populate target slots ONLY for active PLAY bars (never grade hits during REST bars)
+        const ensureBarScheduled = (bIndex: number, bStart: number, bDur: number) => {
+          if (scheduledBarsRef.current.has(bIndex)) return;
+          scheduledBarsRef.current.add(bIndex);
+          const phase = getBarPhase(bIndex, cycleRef.current.playBars, cycleRef.current.restBars);
+          if (phase.mode === 'rest') return;
+          const slotDur = bDur / SLOTS_PER_BAR;
+          for (let s = 0; s < SLOTS_PER_BAR; s++) {
+            if (isTargetSlot(patternRef.current, s)) {
+              targetsRef.current.push({
+                id: nextTargetIdRef.current++,
+                barIndex: bIndex,
+                slotInBar: s,
+                audioTime: bStart + s * slotDur,
+              });
+            }
+          }
+        };
+
+        if (step.slotInBar === 0) {
+          const curPhase = getBarPhase(step.barIndex, cycleRef.current.playBars, cycleRef.current.restBars);
+          cs.barIndex = step.barIndex;
+          cs.barStartAudioTime = step.barStartTime;
+          cs.barDurationSec = step.barDurationSec;
+          cs.isRestBar = curPhase.mode === 'rest';
+          cs.samples = cs.samples.filter((s) => step.barIndex - s.barIndex <= 1);
+          cs.markers = cs.markers.filter((m) => step.barIndex - m.barIndex <= 1);
+          targetsRef.current = targetsRef.current.filter((t) => step.audioTime - t.audioTime < 3);
+          setBarPhase(curPhase);
+          setSlotGrades({});
+        }
+
+        ensureBarScheduled(step.barIndex, step.barStartTime, step.barDurationSec);
+        ensureBarScheduled(step.barIndex + 1, step.barStartTime + step.barDurationSec, step.barDurationSec);
+        setActiveSlot(step.slotInBar);
+      },
+      onAttack: (ev) => {
+        const cs = canvasStateRef.current;
+        if (!cs.isPlaying || cs.barDurationSec <= 0) return;
+
+        if (clickVerifyRef.current) {
+          const beatSec = 60 / cs.bpm;
+          const beatIdx = Math.round((ev.audioTime - cs.barStartAudioTime) / beatSec);
+          const expected = cs.barStartAudioTime + beatIdx * beatSec;
+          const offsetMs = Math.round((ev.audioTime - expected) * 1000 * 10) / 10;
+          if (Math.abs(offsetMs) <= 120) {
+            setClickSamplesMs((prev) => {
+              const next = [...prev, offsetMs];
+              if (next.length >= 8) {
+                clickVerifyRef.current = false;
+                setIsClickVerifying(false);
+              }
+              return next;
+            });
+          }
+          return;
+        }
+
+        const sixteenthSec = 60 / cs.bpm / 4;
+        const maxWindowSec = Math.min(0.11, sixteenthSec * 0.72);
+        const judgment = matchAttackToTarget(ev.audioTime, targetsRef.current, consumedRef.current, maxWindowSec);
+        const elapsed = ev.audioTime - cs.barStartAudioTime;
+        const barFrac = (((elapsed / cs.barDurationSec) % 1) + 1) % 1;
+
+        if (judgment) {
+          consumedRef.current.add(judgment.targetId);
+          cs.markers.push({ barFraction: barFrac, barIndex: cs.barIndex, grade: judgment.grade, deltaMs: judgment.deltaMs });
+          setLastJudgment(judgment);
+          setSlotGrades((prev) => ({ ...prev, [judgment.slotInBar]: judgment.grade }));
+          setJudgments((prev) => [...prev.slice(-(MAX_JUDGMENTS - 1)), judgment]);
+        } else if (!cs.isRestBar) {
+          // Ignore stray noise or string muting during REST bars so accuracy & streaks stay pure
+          cs.markers.push({ barFraction: barFrac, barIndex: cs.barIndex, grade: 'off', deltaMs: 99 });
+        }
+      },
+    }).then((fn) => {
+      cleanup = fn;
+    });
+
+    return () => {
+      cleanup?.();
+    };
+  }, []);
+
+  const togglePlay = useCallback(() => {
+    const next = !isPlaying;
+    setIsPlaying(next);
+    canvasStateRef.current.isPlaying = next;
+    if (next) {
+      targetsRef.current = [];
+      scheduledBarsRef.current.clear();
+      consumedRef.current.clear();
+      canvasStateRef.current.samples = [];
+      canvasStateRef.current.markers = [];
+    } else {
+      setActiveSlot(-1);
+    }
+    void setNativeMetronomeRunning(next);
+  }, [isPlaying]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.code !== 'Space') return;
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'BUTTON') return;
+      e.preventDefault();
+      togglePlay();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [togglePlay]);
+
+  const updateBpm = (next: number) => {
+    const clamped = Math.max(40, Math.min(260, Math.round(next)));
+    setBpm(clamped);
+    canvasStateRef.current.bpm = clamped;
+    canvasStateRef.current.barDurationSec = (60 / clamped) * 4;
+    scheduledBarsRef.current.clear();
+    targetsRef.current = [];
+    rememberExerciseBpm(pattern.linkedExerciseId, clamped);
+    void updateNativeAudioParams({ bpm: clamped });
+  };
+
+  const handleRestartWith = (patch: { inDev?: string; outDev?: string; buf?: number; chMode?: string }) => {
+    const nextIn = patch.inDev ?? inputDevice;
+    const nextOut = patch.outDev ?? outputDevice;
+    const nextBuf = patch.buf ?? bufferFrames;
+    const nextCh = patch.chMode ?? channelMode;
+    setInputDevice(nextIn);
+    setOutputDevice(nextOut);
+    setBufferFrames(nextBuf);
+    setChannelMode(nextCh);
+    void startCoreAudio({
+      inDev: nextIn,
+      outDev: nextOut,
+      buf: nextBuf,
+      chMode: nextCh,
+      curBpm: bpm,
+      gate: threshold,
+      trim: fineTrimMs,
+      snd: data.metronomeSound,
+      clickSub: clickSubdivision,
+    });
+  };
+
+  const handleSelectPattern = (nextId: RhythmPatternId) => {
+    const nextPat = getRhythmPattern(nextId);
+    setPatternId(nextId);
+    const nextBpm = data.lastBpmByExercise[nextPat.linkedExerciseId] ?? nextPat.defaultBpm;
+    updateBpm(nextBpm);
+    setJudgments([]);
+    setLastJudgment(null);
+    setSlotGrades({});
+    targetsRef.current = [];
+    scheduledBarsRef.current.clear();
+    consumedRef.current.clear();
+    canvasStateRef.current.markers = [];
+  };
+
+  const stats = computeTimingStats(judgments);
+  const exerciseStats = getExerciseStats(pattern.linkedExerciseId, data.bpmLogs);
+  const gatePercent = Math.min(100, Math.round((threshold / 0.15) * 100));
+
+  return (
+    <div className={styles.wrapper}>
+      <Card className={styles.patternCard}>
+        <div className={styles.patternHeader}>
+          <div>
+            <div className={styles.badges}>
+              <Badge tone="success">Native Rust CoreAudio</Badge>
+              <Badge tone="neutral">Goal {pattern.graduationBpm} BPM</Badge>
+              {exerciseStats.bestBpm && <Badge tone="accent">PB {exerciseStats.bestBpm} BPM</Badge>}
+            </div>
+            <h2 className={styles.patternTitle}>{pattern.title}</h2>
+            <p className={styles.patternSub}>{pattern.subtitle}</p>
+          </div>
+          <SegmentedControl<RhythmPatternId>
+            ariaLabel="Rhythm pattern"
+            value={patternId}
+            onChange={handleSelectPattern}
+            options={RHYTHM_PATTERNS.map((p) => ({ value: p.id, label: p.shortLabel }))}
+          />
+        </div>
+      </Card>
+
+      <div className={styles.controlGrid}>
+        <Card className={styles.controlCard}>
+          <div className={styles.cardTop}>
+            <div>
+              <h3 className={styles.cardHeading}>CoreAudio Interface Routing</h3>
+              <p className={styles.cardHint}>Direct 48 kHz macOS CoreAudio — zero browser audio buffer.</p>
+            </div>
+            <Badge tone={isConnecting ? 'accent' : engineRunning ? 'success' : 'danger'}>
+              {isConnecting ? 'Connecting…' : engineRunning ? 'Live' : 'Stopped'}
+            </Badge>
+          </div>
+
+          {engineError && <div className={styles.errorBox}>{engineError}</div>}
+
+          {devices && (
+            <>
+              <label className={styles.inlineField}>
+                <span>Input Device</span>
+                <select value={inputDevice} onChange={(e) => handleRestartWith({ inDev: e.target.value })}>
+                  {devices.inputs.map((d) => (
+                    <option key={d.name} value={d.name}>
+                      {d.name} ({d.channels}ch){d.isFractal ? ' ★' : ''}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <label className={styles.inlineField}>
+                <span>Output Device</span>
+                <select value={outputDevice} onChange={(e) => handleRestartWith({ outDev: e.target.value })}>
+                  {devices.outputs.map((d) => (
+                    <option key={d.name} value={d.name}>
+                      {d.name} ({d.channels}ch){d.isFractal ? ' ★' : ''}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </>
+          )}
+
+          <label className={styles.inlineField}>
+            <span>Input Channels</span>
+            <select
+              value={channelMode}
+              onChange={(e) => {
+                setChannelMode(e.target.value);
+                void updateNativeAudioParams({ channelMode: e.target.value });
+              }}
+            >
+              <option value="ch3-4">Ch 3–4 (AM4 Dry DI — Cleanest Transients)</option>
+              <option value="ch1-2">Ch 1–2 (AM4 Wet Amp Output)</option>
+              <option value="ch3">Ch 3 Only (Dry DI L)</option>
+              <option value="ch4">Ch 4 Only (Dry DI R)</option>
+              <option value="ch1">Ch 1 Only (Wet L)</option>
+              <option value="ch2">Ch 2 Only (Wet R)</option>
+            </select>
+          </label>
+
+          <div className={styles.channelMeters} aria-label="Live per-channel input activity">
+            {(['Ch 1', 'Ch 2', 'Ch 3', 'Ch 4'] as const).map((label, idx) => (
+              <div key={label} className={styles.chMeterItem}>
+                <span className="mono-tabular">{label}</span>
+                <div className={styles.chTrack}>
+                  <div
+                    ref={(el) => {
+                      chBarRefs.current[idx] = el;
+                    }}
+                    className={styles.chFill}
+                  />
+                </div>
+              </div>
+            ))}
+          </div>
+
+          <div className={styles.meterWrap}>
+            <div className={styles.meterLabelRow}>
+              <span>Active Channel Peak vs. Pick Gate</span>
+              <span className="mono-tabular">{Math.round(threshold * 1000)}</span>
+            </div>
+            <div className={styles.levelTrack} aria-hidden="true">
+              <div ref={levelBarRef} className={styles.levelFill} />
+              <div className={styles.gateMarker} style={{ insetInlineStart: `${gatePercent}%` }} />
+            </div>
+          </div>
+
+          <label className={styles.sliderField}>
+            <div className={styles.sliderTop}>
+              <span>Pick Sensitivity Gate (lower = more sensitive)</span>
+              <span className="mono-tabular">{Math.round(threshold * 1000)}</span>
+            </div>
+            <input
+              type="range"
+              min={0.003}
+              max={0.15}
+              step={0.002}
+              value={threshold}
+              onChange={(e) => {
+                const v = Number(e.target.value);
+                setThreshold(v);
+                canvasStateRef.current.threshold = v;
+                void updateNativeAudioParams({ threshold: v });
+              }}
+            />
+          </label>
+        </Card>
+
+        <Card className={styles.controlCard}>
+          <div className={styles.cardTop}>
+            <div>
+              <h3 className={styles.cardHeading}>Hardware Metronome Lock</h3>
+              <p className={styles.cardHint}>Rendered sample-accurately inside CoreAudio callback.</p>
+            </div>
+            <div className={styles.soundChips} role="radiogroup" aria-label="Click sound">
+              {SOUNDS.map((s) => (
+                <button
+                  key={s.value}
+                  type="button"
+                  role="radio"
+                  aria-checked={data.metronomeSound === s.value}
+                  className={`${styles.soundChip} ${data.metronomeSound === s.value ? styles.soundChipActive : ''}`}
+                  onClick={() => {
+                    setMetronomeSound(s.value);
+                    void updateNativeAudioParams({ soundType: s.value });
+                  }}
+                >
+                  {s.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className={styles.bpmRow}>
+            <div className={styles.nudgePair}>
+              <button type="button" className={styles.nudgeBtn} onClick={() => updateBpm(bpm - 5)}>−5</button>
+              <button type="button" className={styles.nudgeBtn} onClick={() => updateBpm(bpm - 1)}>−1</button>
+            </div>
+            <div className={styles.bpmReadout}>
+              <span className={`${styles.bpmDigits} mono-tabular`}>{bpm}</span>
+              <span className={styles.bpmUnit}>BPM</span>
+            </div>
+            <div className={styles.nudgePair}>
+              <button type="button" className={styles.nudgeBtn} onClick={() => updateBpm(bpm + 1)}>+1</button>
+              <button type="button" className={styles.nudgeBtn} onClick={() => updateBpm(bpm + 5)}>+5</button>
+            </div>
+          </div>
+
+          <input type="range" min={50} max={240} value={bpm} onChange={(e) => updateBpm(Number(e.target.value))} />
+
+          <div className={styles.calibrateRow}>
+            <span className={styles.calHint}>Click Subdivision</span>
+            <div className={styles.soundChips} role="radiogroup" aria-label="Metronome click subdivision">
+              {CLICK_SUBDIVISIONS.map((sub) => (
+                <button
+                  key={sub.value}
+                  type="button"
+                  role="radio"
+                  aria-checked={clickSubdivision === sub.value}
+                  title={sub.title}
+                  className={`${styles.soundChip} ${clickSubdivision === sub.value ? styles.soundChipActive : ''}`}
+                  onClick={() => {
+                    setClickSubdivision(sub.value);
+                    void updateNativeAudioParams({ clickSubdivision: sub.value });
+                  }}
+                >
+                  {sub.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className={styles.calibrateRow}>
+            <span className={styles.calHint}>Play / Rest Cycle</span>
+            <div className={styles.soundChips} role="radiogroup" aria-label="Play and rest bar cycle">
+              {BAR_CYCLE_PRESETS.map((preset) => {
+                const isSelected = playBars === preset.playBars && restBars === preset.restBars;
+                return (
+                  <button
+                    key={preset.label}
+                    type="button"
+                    role="radio"
+                    aria-checked={isSelected}
+                    className={`${styles.soundChip} ${isSelected ? styles.soundChipActive : ''}`}
+                    onClick={() => {
+                      setPlayBars(preset.playBars);
+                      setRestBars(preset.restBars);
+                    }}
+                  >
+                    {preset.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className={styles.cycleCustomRow}>
+            <label className={styles.cycleSelect}>
+              <span>Play bars</span>
+              <select value={playBars} onChange={(e) => setPlayBars(Number(e.target.value))}>
+                {[1, 2, 3, 4, 8].map((n) => (
+                  <option key={n} value={n}>
+                    {n} {n === 1 ? 'bar' : 'bars'}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className={styles.cycleSelect}>
+              <span>Rest bars</span>
+              <select value={restBars} onChange={(e) => setRestBars(Number(e.target.value))}>
+                {[0, 1, 2, 4].map((n) => (
+                  <option key={n} value={n}>
+                    {n === 0 ? 'None (continuous)' : `${n} ${n === 1 ? 'bar' : 'bars'}`}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+
+          <div className={styles.transportRow}>
+            <Button variant="primary" size="lg" icon={isPlaying ? 'stop' : 'play_arrow'} className={styles.startBtn} onClick={togglePlay}>
+              {isPlaying ? 'Stop Sync' : 'Start Sync'}
+            </Button>
+            <Button
+              variant={justLogged ? 'primary' : 'secondary'}
+              size="lg"
+              icon={justLogged ? 'check' : 'bookmark_add'}
+              onClick={() => {
+                logBpm(pattern.linkedExerciseId, bpm, pattern.subdivision, `CoreAudio ${pattern.title} (${stats.onGridPercent}% on-grid)`);
+                setJustLogged(true);
+                window.setTimeout(() => setJustLogged(false), 1600);
+              }}
+            >
+              {justLogged ? 'Logged!' : `Log ${bpm}`}
+            </Button>
+          </div>
+        </Card>
+      </div>
+
+      <Card className={styles.scopeCard}>
+        <div className={styles.scopeHeader}>
+          <div>
+            <div className={styles.badges}>
+              <h3 className={styles.cardHeading}>Live CoreAudio Waveform vs. Metronome Grid (1 Bar)</h3>
+              {isPlaying && (
+                <Badge tone={barPhase.mode === 'rest' ? 'info' : 'success'}>
+                  {barPhase.mode === 'rest'
+                    ? `REST · Bar ${barPhase.barInPhase}/${barPhase.phaseLength}${activeSlot >= 12 ? ' · GET READY!' : ''}`
+                    : restBars > 0
+                      ? `PLAY · Bar ${barPhase.barInPhase}/${barPhase.phaseLength}`
+                      : 'PLAYING'}
+                </Badge>
+              )}
+            </div>
+            <p className={styles.cardHint}>{pattern.coachingTip}</p>
+          </div>
+          <div className={styles.legendRow}>
+            <span className={styles.legendItem}><span className={`${styles.dot} ${styles.dotTight}`} /> Tight (±25ms)</span>
+            <span className={styles.legendItem}><span className={`${styles.dot} ${styles.dotClose}`} /> Close (±55ms)</span>
+            <span className={styles.legendItem}><span className={`${styles.dot} ${styles.dotOff}`} /> Off-Grid</span>
+          </div>
+        </div>
+
+        <RhythmSyncCanvas pattern={pattern} stateRef={canvasStateRef} />
+
+        <div className={styles.stepGrid}>
+          {Array.from({ length: SLOTS_PER_BAR }, (_, slot) => {
+            const isTarget = isTargetSlot(pattern, slot);
+            const isCurrent = isPlaying && activeSlot === slot;
+            const grade = slotGrades[slot];
+            return (
+              <div
+                key={slot}
+                className={[
+                  styles.slotCell,
+                  slot % 4 === 0 ? styles.slotBeatStart : '',
+                  isTarget ? styles.slotTarget : styles.slotRest,
+                  isCurrent ? styles.slotNow : '',
+                  grade ? styles[`grade_${grade}`] : '',
+                ].filter(Boolean).join(' ')}
+              >
+                <span className="mono-tabular">{pattern.slotLabels[slot % 4] ?? '·'}</span>
+              </div>
+            );
+          })}
+        </div>
+      </Card>
+
+      <TimingTelemetryCard
+        stats={stats}
+        lastJudgment={lastJudgment}
+        onReset={() => {
+          setJudgments([]);
+          setLastJudgment(null);
+          setSlotGrades({});
+          canvasStateRef.current.markers = [];
+        }}
+      />
+
+      <LatencyTestBench
+        hal={hal}
+        bufferFrames={bufferFrames}
+        fineTrimMs={fineTrimMs}
+        isEngineRunning={engineRunning}
+        isClickVerifying={isClickVerifying}
+        clickSamplesMs={clickSamplesMs}
+        onChangeBufferFrames={(frames) => handleRestartWith({ buf: frames })}
+        onChangeFineTrimMs={(ms) => {
+          setFineTrimMs(ms);
+          void updateNativeAudioParams({ fineTrimMs: ms });
+        }}
+        onRunLoopback={runNativeLoopbackTest}
+        onToggleClickVerify={() => {
+          if (isClickVerifying) {
+            clickVerifyRef.current = false;
+            setIsClickVerifying(false);
+            return;
+          }
+          setClickSamplesMs([]);
+          clickVerifyRef.current = true;
+          setIsClickVerifying(true);
+          if (!isPlaying) togglePlay();
+        }}
+      />
+    </div>
+  );
+}
