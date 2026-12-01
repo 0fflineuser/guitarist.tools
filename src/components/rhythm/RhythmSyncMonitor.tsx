@@ -40,10 +40,11 @@ const SLOTS_PER_BAR = 16;
 
 interface RhythmSyncMonitorProps {
   initialPatternId?: RhythmPatternId;
+  initialBpm?: number;
 }
 
 /** Interactive guitar-to-metronome rhythm synchronization trainer (Gallop, Downpicking, 16ths). */
-export function RhythmSyncMonitor({ initialPatternId = 'gallop' }: RhythmSyncMonitorProps) {
+export function RhythmSyncMonitor({ initialPatternId = 'gallop', initialBpm }: RhythmSyncMonitorProps) {
   const { data, logBpm, rememberExerciseBpm, setMetronomeSound } = usePractice();
   const inputSnap = useSyncExternalStore(rhythmInput.subscribe, rhythmInput.getSnapshot);
 
@@ -51,7 +52,7 @@ export function RhythmSyncMonitor({ initialPatternId = 'gallop' }: RhythmSyncMon
   const pattern = getRhythmPattern(patternId);
 
   const [bpm, setBpm] = useState<number>(
-    () => data.lastBpmByExercise[pattern.linkedExerciseId] ?? pattern.defaultBpm,
+    () => initialBpm ?? data.lastBpmByExercise[pattern.linkedExerciseId] ?? pattern.defaultBpm,
   );
   const [clickSubdivision, setClickSubdivision] = useState<ClickSubdivision>('1/4');
   const [isPlaying, setIsPlaying] = useState(false);

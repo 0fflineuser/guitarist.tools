@@ -44,6 +44,8 @@ export interface PracticeContextValue {
   updateSongProgress: (songId: string, patch: Partial<SongProgressState>) => void;
   upsertCustomWorkout: (workout: Workout) => void;
   deleteCustomWorkout: (workoutId: string) => void;
+  setActiveTodayWorkout: (workoutId: string | undefined) => void;
+  applyVoiceRoutine: (workout: Workout) => void;
   upsertTabSong: (song: UploadedTabSong) => void;
   deleteTabSong: (songId: string) => void;
   setPedalboard: (board: PedalboardConfig) => void;
@@ -52,6 +54,7 @@ export interface PracticeContextValue {
   deleteRigPreset: (rigId: string) => void;
   setGeminiApiKey: (key: string) => void;
   replaceAllData: (next: PracticeData) => void;
+  resetStatisticsOnly: () => void;
   resetAllData: () => void;
 }
 

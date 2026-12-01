@@ -116,6 +116,7 @@ export default function ToolsPage() {
 
             <button
               type="button"
+              aria-pressed={labelMode === 'intervals'}
               className={`${styles.chip} ${labelMode === 'intervals' ? styles.chipOn : ''}`}
               onClick={() => setLabelMode((m) => (m === 'notes' ? 'intervals' : 'notes'))}
             >
@@ -123,6 +124,7 @@ export default function ToolsPage() {
             </button>
             <button
               type="button"
+              aria-pressed={showPentatonic}
               className={`${styles.chip} ${showPentatonic ? styles.chipOn : ''}`}
               onClick={() => setShowPentatonic((v) => !v)}
             >
@@ -130,6 +132,7 @@ export default function ToolsPage() {
             </button>
             <button
               type="button"
+              aria-pressed={showChord}
               className={`${styles.chip} ${showChord ? styles.chipOn : ''}`}
               onClick={() => setShowChord((v) => !v)}
             >
@@ -137,6 +140,7 @@ export default function ToolsPage() {
             </button>
             <button
               type="button"
+              aria-pressed={showBluesNote}
               className={`${styles.chip} ${showBluesNote ? styles.chipOn : ''}`}
               onClick={() => setShowBluesNote((v) => !v)}
             >

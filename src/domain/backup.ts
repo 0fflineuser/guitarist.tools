@@ -69,6 +69,10 @@ export function parseBackup(raw: string, fallback: PracticeData): BackupParseRes
     bpmLogs: Array.isArray(payload.bpmLogs) ? payload.bpmLogs : fallback.bpmLogs,
     sessions: Array.isArray(payload.sessions) ? payload.sessions : fallback.sessions,
     customWorkouts: Array.isArray(payload.customWorkouts) ? payload.customWorkouts : fallback.customWorkouts,
+    activeTodayWorkoutId:
+      typeof payload.activeTodayWorkoutId === 'string'
+        ? payload.activeTodayWorkoutId
+        : fallback.activeTodayWorkoutId,
     tabSongs: Array.isArray(payload.tabSongs) ? payload.tabSongs : fallback.tabSongs,
     pedalboard:
       payload.pedalboard && Array.isArray(payload.pedalboard.pedals) ? payload.pedalboard : fallback.pedalboard,

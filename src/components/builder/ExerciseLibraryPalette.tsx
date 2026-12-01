@@ -1,23 +1,37 @@
-import { useState } from 'react';
-import type { ExerciseTemplate, SongItem } from '../../domain/types';
-import { EXERCISES } from '../../data/exercises';
-import { SONG_LADDER } from '../../data/songs';
+import { useState, type PointerEvent as ReactPointerEvent } from 'react';
+import { Link } from 'react-router-dom';
+import {
+  HIGH_LEVEL_EXERCISE_PRESETS,
+  type ExerciseWidgetConfig,
+  type HighLevelExercisePreset,
+} from '../../domain/routineWidgets';
+import { getTrackDisplayMetadata } from '../../tracks/trackMetadata';
+import type { TrackJobRecord } from '../../tracks/types';
 import { Button, Card, SegmentedControl } from '../ui/Primitives';
+import type { BuilderDragPayload } from './useBuilderPointerDrag';
 import styles from '../../pages/WorkoutsPage.module.css';
 
 interface ExerciseLibraryPaletteProps {
-  onAddTemplate: (template: ExerciseTemplate) => void;
-  onAddSong: (song: SongItem, part: 'rhythm' | 'solo') => void;
-  onDragStateChange: (isDragging: boolean) => void;
+  readonly extractedSongs: readonly TrackJobRecord[];
+  readonly isLoadingSongs: boolean;
+  readonly onAddPreset: (preset: HighLevelExercisePreset) => void;
+  readonly onAddSongWidget: (widget: ExerciseWidgetConfig, title: string, durationMin: number) => void;
+  readonly onStartDrag: (payload: BuilderDragPayload, e: ReactPointerEvent<HTMLElement>) => void;
 }
 
-/** Draggable palette of built-in technique exercises and Song Ladder sections. */
+/**
+ * Right-hand Exercise Library for the Routine Builder:
+ * - Exercises: 7 high-level reusable widgets (CAGED, CAGED Shapes, CAGED Heatmap, Galloping, Legato, Bending, Song).
+ * - Songs: real extracted songs currently available in Songs.
+ */
 export function ExerciseLibraryPalette({
-  onAddTemplate,
-  onAddSong,
-  onDragStateChange,
+  extractedSongs,
+  isLoadingSongs,
+  onAddPreset,
+  onAddSongWidget,
+  onStartDrag,
 }: ExerciseLibraryPaletteProps) {
-  const [paletteTab, setPaletteTab] = useState<'techniques' | 'songs'>('techniques');
+  const [paletteTab, setPaletteTab] = useState<'exercises' | 'songs'>('exercises');
 
   return (
     <Card className={styles.paletteCard}>
@@ -28,67 +42,101 @@ export function ExerciseLibraryPalette({
           value={paletteTab}
           onChange={setPaletteTab}
           options={[
-            { value: 'techniques', label: 'Techniques' },
-            { value: 'songs', label: 'Songs' },
+            { value: 'exercises', label: 'Exercises' },
+            { value: 'songs', label: `Songs (${extractedSongs.length})` },
           ]}
         />
       </div>
-      <p className={styles.paletteHint}>Drag into your routine, or tap + Add.</p>
+      <p className={styles.paletteHint}>Drag any item into the routine canvas, or click + Add.</p>
 
       <div className={styles.paletteList}>
-        {paletteTab === 'techniques'
-          ? EXERCISES.map((tpl) => (
-              <div
-                key={tpl.id}
-                draggable
-                onDragStart={(e) => {
-                  e.dataTransfer.setData('application/x-gt-type', 'template');
-                  e.dataTransfer.setData('application/x-gt-id', tpl.id);
-                  onDragStateChange(true);
-                }}
-                onDragEnd={() => onDragStateChange(false)}
-                className={styles.paletteItem}
+        {paletteTab === 'exercises' ? (
+          HIGH_LEVEL_EXERCISE_PRESETS.map((preset) => (
+            <div
+              key={preset.id}
+              className={styles.paletteItem}
+              onPointerDown={(e) =>
+                onStartDrag({ kind: 'preset', presetId: preset.id, label: preset.label }, e)
+              }
+            >
+              <span className={styles.dragHandle} aria-hidden="true">
+                <span className="material-symbols-outlined">drag_indicator</span>
+              </span>
+              <div className={styles.paletteInfo}>
+                <div className={styles.paletteName}>{preset.label}</div>
+                <div className={styles.paletteMeta}>
+                  <span className="mono-tabular">{preset.defaultDurationMin}m</span> · {preset.subtitle}
+                </div>
+              </div>
+              <Button
+                variant="secondary"
+                size="sm"
+                icon="add"
+                onClick={() => onAddPreset(preset)}
               >
+                Add
+              </Button>
+            </div>
+          ))
+        ) : isLoadingSongs ? (
+          <div className={styles.emptyDrop}>
+            <p>Loading your Songs library…</p>
+          </div>
+        ) : extractedSongs.length === 0 ? (
+          <div className={styles.emptyDrop}>
+            <p>No songs extracted yet in Songs.</p>
+            <Link
+              to="/track-extraction"
+              style={{ color: 'var(--accent-primary)', fontSize: 'var(--text-xs)' }}
+            >
+              Open Songs to add &amp; extract tracks →
+            </Link>
+          </div>
+        ) : (
+          extractedSongs.map((job) => {
+            const meta = getTrackDisplayMetadata(job);
+            return (
+              <div
+                key={job.id}
+                className={styles.paletteItem}
+                onPointerDown={(e) =>
+                  onStartDrag({ kind: 'extracted-song', jobId: job.id, label: meta.title }, e)
+                }
+              >
+                <span className={styles.dragHandle} aria-hidden="true">
+                  <span className="material-symbols-outlined">drag_indicator</span>
+                </span>
                 <div className={styles.paletteInfo}>
-                  <div className={styles.paletteName}>{tpl.title}</div>
+                  <div className={styles.paletteName}>{meta.title}</div>
                   <div className={styles.paletteMeta}>
-                    <span className="mono-tabular">{tpl.defaultDurationMin}m</span> ·{' '}
-                    <span className="mono-tabular">{tpl.defaultBpm} BPM</span>
+                    {meta.artist ?? 'Songs Studio'}
+                    {job.median_bpm ? ` · ${Math.round(job.median_bpm)} BPM` : ''}
                   </div>
                 </div>
-                <Button variant="secondary" size="sm" icon="add" onClick={() => onAddTemplate(tpl)}>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  icon="add"
+                  onClick={() =>
+                    onAddSongWidget(
+                      {
+                        type: 'song',
+                        trackJobId: job.id,
+                        songTitle: meta.title,
+                        artist: meta.artist ?? undefined,
+                        playbackRate: 1.0,
+                      },
+                      meta.title,
+                      15,
+                    )
+                  }
+                >
                   Add
                 </Button>
               </div>
-            ))
-          : SONG_LADDER.map((song) => (
-              <div
-                key={song.id}
-                draggable
-                onDragStart={(e) => {
-                  e.dataTransfer.setData('application/x-gt-type', 'song');
-                  e.dataTransfer.setData('application/x-gt-id', `${song.id}:rhythm`);
-                  onDragStateChange(true);
-                }}
-                onDragEnd={() => onDragStateChange(false)}
-                className={styles.paletteItem}
-              >
-                <div className={styles.paletteInfo}>
-                  <div className={styles.paletteName}>{song.title}</div>
-                  <div className={styles.paletteMeta}>
-                    {song.artist} · <span className="mono-tabular">{song.bpm} BPM</span>
-                  </div>
-                </div>
-                <div className={styles.songAddBtns}>
-                  <Button variant="secondary" size="sm" onClick={() => onAddSong(song, 'rhythm')}>
-                    + Rhythm
-                  </Button>
-                  <Button variant="ghost" size="sm" onClick={() => onAddSong(song, 'solo')}>
-                    + Solo
-                  </Button>
-                </div>
-              </div>
-            ))}
+            );
+          })
+        )}
       </div>
     </Card>
   );

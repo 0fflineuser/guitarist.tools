@@ -273,7 +273,36 @@ export function PracticeProvider({ children }: { children: ReactNode }) {
     setData((prev) => ({
       ...prev,
       customWorkouts: prev.customWorkouts.filter((w) => w.id !== workoutId),
+      activeTodayWorkoutId:
+        prev.activeTodayWorkoutId === workoutId ? undefined : prev.activeTodayWorkoutId,
     }));
+  }, []);
+
+  const setActiveTodayWorkout = useCallback((workoutId: string | undefined) => {
+    setData((prev) => ({
+      ...prev,
+      activeTodayWorkoutId: workoutId,
+    }));
+  }, []);
+
+  const applyVoiceRoutine = useCallback((workout: Workout) => {
+    const stamped: Workout = {
+      ...workout,
+      source: workout.source ?? 'voice',
+      isPinned: true,
+      updatedAt: new Date().toISOString(),
+    };
+    setData((prev) => {
+      const exists = prev.customWorkouts.some((w) => w.id === stamped.id);
+      const customWorkouts = exists
+        ? prev.customWorkouts.map((w) => (w.id === stamped.id ? stamped : w))
+        : [stamped, ...prev.customWorkouts];
+      return {
+        ...prev,
+        customWorkouts,
+        activeTodayWorkoutId: stamped.id,
+      };
+    });
   }, []);
 
   const upsertTabSong = useCallback((song: UploadedTabSong) => {
@@ -356,6 +385,15 @@ export function PracticeProvider({ children }: { children: ReactNode }) {
     setData(next);
   }, []);
 
+  const resetStatisticsOnly = useCallback(() => {
+    setData((prev) => ({
+      ...prev,
+      sessions: [],
+      bpmLogs: [],
+      lastBpmByExercise: {},
+    }));
+  }, []);
+
   const resetAllData = useCallback(() => {
     setData(createInitialPracticeData());
   }, []);
@@ -380,6 +418,8 @@ export function PracticeProvider({ children }: { children: ReactNode }) {
       updateSongProgress,
       upsertCustomWorkout,
       deleteCustomWorkout,
+      setActiveTodayWorkout,
+      applyVoiceRoutine,
       upsertTabSong,
       deleteTabSong,
       setPedalboard,
@@ -388,6 +428,7 @@ export function PracticeProvider({ children }: { children: ReactNode }) {
       deleteRigPreset,
       setGeminiApiKey,
       replaceAllData,
+      resetStatisticsOnly,
       resetAllData,
     }),
     [
@@ -409,6 +450,8 @@ export function PracticeProvider({ children }: { children: ReactNode }) {
       updateSongProgress,
       upsertCustomWorkout,
       deleteCustomWorkout,
+      setActiveTodayWorkout,
+      applyVoiceRoutine,
       upsertTabSong,
       deleteTabSong,
       setPedalboard,
@@ -417,6 +460,7 @@ export function PracticeProvider({ children }: { children: ReactNode }) {
       deleteRigPreset,
       setGeminiApiKey,
       replaceAllData,
+      resetStatisticsOnly,
       resetAllData,
     ],
   );

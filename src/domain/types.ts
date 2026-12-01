@@ -1,5 +1,6 @@
 import type { TabBar, UploadedTabSong } from './tabModel';
 import type { PedalboardConfig, SavedRigPreset } from './pedalboard';
+import type { ExerciseWidgetConfig } from './routineWidgets';
 import type { TrackStudioPreferences } from './trackStudioPrefs';
 import type { GuitarTuningConfig } from './tuning';
 
@@ -95,6 +96,8 @@ export interface WorkoutBlock {
   tabTuning?: GuitarTuningConfig;
   /** Optional link to a saved CustomTabDocument in the IndexedDB Tab Builder library. */
   tabId?: string;
+  /** Optional interactive exercise widget configuration (gallop, bending, legato, caged, song, timer). */
+  widget?: ExerciseWidgetConfig;
   notes?: string;
   links?: ResourceLink[];
   songId?: string;
@@ -107,6 +110,8 @@ export interface Workout {
   description: string;
   isBuiltIn?: boolean;
   isPinned?: boolean;
+  source?: 'voice' | 'custom' | 'built-in';
+  voiceTranscript?: string;
   blocks: WorkoutBlock[];
   updatedAt: string;
 }
@@ -193,6 +198,8 @@ export interface PracticeData {
   bpmLogs: BpmLogEntry[];
   sessions: SessionRecord[];
   customWorkouts: Workout[];
+  /** Optional ID of the custom/voice routine currently active as Today's workout. */
+  activeTodayWorkoutId?: string;
   tabSongs: UploadedTabSong[];
   pedalboard: PedalboardConfig;
   savedRigs: SavedRigPreset[];

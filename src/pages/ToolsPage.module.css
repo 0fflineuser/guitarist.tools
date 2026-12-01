@@ -125,6 +125,8 @@
   }
 
   .centeredTool {
-    max-inline-size: 40rem;
+    max-inline-size: 42rem;
+    inline-size: 100%;
+    margin-inline: auto;
   }
 }

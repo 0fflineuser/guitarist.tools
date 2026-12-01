@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState, type DragEvent } from 'react';
+import { Link } from 'react-router-dom';
 import {
   parseAsciiTabToBars,
   recomputeBarsMidiForTuning,
@@ -52,7 +53,7 @@ interface UploadTabModalProps {
 
 /** Modal to upload & parse a tab PDF (via Gemini 4 Hydrogen or local PDF text) or paste ASCII into a song track. */
 export function UploadTabModal({ open, defaultSongId, songs, onClose, onImported }: UploadTabModalProps) {
-  const { data, setGeminiApiKey, upsertTabSong } = usePractice();
+  const { data, upsertTabSong } = usePractice();
   const idPrefix = useId();
 
   const [targetMode, setTargetMode] = useState<'new' | 'existing'>(defaultSongId ? 'existing' : 'new');
@@ -70,7 +71,6 @@ export function UploadTabModal({ open, defaultSongId, songs, onClose, onImported
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
   const [asciiInput, setAsciiInput] = useState('');
-  const [apiKeyDraft, setApiKeyDraft] = useState(data.geminiApiKey ?? '');
 
   const [isParsing, setIsParsing] = useState(false);
   const [progress, setProgress] = useState<PdfImportProgress | null>(null);
@@ -127,9 +127,7 @@ export function UploadTabModal({ open, defaultSongId, songs, onClose, onImported
       return;
     }
 
-    if (apiKeyDraft.trim() !== (data.geminiApiKey ?? '')) {
-      setGeminiApiKey(apiKeyDraft.trim());
-    }
+    const geminiApiKey = data.geminiApiKey?.trim() || undefined;
 
     let ascii: string;
     let parsedBars: ReturnType<typeof parseAsciiTabToBars> | null = null;
@@ -148,7 +146,7 @@ export function UploadTabModal({ open, defaultSongId, songs, onClose, onImported
           return;
         }
         sourceFileName = selectedFile.name;
-        const result = await importTabPdf(selectedFile, apiKeyDraft.trim() || undefined, setProgress);
+        const result = await importTabPdf(selectedFile, geminiApiKey, setProgress);
         ascii = result.ascii;
         parsedBars = result.bars;
         detectedBpm = result.bpm;
@@ -426,23 +424,19 @@ export function UploadTabModal({ open, defaultSongId, songs, onClose, onImported
             )}
           </button>
 
-          <label className={styles.field}>
+          <div className={styles.field}>
             <span>
               Gemini API Key{' '}
               <span className={styles.optionalTag}>
-                (uses {GEMINI_TAB_MODEL} for visual/scanned PDFs — stored locally only)
+                {data.geminiApiKey?.trim()
+                  ? `(configured in Settings · uses ${GEMINI_TAB_MODEL} for visual/scanned PDFs)`
+                  : `(not set · optional for visual/scanned PDFs)`}
               </span>
             </span>
-            <input
-              type="password"
-              name="geminiApiKey"
-              autoComplete="off"
-              spellCheck={false}
-              value={apiKeyDraft}
-              onChange={(e) => setApiKeyDraft(e.target.value)}
-              placeholder="Optional: paste AIza... key for Gemini 4 Hydrogen PDF parsing"
-            />
-          </label>
+            <Link to="/settings" onClick={onClose} style={{ fontSize: 'var(--text-xs)', color: 'var(--accent-primary)' }}>
+              {data.geminiApiKey?.trim() ? 'Manage Gemini API key in Settings →' : 'Add Gemini API key in Settings →'}
+            </Link>
+          </div>
         </>
       ) : (
         <label className={styles.field}>

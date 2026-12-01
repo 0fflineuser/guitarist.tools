@@ -65,6 +65,7 @@ import styles from '../../pages/TrackExtractionPage.module.css';
 interface StemMixerProps {
   readonly apiBaseUrl: string;
   readonly job: TrackJobRecord;
+  readonly initialPlaybackRate?: number;
   readonly onBackToLibrary?: () => void;
   readonly onEditMetadata?: (job: TrackJobRecord) => void;
   readonly onContextMenuTrack?: (job: TrackJobRecord, x: number, y: number) => void;
@@ -91,6 +92,7 @@ function pipelineBadge(mode: TrackJobRecord['mode']): string {
 export function StemMixer({
   apiBaseUrl,
   job,
+  initialPlaybackRate,
   onBackToLibrary,
   onEditMetadata,
   onContextMenuTrack,
@@ -103,7 +105,16 @@ export function StemMixer({
     saveTrackMixPreset,
   } = usePractice();
   const trackPrefs = practiceData.trackStudio;
-  const savedMixPreset = trackPrefs.trackMixByJobId[job.id];
+  const savedMixPreset = useMemo(() => {
+    const base = trackPrefs.trackMixByJobId[job.id];
+    if (initialPlaybackRate === undefined) return base;
+    return {
+      masterVolume: base?.masterVolume ?? 1.0,
+      stemVolumes: base?.stemVolumes ?? {},
+      ...(base?.guitarMode ? { guitarMode: base.guitarMode } : {}),
+      playbackRate: clampSongPlaybackRate(initialPlaybackRate),
+    };
+  }, [initialPlaybackRate, job.id, trackPrefs.trackMixByJobId]);
 
   const [metronomeSettings, setMetronomeSettings] = useState<SmartMetronomeSettings>(() => ({
     ...DEFAULT_METRONOME_SETTINGS,

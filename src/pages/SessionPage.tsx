@@ -1,17 +1,21 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import type { Subdivision, Workout, WorkoutBlock } from '../domain/types';
-import { EXERCISE_MAP } from '../data/exercises';
-import { getStageById } from '../data/stages';
 import { SONG_MAP } from '../data/songs';
-import { buildDailyStageWorkout, getExerciseStats, songToBlock } from '../domain/progress';
+import { getExerciseStats, songToBlock } from '../domain/progress';
+import {
+  getWidgetBadgeLabel,
+  hasDedicatedSessionWidget,
+  resolveBlockWidget,
+} from '../domain/routineWidgets';
+import { resolveActiveTodayWorkout } from '../domain/todayWorkout';
 import { playTimerCompleteChime } from '../audio/chime';
 import { usePractice } from '../state/store';
 import { useWakeLock } from '../state/useWakeLock';
 import { Badge, Button, Card, ProgressBar } from '../components/ui/Primitives';
 import { BpmSparkline } from '../components/ui/BpmSparkline';
-import { CagedStepper } from '../components/fretboard/CagedStepper';
 import { MetronomeDeck } from '../components/metronome/MetronomeDeck';
+import { SessionWidgetHost } from '../components/session/SessionWidgetHost';
 import { TabPlayer } from '../components/tabs/TabPlayer';
 import { parseAsciiTabToBars, type TabTrack } from '../domain/tabModel';
 import { formatTuningSummary, normalizeGuitarTuning } from '../domain/tuning';
@@ -94,6 +98,8 @@ function ActiveBlockRunner({ block, isLastStep, onComplete }: BlockRunnerProps) 
     setIsEditingTab(false);
   };
 
+  const usesWidget = hasDedicatedSessionWidget(block);
+
   return (
     <>
       <Card className={styles.timerCard}>
@@ -149,7 +155,10 @@ function ActiveBlockRunner({ block, isLastStep, onComplete }: BlockRunnerProps) 
         />
       </Card>
 
-      <div className={styles.cockpitGrid}>
+      {usesWidget ? (
+        <SessionWidgetHost block={block} />
+      ) : (
+        <div className={styles.cockpitGrid}>
         <div className={styles.leftCol}>
           <MetronomeDeck
             key={block.id}
@@ -283,12 +292,7 @@ function ActiveBlockRunner({ block, isLastStep, onComplete }: BlockRunnerProps) 
             </div>
           )}
         </Card>
-      </div>
-
-      {block.caged && (
-        <Card>
-          <CagedStepper config={block.caged} />
-        </Card>
+        </div>
       )}
     </>
   );
@@ -316,9 +320,7 @@ export default function SessionPage() {
       };
     }
     if (!workoutId || workoutId === 'daily') {
-      const stage = getStageById(data.activeStageId);
-      const activeSong = SONG_MAP.get(data.activeSongId);
-      return buildDailyStageWorkout(stage, data, EXERCISE_MAP, activeSong);
+      return resolveActiveTodayWorkout(data);
     }
     return data.customWorkouts.find((w) => w.id === workoutId) ?? null;
   }, [workoutId, songId, part, data]);
@@ -381,8 +383,8 @@ export default function SessionPage() {
           <Button variant="primary" size="md" icon="home" onClick={() => navigate('/')}>
             Back to Today
           </Button>
-          <Button variant="secondary" size="md" icon="school" onClick={() => navigate('/curriculum')}>
-            Check Stage Progress
+          <Button variant="secondary" size="md" icon="bar_chart" onClick={() => navigate('/statistics')}>
+            View Statistics
           </Button>
         </div>
       </Card>
@@ -403,26 +405,7 @@ export default function SessionPage() {
         </div>
 
         <div className={styles.topRight}>
-          {(activeBlock.category === 'gallop' ||
-            activeBlock.category === 'rhythm' ||
-            activeBlock.category === 'picking') && (
-            <Button
-              variant="secondary"
-              size="sm"
-              icon="graphic_eq"
-              onClick={() => {
-                const pattern =
-                  activeBlock.category === 'gallop'
-                    ? 'gallop'
-                    : activeBlock.category === 'rhythm'
-                      ? 'downpicking'
-                      : 'sixteenths';
-                navigate(`/exercises?pattern=${pattern}`);
-              }}
-            >
-              Rhythm Sync
-            </Button>
-          )}
+          <Badge tone="accent">{getWidgetBadgeLabel(resolveBlockWidget(activeBlock), activeBlock)}</Badge>
           {wakeLock.isSupported && (
             <Button
               variant={wakeLock.isActive ? 'primary' : 'secondary'}

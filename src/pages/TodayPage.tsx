@@ -1,234 +1,234 @@
 import { useMemo } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { EXERCISE_MAP } from '../data/exercises';
-import { getStageById } from '../data/stages';
-import { SONG_MAP } from '../data/songs';
+import { getPracticeStreak, getWeeklyMinutes } from '../domain/progress';
+import { getRoutinePlayStats, getWorkoutExactDurationMin } from '../domain/routineStats';
 import {
-  buildDailyStageWorkout,
-  getPracticeStreak,
-  getStageProgress,
-  getWeeklyMinutes,
-  getWorkoutTotalMinutes,
-} from '../domain/progress';
+  formatWidgetSummary,
+  getWidgetBadgeLabel,
+  resolveBlockWidget,
+} from '../domain/routineWidgets';
+import { resolveActiveTodayWorkout } from '../domain/todayWorkout';
 import { usePractice } from '../state/store';
-import { Badge, Button, Card, ProgressBar, SegmentedControl } from '../components/ui/Primitives';
+import { Badge, Button, Card } from '../components/ui/Primitives';
 import styles from './TodayPage.module.css';
 
 export default function TodayPage() {
+  const { data, setActiveTodayWorkout } = usePractice();
   const navigate = useNavigate();
-  const { data, setRoutineLength, graduateStage, upsertCustomWorkout } = usePractice();
 
-  const stage = getStageById(data.activeStageId);
-  const activeSong = SONG_MAP.get(data.activeSongId);
-  const dailyWorkout = useMemo(
-    () => buildDailyStageWorkout(stage, data, EXERCISE_MAP, activeSong),
-    [stage, data, activeSong],
+  const todayWorkout = useMemo(() => resolveActiveTodayWorkout(data), [data]);
+
+  const exactMinutes = todayWorkout ? getWorkoutExactDurationMin(todayWorkout) : 0;
+  const todayStats = useMemo(
+    () => (todayWorkout ? getRoutinePlayStats(todayWorkout.id, data.sessions) : null),
+    [todayWorkout, data.sessions],
   );
-  const stageProgress = useMemo(
-    () => getStageProgress(stage, EXERCISE_MAP, data.bpmLogs),
-    [stage, data.bpmLogs],
+  const streak = useMemo(() => getPracticeStreak(data.sessions), [data.sessions]);
+  const weeklyMin = useMemo(() => getWeeklyMinutes(data.sessions), [data.sessions]);
+
+  const savedHistory = useMemo(
+    () =>
+      [...data.customWorkouts].sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || '')),
+    [data.customWorkouts],
   );
-
-  const totalMinutes = getWorkoutTotalMinutes(dailyWorkout);
-  const streak = getPracticeStreak(data.sessions);
-  const weeklyMin = getWeeklyMinutes(data.sessions);
-  const pinnedWorkouts = data.customWorkouts.filter((w) => w.isPinned);
-
-  const handleCloneToBuilder = () => {
-    const id = `custom-${Date.now().toString(36)}`;
-    upsertCustomWorkout({
-      ...dailyWorkout,
-      id,
-      name: `${stage.title} (Custom)`,
-      isBuiltIn: false,
-      isPinned: true,
-    });
-    navigate(`/workouts?edit=${id}`);
-  };
 
   return (
     <div className={styles.page}>
       <header className={styles.header}>
         <div>
-          <span className={styles.kicker}>Focused Daily Practice · Standard E</span>
-          <h1 className={styles.title}>Stage {stage.stageNumber}: {stage.title}</h1>
-          <p className={styles.subtitle}>{stage.focusSummary}</p>
+          <h1 className={styles.title}>Daily Practice</h1>
         </div>
 
-        <SegmentedControl
-          ariaLabel="Routine duration preset"
-          value={data.routineLength}
-          onChange={setRoutineLength}
-          options={[
-            { value: 'quick', label: 'Quick (~30m)' },
-            { value: 'full', label: 'Full (~55m)' },
-          ]}
-        />
+        {todayWorkout && (
+          <Button
+            variant="secondary"
+            size="md"
+            icon="tune"
+            onClick={() => navigate('/workouts?new=1')}
+          >
+            New Routine
+          </Button>
+        )}
       </header>
 
-      <div className={styles.statsStrip}>
+      <section className={styles.statsStrip} aria-label="Practice metrics">
         <div className={styles.statCell}>
           <span className={styles.statLabel}>Practice Streak</span>
-          <span className={`${styles.statValue} mono-tabular`}>{streak} {streak === 1 ? 'day' : 'days'}</span>
+          <span className={`${styles.statValue} mono-tabular`}>
+            {streak} {streak === 1 ? 'day' : 'days'}
+          </span>
         </div>
         <div className={styles.statCell}>
           <span className={styles.statLabel}>Last 7 Days</span>
           <span className={`${styles.statValue} mono-tabular`}>{weeklyMin} min</span>
         </div>
-        <div className={styles.statCell}>
-          <span className={styles.statLabel}>Stage Graduation</span>
-          <span className={`${styles.statValue} mono-tabular`}>
-            {stageProgress.completedCount}/{stageProgress.techniques.length} ready
-          </span>
-        </div>
-      </div>
+      </section>
 
-      <Card className={styles.heroCard}>
-        <div className={styles.heroTop}>
-          <div>
-            <div className={styles.badges}>
-              <Badge tone="accent">Today&apos;s Focused Routine</Badge>
-              <Badge tone="neutral">{dailyWorkout.blocks.length} blocks · {totalMinutes} min</Badge>
-            </div>
-            <h2 className={styles.heroTitle}>{stage.tagline}</h2>
-          </div>
-
-          <div className={styles.heroActions}>
-            <Button variant="primary" size="md" icon="play_arrow" onClick={() => navigate('/session/daily')}>
-              Start Session
-            </Button>
-            <Button variant="secondary" size="md" icon="tune" onClick={handleCloneToBuilder}>
-              Customize
-            </Button>
-          </div>
-        </div>
-
-        <ol className={styles.blockList}>
-          {dailyWorkout.blocks.map((block, index) => {
-            const lastBpm = data.lastBpmByExercise[block.exerciseId] ?? block.defaultBpm;
-            return (
-              <li key={block.id} className={styles.blockRow}>
-                <span className={`${styles.stepIndex} mono-tabular`}>{index + 1}</span>
-                <div className={styles.blockInfo}>
-                  <div className={styles.blockTitle}>{block.title}</div>
-                  <div className={styles.blockMeta}>
-                    {block.mode === 'caged-stepper' ? 'CAGED C→A→G→E→D · ' : ''}
-                    <span className="mono-tabular">{block.durationMin}m</span> ·{' '}
-                    <span className="mono-tabular">{lastBpm} BPM</span>
-                    {block.graduationBpm ? (
-                      <>
-                        {' '}
-                        · Goal <span className="mono-tabular">{block.graduationBpm}</span>
-                      </>
-                    ) : null}
-                  </div>
-                </div>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  icon="play_arrow"
-                  onClick={() => navigate(`/session/daily?step=${index}`)}
-                >
-                  Jump
-                </Button>
-              </li>
-            );
-          })}
-        </ol>
-      </Card>
-
-      <div className={styles.twoCol}>
-        <Card className={styles.sectionCard}>
-          <div className={styles.cardHeader}>
+      {todayWorkout ? (
+        <Card className={styles.heroCard}>
+          <div className={styles.heroTop}>
             <div>
-              <h2 className={styles.cardTitle}>3 Active Techniques</h2>
-              <p className={styles.cardSub}>Practice daily until all 3 hit their Graduation BPM.</p>
+              <div className={styles.badges}>
+                <Badge tone="accent">Today Focus</Badge>
+                <Badge tone="neutral">{exactMinutes} min</Badge>
+                <Badge tone="neutral">
+                  {todayWorkout.blocks.length}{' '}
+                  {todayWorkout.blocks.length === 1 ? 'exercise' : 'exercises'}
+                </Badge>
+                <Badge tone="info">
+                  Played {todayStats?.playCount ?? 0}{' '}
+                  {(todayStats?.playCount ?? 0) === 1 ? 'time' : 'times'}
+                </Badge>
+              </div>
+              <h2 className={styles.heroTitle}>{todayWorkout.name}</h2>
             </div>
-            {stageProgress.isReadyToGraduate && stage.stageNumber < 4 && (
-              <Button variant="primary" size="sm" icon="workspace_premium" onClick={() => graduateStage(stage.id)}>
-                Graduate → Stage {stage.stageNumber + 1}
+
+            <div className={styles.heroActions}>
+              <Button
+                variant="primary"
+                size="lg"
+                icon="play_arrow"
+                disabled={todayWorkout.blocks.length === 0}
+                onClick={() => navigate(`/session/${todayWorkout.id}`)}
+              >
+                Start Session
               </Button>
-            )}
-          </div>
-
-          <div className={styles.techList}>
-            {stageProgress.techniques.map((item) => (
-              <div key={item.exercise.id} className={styles.techItem}>
-                <div className={styles.techHead}>
-                  <span className={styles.techName}>{item.exercise.title}</span>
-                  <span className={`${styles.techBpm} mono-tabular`}>
-                    {item.bestBpm > 0 ? `${item.bestBpm}` : '—'} / {item.targetBpm} BPM
-                  </span>
-                </div>
-                <ProgressBar
-                  percent={item.percent}
-                  tone={item.isGraduated ? 'success' : 'accent'}
-                  label={`${item.exercise.title} graduation progress`}
-                />
-              </div>
-            ))}
-          </div>
-
-          <div className={styles.cardFooter}>
-            <Link to="/curriculum" className={styles.inlineLink}>
-              View all 4 Mastery Stages &amp; Song Ladder →
-            </Link>
-          </div>
-        </Card>
-
-        <Card className={styles.sectionCard}>
-          <div className={styles.cardHeader}>
-            <div>
-              <h2 className={styles.cardTitle}>Pinned Routines &amp; Active Song</h2>
-              <p className={styles.cardSub}>One-tap launch for your custom workouts or active song.</p>
-            </div>
-            <Link to="/workouts" className={styles.inlineLink}>
-              Builder →
-            </Link>
-          </div>
-
-          {activeSong && (
-            <div className={styles.activeSongBox}>
-              <div>
-                <Badge tone="info">Active Song · {data.activeSongPart === 'rhythm' ? 'Rhythm' : 'Solo'}</Badge>
-                <div className={styles.songName}>{activeSong.title}</div>
-                <div className={styles.songMeta}>
-                  {activeSong.artist} · Target {activeSong.bpm} BPM
-                </div>
-              </div>
               <Button
                 variant="secondary"
-                size="sm"
-                icon="play_arrow"
-                onClick={() => navigate(`/session/song/${activeSong.id}/${data.activeSongPart}`)}
+                size="md"
+                icon="tune"
+                onClick={() => navigate(`/workouts?id=${encodeURIComponent(todayWorkout.id)}`)}
               >
-                Practice
+                Edit in Builder
               </Button>
             </div>
-          )}
+          </div>
 
-          <div className={styles.pinnedList}>
-            {pinnedWorkouts.map((workout) => (
-              <div key={workout.id} className={styles.pinnedRow}>
-                <div>
-                  <div className={styles.pinnedName}>{workout.name}</div>
-                  <div className={styles.pinnedMeta}>
-                    {workout.blocks.length} exercises · {getWorkoutTotalMinutes(workout)} min
+          <ol className={styles.blockList}>
+            {todayWorkout.blocks.map((block, index) => {
+              const widget = resolveBlockWidget(block);
+              return (
+                <li key={block.id} className={styles.blockRow}>
+                  <span className={`${styles.stepIndex} mono-tabular`}>{index + 1}</span>
+                  <div className={styles.blockInfo}>
+                    <div className={styles.blockTitle}>{block.title}</div>
+                    <div className={`${styles.blockMeta} mono-tabular`}>
+                      {block.durationMin}m · {formatWidgetSummary(block)}
+                    </div>
                   </div>
-                </div>
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  icon="play_arrow"
-                  onClick={() => navigate(`/session/${workout.id}`)}
-                >
-                  Run
-                </Button>
+                  <Badge tone="accent">{getWidgetBadgeLabel(widget, block)}</Badge>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => navigate(`/session/${todayWorkout.id}?step=${index}`)}
+                  >
+                    Jump
+                  </Button>
+                </li>
+              );
+            })}
+          </ol>
+        </Card>
+      ) : (
+        <Card className={styles.heroCard}>
+          <div className={styles.heroTop}>
+            <div>
+              <div className={styles.badges}>
+                <Badge tone="accent">Get Started</Badge>
               </div>
-            ))}
+              <h2 className={styles.heroTitle}>No practice routine selected for Today</h2>
+              <p className={styles.subtitle}>
+                Build a custom routine in the Builder using Talk to Build or by dragging CAGED, Galloping, Legato,
+                Bending, and Song widgets into your session.
+              </p>
+            </div>
+
+            <div className={styles.heroActions}>
+              <Button
+                variant="primary"
+                size="lg"
+                icon="add"
+                onClick={() => navigate('/workouts?new=1')}
+              >
+                Create New Routine
+              </Button>
+            </div>
           </div>
         </Card>
-      </div>
+      )}
+
+      {savedHistory.length > 0 && (
+        <Card className={styles.sectionCard}>
+          <div className={styles.cardHeader}>
+            <div>
+              <h2 className={styles.cardTitle}>Routine History</h2>
+              <p className={styles.cardSub}>
+                Select any saved routine for Today, fine-tune its widgets in Builder, or inspect play history.
+              </p>
+            </div>
+            <div className={styles.heroActions}>
+              <Link to="/workouts" className={styles.inlineLink}>
+                Open Builder →
+              </Link>
+              <Link to="/statistics" className={styles.inlineLink}>
+                Statistics →
+              </Link>
+            </div>
+          </div>
+
+          <div className={styles.pinnedList}>
+            {savedHistory.map((routine) => {
+              const isActiveToday = todayWorkout?.id === routine.id;
+              const stats = getRoutinePlayStats(routine.id, data.sessions);
+              const mins = getWorkoutExactDurationMin(routine);
+              return (
+                <div key={routine.id} className={styles.pinnedRow}>
+                  <div>
+                    <div className={styles.pinnedName}>
+                      {routine.name}{' '}
+                      {isActiveToday && <Badge tone="success">Active Today</Badge>}
+                      {routine.source === 'voice' && <Badge tone="info">Gemini</Badge>}
+                    </div>
+                    <div className={`${styles.pinnedMeta} mono-tabular`}>
+                      {routine.blocks.length} {routine.blocks.length === 1 ? 'exercise' : 'exercises'} · {mins}{' '}
+                      min · Played {stats.playCount} {stats.playCount === 1 ? 'time' : 'times'}
+                    </div>
+                  </div>
+                  <div className={styles.heroActions}>
+                    {!isActiveToday && (
+                      <Button
+                        variant={todayWorkout ? 'secondary' : 'primary'}
+                        size="sm"
+                        icon="today"
+                        onClick={() => setActiveTodayWorkout(routine.id)}
+                      >
+                        Use Today
+                      </Button>
+                    )}
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      icon="tune"
+                      onClick={() => navigate(`/workouts?id=${encodeURIComponent(routine.id)}`)}
+                    >
+                      Edit
+                    </Button>
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      icon="play_arrow"
+                      disabled={routine.blocks.length === 0}
+                      onClick={() => navigate(`/session/${routine.id}`)}
+                    >
+                      Run
+                    </Button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </Card>
+      )}
     </div>
   );
 }

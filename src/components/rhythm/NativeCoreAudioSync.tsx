@@ -57,7 +57,13 @@ const SLOTS_PER_BAR = 16;
 const MAX_JUDGMENTS = 64;
 
 /** Native Rust CoreAudio rhythm sync monitor for near-zero-latency macOS desktop practice. */
-export function NativeCoreAudioSync({ initialPatternId = 'gallop' }: { initialPatternId?: RhythmPatternId }) {
+export function NativeCoreAudioSync({
+  initialPatternId = 'gallop',
+  initialBpm,
+}: {
+  initialPatternId?: RhythmPatternId;
+  initialBpm?: number;
+}) {
   const { data, logBpm, rememberExerciseBpm, setMetronomeSound } = usePractice();
   const [patternId, setPatternId] = useState<RhythmPatternId>(initialPatternId);
   const pattern = getRhythmPattern(patternId);
@@ -76,7 +82,7 @@ export function NativeCoreAudioSync({ initialPatternId = 'gallop' }: { initialPa
   const [hal, setHal] = useState<HalLatencyReport | null>(null);
 
   const [bpm, setBpm] = useState<number>(
-    () => data.lastBpmByExercise[pattern.linkedExerciseId] ?? pattern.defaultBpm,
+    () => initialBpm ?? data.lastBpmByExercise[pattern.linkedExerciseId] ?? pattern.defaultBpm,
   );
   const [playBars, setPlayBars] = useState<number>(2);
   const [restBars, setRestBars] = useState<number>(1);

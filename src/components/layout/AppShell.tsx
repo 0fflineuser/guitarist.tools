@@ -71,15 +71,9 @@ const NAV_GROUPS: readonly NavGroup[] = [
     label: 'Practice',
     items: [
       { to: '/', label: 'Today', icon: 'play_circle', end: true },
-      { to: '/exercises', label: 'Exercises', icon: 'graphic_eq' },
-      { to: '/tabs', label: 'Tabs', icon: 'library_music' },
-    ],
-  },
-  {
-    label: 'Training',
-    items: [
-      { to: '/curriculum', label: 'Curriculum', icon: 'school' },
       { to: '/workouts', label: 'Builder', icon: 'tune' },
+      { to: '/tabs', label: 'Tabs', icon: 'library_music' },
+      { to: '/statistics', label: 'Statistics', icon: 'bar_chart' },
     ],
   },
   {
@@ -94,15 +88,13 @@ const NAV_GROUPS: readonly NavGroup[] = [
   },
 ];
 
-const MOBILE_TABS: readonly NavItem[] = [
-  ...NAV_GROUPS[0]!.items,
-  ...NAV_GROUPS[1]!.items,
-];
+const MOBILE_TABS: readonly NavItem[] = [...NAV_GROUPS[0]!.items];
 
 export function AppShell({ children }: { children: ReactNode }) {
   const { engineBadgeLabel, isDesktopApp } = getRuntimeCapabilities();
   const location = useLocation();
-  const isFullWidthStudio = location.pathname === '/track-extraction';
+  const isFullWidthStudio =
+    location.pathname === '/track-extraction' || location.pathname.startsWith('/session/');
 
   // Disable the native browser/WebView right-click menu globally across the app.
   // Runs in the bubble phase so components with custom Popover contextual menus
@@ -178,6 +170,28 @@ export function AppShell({ children }: { children: ReactNode }) {
             <span className={styles.brandName}>guitarist.tools</span>
           </div>
           <div style={{ display: 'flex', gap: 'var(--space-1)' }}>
+            <NavLink
+              to="/tab-builder"
+              className={({ isActive }) =>
+                `${styles.mobileSettingsBtn} ${isActive ? styles.mobileLinkActive : ''}`
+              }
+              aria-label="Tab Builder"
+            >
+              <span className="material-symbols-outlined" aria-hidden="true">
+                queue_music
+              </span>
+            </NavLink>
+            <NavLink
+              to="/rig-builder"
+              className={({ isActive }) =>
+                `${styles.mobileSettingsBtn} ${isActive ? styles.mobileLinkActive : ''}`
+              }
+              aria-label="Rig Builder"
+            >
+              <span className="material-symbols-outlined" aria-hidden="true">
+                settings_input_component
+              </span>
+            </NavLink>
             <NavLink
               to="/tools"
               className={({ isActive }) =>

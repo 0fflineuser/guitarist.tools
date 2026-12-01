@@ -56,24 +56,39 @@ const EMPTY_STATS: SessionStats = {
   errors: [],
 };
 
+export interface BendingDrillProps {
+  readonly initialMode?: BendMode;
+  readonly initialIntervalId?: BendIntervalId | 'mix';
+  readonly initialPrecision?: BendPrecisionId;
+}
+
 /**
  * Interactive Guitar Bend Intonation Trainer supporting Regular Bends (¼, ½, Full, 1½, 2-step)
  * and Unison Bends (½, Full, 1½) with low-latency Fractal AM4 / CoreAudio pitch tracking.
  */
-export function BendingDrill() {
+export function BendingDrill({
+  initialMode = 'regular',
+  initialIntervalId = 'full',
+  initialPrecision = 'standard',
+}: BendingDrillProps = {}) {
   const { data } = usePractice();
   const guitarTuning = data.guitarTuning;
   const stringLabels = useMemo(() => getTuningStringLabels(guitarTuning), [guitarTuning]);
-  const [mode, setMode] = useState<BendMode>('regular');
-  const [intervalId, setIntervalId] = useState<BendIntervalId | 'mix'>('full');
+  const [mode, setMode] = useState<BendMode>(initialMode);
+  const [intervalId, setIntervalId] = useState<BendIntervalId | 'mix'>(initialIntervalId);
   const [stringFilter, setStringFilter] = useState<StringFilter>('all');
-  const [precision, setPrecision] = useState<BendPrecisionId>('standard');
+  const [precision, setPrecision] = useState<BendPrecisionId>(initialPrecision);
   const [autoAdvance, setAutoAdvance] = useState(true);
   const [listenEnabled, setListenEnabled] = useState(false);
   const [droneEnabled, setDroneEnabled] = useState(false);
 
   const [prompt, setPrompt] = useState<BendPrompt>(() =>
-    createBendPrompt({ mode: 'regular', intervalId: 'full', stringFilter: 'all', tuning: guitarTuning }),
+    createBendPrompt({
+      mode: initialMode,
+      intervalId: initialIntervalId,
+      stringFilter: 'all',
+      tuning: guitarTuning,
+    }),
   );
   const [evalSnap, setEvalSnap] = useState<BendEvaluationSnapshot>(INITIAL_EVAL);
   const [trace, setTrace] = useState<number[]>([]);
@@ -223,7 +238,7 @@ export function BendingDrill() {
 
   const { inputShortLabel } = getRuntimeCapabilities();
   const statusText = !listenEnabled
-    ? `Click Listen to connect ${inputShortLabel}`
+    ? `Click Start Listening to connect ${inputShortLabel}`
     : evalSnap.zone === 'locked'
       ? `Nailed! (${(evalSnap.lockedErrorCents ?? 0) >= 0 ? '+' : ''}${(evalSnap.lockedErrorCents ?? 0).toFixed(1)}¢)`
       : evalSnap.zone === 'in-tune'

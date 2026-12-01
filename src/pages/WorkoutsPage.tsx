@@ -1,233 +1,304 @@
-import { useState, type DragEvent } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import type { ExerciseTemplate, SongItem, Workout, WorkoutBlock } from '../domain/types';
-import { EXERCISES } from '../data/exercises';
-import { SONG_LADDER } from '../data/songs';
-import { getWorkoutTotalMinutes, songToBlock, templateToBlock } from '../domain/progress';
+import type { Workout, WorkoutBlock } from '../domain/types';
+import { getRoutinePlayStats, getWorkoutExactDurationMin } from '../domain/routineStats';
+import {
+  createBlockFromPresetId,
+  createWidgetBlock,
+  formatWidgetSummary,
+  getWidgetBadgeLabel,
+  resolveBlockWidget,
+  type ExerciseWidgetConfig,
+  type HighLevelExercisePreset,
+} from '../domain/routineWidgets';
 import { usePractice } from '../state/store';
+import { getTrackDisplayMetadata } from '../tracks/trackMetadata';
+import { useAvailableSongs } from '../tracks/useAvailableSongs';
 import { Badge, Button, Card, ModalDialog } from '../components/ui/Primitives';
-import { showAppToast } from '../components/ui/AppToast';
 import { BlockEditorModal } from '../components/builder/BlockEditorModal';
 import { ExerciseLibraryPalette } from '../components/builder/ExerciseLibraryPalette';
+import {
+  InlineVoiceBuilderBar,
+  type LiveRoutinePatch,
+} from '../components/builder/InlineVoiceBuilderBar';
+import { useBuilderPointerDrag } from '../components/builder/useBuilderPointerDrag';
 import styles from './WorkoutsPage.module.css';
 
-function uid(prefix: string): string {
-  return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+const DEFAULT_NEW_ROUTINE_NAME = 'New Practice Routine';
+
+function createBlankRoutine(): Workout {
+  return {
+    id: `custom-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
+    name: DEFAULT_NEW_ROUTINE_NAME,
+    description: 'Custom widget practice routine',
+    source: 'custom',
+    isPinned: true,
+    blocks: [],
+    updatedAt: new Date().toISOString(),
+  };
 }
 
 export default function WorkoutsPage() {
+  const {
+    data,
+    upsertCustomWorkout,
+    deleteCustomWorkout,
+    setActiveTodayWorkout,
+  } = usePractice();
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
-  const { data, upsertCustomWorkout, deleteCustomWorkout } = usePractice();
+  const { extractedJobs, songOptions, isLoading: isLoadingSongs } = useAvailableSongs(true);
 
-  const editParam = searchParams.get('edit');
-  const draft: Workout | null =
-    data.customWorkouts.find((w) => w.id === editParam) ?? data.customWorkouts[0] ?? null;
-
+  const requestedId = searchParams.get('id');
+  const [selectedId, setSelectedId] = useState<string>(
+    () => requestedId || data.activeTodayWorkoutId || data.customWorkouts[0]?.id || '',
+  );
   const [editingBlock, setEditingBlock] = useState<WorkoutBlock | null>(null);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
-  const [dragIndex, setDragIndex] = useState<number | null>(null);
-  const [dropTargetIndex, setDropTargetIndex] = useState<number | null>(null);
-  const [isDraggingFromLibrary, setIsDraggingFromLibrary] = useState(false);
+  const [liveAnnouncement, setLiveAnnouncement] = useState('');
 
-  const selectWorkout = (workout: Workout) => {
-    setSearchParams({ edit: workout.id }, { replace: true });
-  };
+  const dropZoneRef = useRef<HTMLDivElement | null>(null);
+  const listRef = useRef<HTMLUListElement | null>(null);
+  const handledNewParamRef = useRef(false);
 
-  const handleCreateNew = () => {
-    const fresh: Workout = {
-      id: uid('workout'),
-      name: 'New Practice Routine',
-      description: 'Drag exercises from the library and configure durations & BPM.',
-      isPinned: true,
-      blocks: [],
-      updatedAt: new Date().toISOString(),
-    };
+  const handleCreateNewRoutine = useCallback(() => {
+    const fresh = createBlankRoutine();
     upsertCustomWorkout(fresh);
-    selectWorkout(fresh);
-  };
+    setSelectedId(fresh.id);
+    setLiveAnnouncement('Created new practice routine.');
+  }, [upsertCustomWorkout]);
+
+  // Honor /workouts?new=1 from Today by immediately creating a fresh routine on canvas
+  useEffect(() => {
+    if (searchParams.get('new') !== '1' || handledNewParamRef.current) return;
+    handledNewParamRef.current = true;
+    const nextParams = new URLSearchParams(searchParams);
+    nextParams.delete('new');
+    setSearchParams(nextParams, { replace: true });
+    window.queueMicrotask(() => {
+      handleCreateNewRoutine();
+    });
+  }, [handleCreateNewRoutine, searchParams, setSearchParams]);
+
+  const selectedWorkout =
+    data.customWorkouts.find((w) => w.id === selectedId) ?? data.customWorkouts[0] ?? null;
 
   const persistDraft = (next: Workout) => {
     upsertCustomWorkout(next);
   };
 
+  const handleApplyLivePatch = (patch: LiveRoutinePatch) => {
+    if (!selectedWorkout) return;
+    const nextName = patch.name.trim() || selectedWorkout.name;
+    persistDraft({
+      ...selectedWorkout,
+      name: nextName,
+      description: patch.description || selectedWorkout.description,
+      source: 'voice',
+      voiceTranscript: patch.voiceTranscript,
+      blocks: patch.blocks,
+    });
+  };
+
+  const handleConfirmDeleteWorkout = () => {
+    if (!selectedWorkout) return;
+    deleteCustomWorkout(selectedWorkout.id);
+    const remaining = data.customWorkouts.filter((w) => w.id !== selectedWorkout.id);
+    setSelectedId(remaining[0]?.id ?? '');
+    setConfirmDeleteOpen(false);
+  };
+
   const insertBlock = (block: WorkoutBlock, atIndex?: number) => {
-    if (!draft) return;
-    const blocks = [...draft.blocks];
+    if (!selectedWorkout) return;
+    const blocks = [...selectedWorkout.blocks];
     if (atIndex !== undefined && atIndex >= 0 && atIndex <= blocks.length) {
       blocks.splice(atIndex, 0, block);
     } else {
       blocks.push(block);
     }
-    persistDraft({ ...draft, blocks });
+    persistDraft({ ...selectedWorkout, blocks });
   };
 
-  const addTemplate = (template: ExerciseTemplate, atIndex?: number) => {
-    const block = { ...templateToBlock(template, 'full'), id: uid('blk') };
-    insertBlock(block, atIndex);
+  const handleAddPreset = (preset: HighLevelExercisePreset, atIndex?: number) => {
+    const block = createBlockFromPresetId(preset.id);
+    if (block) insertBlock(block, atIndex);
   };
 
-  const addSongSection = (song: SongItem, part: 'rhythm' | 'solo', atIndex?: number) => {
-    const block = { ...songToBlock(song, part, data.songProgress[song.id], 10), id: uid('blk') };
-    insertBlock(block, atIndex);
+  const handleAddSongWidget = (
+    widget: ExerciseWidgetConfig,
+    title: string,
+    durationMin: number,
+    atIndex?: number,
+  ) => {
+    insertBlock(createWidgetBlock(widget, { title, durationMin }), atIndex);
   };
 
-  const addCustomExercise = () => {
-    insertBlock({
-      id: uid('blk'),
-      exerciseId: uid('custom-ex'),
-      title: 'Custom Technique Drill',
-      category: 'custom',
-      mode: 'timer',
-      durationMin: 10,
-      defaultBpm: 120,
-      subdivision: 2,
-      beatsPerBar: 4,
-      cues: ['Focus on clean timing and relaxed picking hand.'],
-    });
-  };
-
-  const moveBlock = (fromIdx: number, toIdx: number) => {
-    if (!draft || fromIdx === toIdx || toIdx < 0 || toIdx >= draft.blocks.length) return;
-    const nextBlocks = [...draft.blocks];
-    const [moved] = nextBlocks.splice(fromIdx, 1);
-    if (!moved) return;
-    nextBlocks.splice(toIdx, 0, moved);
-    persistDraft({ ...draft, blocks: nextBlocks });
+  const moveBlock = (from: number, to: number) => {
+    if (!selectedWorkout) return;
+    if (to < 0 || to >= selectedWorkout.blocks.length || from === to) return;
+    const blocks = [...selectedWorkout.blocks];
+    const [moved] = blocks.splice(from, 1);
+    if (moved) blocks.splice(to, 0, moved);
+    persistDraft({ ...selectedWorkout, blocks });
   };
 
   const removeBlock = (blockId: string) => {
-    if (!draft) return;
-    persistDraft({ ...draft, blocks: draft.blocks.filter((b) => b.id !== blockId) });
+    if (!selectedWorkout) return;
+    persistDraft({
+      ...selectedWorkout,
+      blocks: selectedWorkout.blocks.filter((b) => b.id !== blockId),
+    });
   };
 
   const updateBlock = (updated: WorkoutBlock) => {
-    if (!draft) return;
-    persistDraft({ ...draft, blocks: draft.blocks.map((b) => (b.id === updated.id ? updated : b)) });
+    if (!selectedWorkout) return;
+    persistDraft({
+      ...selectedWorkout,
+      blocks: selectedWorkout.blocks.map((b) => (b.id === updated.id ? updated : b)),
+    });
   };
 
-  const handleRowDrop = (e: DragEvent, targetIndex: number) => {
-    e.preventDefault();
-    const libType = e.dataTransfer.getData('application/x-gt-type');
-    if (libType === 'template') {
-      const templateId = e.dataTransfer.getData('application/x-gt-id');
-      const tpl = EXERCISES.find((ex) => ex.id === templateId);
-      if (tpl) addTemplate(tpl, targetIndex);
-    } else if (libType === 'song') {
-      const [songId, part] = e.dataTransfer.getData('application/x-gt-id').split(':');
-      const song = SONG_LADDER.find((s) => s.id === songId);
-      if (song) addSongSection(song, part === 'solo' ? 'solo' : 'rhythm', targetIndex);
-    } else if (dragIndex !== null) {
-      moveBlock(dragIndex, targetIndex);
-    }
-    setDragIndex(null);
-    setDropTargetIndex(null);
-    setIsDraggingFromLibrary(false);
-  };
+  const { activeDrag, startPointerDrag } = useBuilderPointerDrag({
+    dropZoneRef,
+    listRef,
+    blockCount: selectedWorkout?.blocks.length ?? 0,
+    onDropPreset: (presetId, idx) => {
+      const block = createBlockFromPresetId(presetId);
+      if (block) insertBlock(block, idx);
+    },
+    onDropExtractedSong: (jobId, idx) => {
+      const job = extractedJobs.find((j) => j.id === jobId);
+      if (!job) return;
+      const meta = getTrackDisplayMetadata(job);
+      handleAddSongWidget(
+        {
+          type: 'song',
+          trackJobId: job.id,
+          songTitle: meta.title,
+          artist: meta.artist ?? undefined,
+          playbackRate: 1.0,
+        },
+        meta.title,
+        15,
+        idx,
+      );
+    },
+    onReorderBlock: moveBlock,
+    onAnnounce: setLiveAnnouncement,
+  });
 
-  const handleCanvasDrop = (e: DragEvent) => {
-    e.preventDefault();
-    if (!draft) return;
-    handleRowDrop(e, draft.blocks.length);
-  };
-
-  const handleConfirmDeleteWorkout = () => {
-    if (!draft) return;
-    const deletedName = draft.name;
-    const id = draft.id;
-    deleteCustomWorkout(id);
-    const remaining = data.customWorkouts.filter((w) => w.id !== id);
-    if (remaining[0]) {
-      selectWorkout(remaining[0]);
-    } else {
-      setSearchParams({}, { replace: true });
-    }
-    setConfirmDeleteOpen(false);
-    showAppToast({ tone: 'info', message: `Deleted routine "${deletedName}".` });
-  };
+  const activeStats = selectedWorkout
+    ? getRoutinePlayStats(selectedWorkout.id, data.sessions)
+    : null;
+  const activeExactMin = selectedWorkout ? getWorkoutExactDurationMin(selectedWorkout) : 0;
+  const isSelectedToday = Boolean(
+    selectedWorkout && data.activeTodayWorkoutId === selectedWorkout.id,
+  );
+  const blockCount = selectedWorkout?.blocks.length ?? 0;
 
   return (
     <div className={styles.page}>
+      <span className="sr-only" role="status" aria-live="polite">
+        {liveAnnouncement}
+      </span>
+
       <header className={styles.header}>
         <div>
-          <span className={styles.kicker}>Drag-and-Drop Practice Studio</span>
-          <h1 className={styles.title}>Routine &amp; Workout Builder</h1>
+          <span className={styles.kicker}>Routine Builder · Configurable Widgets &amp; Live Voice</span>
+          <h1 className={styles.title}>Builder</h1>
           <p className={styles.subtitle}>
-            Drag exercises from the library into your routine, drag handles to reorder, and configure every block&apos;s
-            duration (10 min default), BPM, subdivision, CAGED scale, and tabs.
+            Use Talk to Build to assemble routines live as you speak, or drag exercises and songs from the library on
+            the right.
           </p>
         </div>
-
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 'var(--space-2)' }}>
-          <Button variant="secondary" icon="queue_music" onClick={() => navigate('/tab-builder')}>
-            Tab Builder
-          </Button>
-          <Button variant="primary" icon="add" onClick={handleCreateNew}>
-            New Routine
-          </Button>
-        </div>
+        <Button variant="primary" icon="add" onClick={handleCreateNewRoutine}>
+          New Routine
+        </Button>
       </header>
 
-      <div className={styles.savedStrip}>
-        {data.customWorkouts.map((w) => (
-          <button
-            key={w.id}
-            type="button"
-            className={`${styles.savedTab} ${draft?.id === w.id ? styles.savedTabActive : ''}`}
-            onClick={() => selectWorkout(w)}
-          >
-            <span className={styles.savedName}>{w.name}</span>
-            <span className={`${styles.savedMeta} mono-tabular`}>
-              {w.blocks.length} blocks · {getWorkoutTotalMinutes(w)}m
-            </span>
-          </button>
-        ))}
+      <div className={styles.savedStrip} role="tablist" aria-label="Saved routines">
+        {data.customWorkouts.map((w) => {
+          const isCurrent = selectedWorkout?.id === w.id;
+          const isToday = data.activeTodayWorkoutId === w.id;
+          const stats = getRoutinePlayStats(w.id, data.sessions);
+          const mins = getWorkoutExactDurationMin(w);
+          return (
+            <button
+              key={w.id}
+              type="button"
+              role="tab"
+              aria-selected={isCurrent}
+              className={`${styles.savedTab} ${isCurrent ? styles.savedTabActive : ''}`}
+              onClick={() => setSelectedId(w.id)}
+            >
+              <span className={styles.savedNameRow}>
+                {isToday && <span className={styles.todayDot} title="Active Today" aria-hidden="true" />}
+                <span className={styles.savedName}>{w.name}</span>
+              </span>
+              <span className={`${styles.savedMeta} mono-tabular`}>
+                {mins} min · {stats.playCount} {stats.playCount === 1 ? 'play' : 'plays'}
+                {isToday ? ' · Today' : ''}
+              </span>
+            </button>
+          );
+        })}
       </div>
 
       <div className={styles.builderLayout}>
         <Card className={styles.canvasCard}>
-          {draft ? (
+          {selectedWorkout ? (
             <>
               <div className={styles.canvasHeader}>
-                <div className={styles.nameInputs}>
-                  <input
-                    type="text"
-                    className={styles.titleInput}
-                    value={draft.name}
-                    onChange={(e) => persistDraft({ ...draft, name: e.target.value })}
-                    aria-label="Routine name"
-                  />
-                  <input
-                    type="text"
-                    className={styles.descInput}
-                    value={draft.description}
-                    title={draft.description}
-                    onChange={(e) => persistDraft({ ...draft, description: e.target.value })}
-                    placeholder="Short description..."
-                    aria-label="Routine description"
-                  />
+                <div className={styles.titleBlock}>
+                  <div className={styles.titleInputWrap}>
+                    <input
+                      type="text"
+                      aria-label="Routine name"
+                      className={styles.titleInput}
+                      value={selectedWorkout.name}
+                      onChange={(e) => persistDraft({ ...selectedWorkout, name: e.target.value })}
+                    />
+                    <span className={`material-symbols-outlined ${styles.titleEditIcon}`} aria-hidden="true">
+                      edit
+                    </span>
+                  </div>
+                  <div className={`${styles.metaLine} mono-tabular`}>
+                    <span>
+                      {blockCount} {blockCount === 1 ? 'exercise' : 'exercises'}
+                    </span>
+                    <span className={styles.metaSep} aria-hidden="true">·</span>
+                    <span>{activeExactMin} min</span>
+                    <span className={styles.metaSep} aria-hidden="true">·</span>
+                    <span>
+                      Played {activeStats?.playCount ?? 0}{' '}
+                      {(activeStats?.playCount ?? 0) === 1 ? 'time' : 'times'}
+                    </span>
+                    {isSelectedToday && <Badge tone="success">Active Today</Badge>}
+                  </div>
                 </div>
 
                 <div className={styles.canvasActions}>
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    icon={draft.isPinned ? 'keep' : 'keep_off'}
-                    onClick={() => persistDraft({ ...draft, isPinned: !draft.isPinned })}
-                  >
-                    {draft.isPinned ? 'Pinned' : 'Pin'}
-                  </Button>
+                  {!isSelectedToday && (
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      icon="today"
+                      onClick={() => setActiveTodayWorkout(selectedWorkout.id)}
+                    >
+                      Use Today
+                    </Button>
+                  )}
                   <Button
                     variant="primary"
                     size="sm"
                     icon="play_arrow"
-                    disabled={draft.blocks.length === 0}
-                    onClick={() => navigate(`/session/${draft.id}`)}
+                    disabled={blockCount === 0}
+                    onClick={() => navigate(`/session/${selectedWorkout.id}`)}
                   >
-                    Run ({getWorkoutTotalMinutes(draft)}m)
+                    Run{activeExactMin > 0 ? ` (${activeExactMin}m)` : ''}
                   </Button>
                   <Button
-                    variant="danger"
+                    variant="ghost"
                     size="sm"
                     icon="delete"
                     onClick={() => setConfirmDeleteOpen(true)}
@@ -236,148 +307,210 @@ export default function WorkoutsPage() {
                 </div>
               </div>
 
+              <InlineVoiceBuilderBar
+                key={selectedWorkout.id}
+                activeWorkout={selectedWorkout}
+                songOptions={songOptions}
+                onApplyLivePatch={handleApplyLivePatch}
+              />
+
               <div
-                className={`${styles.dropZone} ${isDraggingFromLibrary ? styles.dropZoneActive : ''}`}
-                onDragOver={(e) => e.preventDefault()}
-                onDrop={handleCanvasDrop}
+                ref={dropZoneRef}
+                className={[
+                  styles.dropZone,
+                  activeDrag ? styles.dropZoneReady : '',
+                  activeDrag?.isOverCanvas ? styles.dropZoneActive : '',
+                ].join(' ')}
               >
-                {draft.blocks.length === 0 ? (
+                {blockCount === 0 ? (
                   <div className={styles.emptyDrop}>
-                    <p>Drag any technique or song from the Library palette here, or use the + Add buttons.</p>
+                    <span
+                      className={`material-symbols-outlined ${styles.emptyDropIcon}`}
+                      aria-hidden="true"
+                    >
+                      {activeDrag?.isOverCanvas ? 'add_circle' : 'drag_pan'}
+                    </span>
+                    <p className={activeDrag?.isOverCanvas ? styles.emptyDropActiveText : undefined}>
+                      {activeDrag?.isOverCanvas
+                        ? `Drop to add “${activeDrag.payload.label}”`
+                        : data.geminiApiKey?.trim()
+                          ? 'Click Talk to Build above, or drag exercises and songs from the Exercise Library.'
+                          : 'Drag exercises or songs from the Exercise Library on the right, or add a Gemini key in Settings for Talk to Build.'}
+                    </p>
                   </div>
                 ) : (
-                  <ul className={styles.blockList}>
-                    {draft.blocks.map((blk, idx) => (
-                      <li
-                        key={blk.id}
-                        draggable
-                        onDragStart={(e) => {
-                          setDragIndex(idx);
-                          e.dataTransfer.effectAllowed = 'move';
-                        }}
-                        onDragOver={(e) => {
-                          e.preventDefault();
-                          setDropTargetIndex(idx);
-                        }}
-                        onDragLeave={() => setDropTargetIndex((cur) => (cur === idx ? null : cur))}
-                        onDrop={(e) => {
-                          e.stopPropagation();
-                          handleRowDrop(e, idx);
-                        }}
-                        onDragEnd={() => {
-                          setDragIndex(null);
-                          setDropTargetIndex(null);
-                        }}
-                        className={`${styles.blockItem} ${dragIndex === idx ? styles.dragging : ''} ${
-                          dropTargetIndex === idx && dragIndex !== idx ? styles.dropHighlight : ''
-                        }`}
-                      >
-                        <span className={styles.dragHandle} title="Drag to reorder" aria-hidden="true">
-                          <span className="material-symbols-outlined">drag_indicator</span>
-                        </span>
+                  <ul ref={listRef} className={styles.blockList}>
+                    {selectedWorkout.blocks.map((blk, idx) => {
+                      const widget = resolveBlockWidget(blk);
+                      const isDraggingThis =
+                        activeDrag?.payload.kind === 'reorder' &&
+                        activeDrag.payload.fromIndex === idx;
+                      const showInsertBefore =
+                        activeDrag?.isOverCanvas && activeDrag.insertIndex === idx;
+                      const showInsertAfter =
+                        activeDrag?.isOverCanvas &&
+                        idx === blockCount - 1 &&
+                        activeDrag.insertIndex === blockCount;
 
-                        <div className={styles.blkInfo}>
-                          <div className={styles.blkTitleRow}>
-                            <span className={styles.blkTitle}>{blk.title}</span>
-                            {blk.mode === 'caged-stepper' && <Badge tone="accent">CAGED</Badge>}
-                          </div>
-                          <div className={styles.blkQuickRow}>
-                            <label className={styles.miniInput}>
-                              <span>Min</span>
-                              <input
-                                type="number"
-                                min={1}
-                                max={90}
-                                value={blk.durationMin}
-                                onChange={(e) =>
-                                  updateBlock({ ...blk, durationMin: Math.max(1, Number(e.target.value) || 10) })
-                                }
-                              />
-                            </label>
-                            <label className={styles.miniInput}>
-                              <span>BPM</span>
-                              <input
-                                type="number"
-                                min={30}
-                                max={300}
-                                value={blk.defaultBpm}
-                                onChange={(e) =>
-                                  updateBlock({
-                                    ...blk,
-                                    defaultBpm: Math.max(30, Math.min(300, Number(e.target.value) || 120)),
-                                  })
-                                }
-                              />
-                            </label>
-                          </div>
-                        </div>
+                      return (
+                        <li
+                          key={blk.id}
+                          className={[
+                            styles.blockItem,
+                            isDraggingThis ? styles.dragging : '',
+                            showInsertBefore ? styles.insertBefore : '',
+                            showInsertAfter ? styles.insertAfter : '',
+                          ].join(' ')}
+                        >
+                          <span
+                            className={styles.dragHandle}
+                            title="Drag to reorder"
+                            aria-hidden="true"
+                            onPointerDown={(e) =>
+                              startPointerDrag(
+                                { kind: 'reorder', fromIndex: idx, label: blk.title },
+                                e,
+                              )
+                            }
+                          >
+                            <span className="material-symbols-outlined">drag_indicator</span>
+                          </span>
 
-                        <div className={styles.blkActions}>
-                          <button
-                            type="button"
-                            className={styles.iconAction}
-                            disabled={idx === 0}
-                            onClick={() => moveBlock(idx, idx - 1)}
-                            aria-label={`Move ${blk.title} up`}
-                          >
-                            <span className="material-symbols-outlined" aria-hidden="true">
-                              arrow_upward
-                            </span>
-                          </button>
-                          <button
-                            type="button"
-                            className={styles.iconAction}
-                            disabled={idx === draft.blocks.length - 1}
-                            onClick={() => moveBlock(idx, idx + 1)}
-                            aria-label={`Move ${blk.title} down`}
-                          >
-                            <span className="material-symbols-outlined" aria-hidden="true">
-                              arrow_downward
-                            </span>
-                          </button>
-                          <Button variant="secondary" size="sm" onClick={() => setEditingBlock(blk)}>
-                            Configure
-                          </Button>
-                          <button
-                            type="button"
-                            className={styles.iconAction}
-                            onClick={() => removeBlock(blk.id)}
-                            aria-label={`Remove ${blk.title}`}
-                          >
-                            <span className="material-symbols-outlined" aria-hidden="true">
-                              close
-                            </span>
-                          </button>
-                        </div>
-                      </li>
-                    ))}
+                          <div className={styles.blkInfo}>
+                            <div className={styles.blkTitleRow}>
+                              <span className={styles.blkTitle}>{blk.title}</span>
+                              <Badge tone="accent">{getWidgetBadgeLabel(widget, blk)}</Badge>
+                            </div>
+                            <div className={`${styles.paletteMeta} mono-tabular`}>
+                              {formatWidgetSummary(blk)}
+                            </div>
+                            <div className={styles.blkQuickRow}>
+                              <label className={styles.miniInput}>
+                                <span>Min</span>
+                                <input
+                                  type="number"
+                                  min={1}
+                                  max={90}
+                                  value={blk.durationMin}
+                                  onChange={(e) =>
+                                    updateBlock({
+                                      ...blk,
+                                      durationMin: Math.max(1, Number(e.target.value) || 10),
+                                    })
+                                  }
+                                />
+                              </label>
+                              {widget.type !== 'song' && (
+                                <label className={styles.miniInput}>
+                                  <span>BPM</span>
+                                  <input
+                                    type="number"
+                                    min={30}
+                                    max={300}
+                                    value={blk.defaultBpm}
+                                    onChange={(e) => {
+                                      const nextBpm = Math.max(
+                                        30,
+                                        Math.min(300, Number(e.target.value) || 120),
+                                      );
+                                      updateBlock({
+                                        ...blk,
+                                        defaultBpm: nextBpm,
+                                        widget:
+                                          widget.type === 'gallop'
+                                            ? { ...widget, bpm: nextBpm }
+                                            : blk.widget,
+                                      });
+                                    }}
+                                  />
+                                </label>
+                              )}
+                            </div>
+                          </div>
+
+                          <div className={styles.blkActions}>
+                            <button
+                              type="button"
+                              className={styles.iconAction}
+                              disabled={idx === 0}
+                              onClick={() => moveBlock(idx, idx - 1)}
+                              aria-label={`Move ${blk.title} up`}
+                            >
+                              <span className="material-symbols-outlined" aria-hidden="true">
+                                arrow_upward
+                              </span>
+                            </button>
+                            <button
+                              type="button"
+                              className={styles.iconAction}
+                              disabled={idx === blockCount - 1}
+                              onClick={() => moveBlock(idx, idx + 1)}
+                              aria-label={`Move ${blk.title} down`}
+                            >
+                              <span className="material-symbols-outlined" aria-hidden="true">
+                                arrow_downward
+                              </span>
+                            </button>
+                            <Button variant="secondary" size="sm" onClick={() => setEditingBlock(blk)}>
+                              Configure
+                            </Button>
+                            <button
+                              type="button"
+                              className={styles.iconAction}
+                              onClick={() => removeBlock(blk.id)}
+                              aria-label={`Remove ${blk.title}`}
+                            >
+                              <span className="material-symbols-outlined" aria-hidden="true">
+                                close
+                              </span>
+                            </button>
+                          </div>
+                        </li>
+                      );
+                    })}
                   </ul>
                 )}
               </div>
 
               <div className={styles.canvasFooter}>
-                <Button variant="secondary" size="sm" icon="add_circle" onClick={addCustomExercise}>
-                  Add Custom Exercise
-                </Button>
                 <span className={styles.autoSaveHint}>Changes auto-save locally</span>
               </div>
             </>
           ) : (
             <div className={styles.emptyDrop}>
-              <p>Create your first custom routine to get started.</p>
-              <Button variant="primary" icon="add" onClick={handleCreateNew}>
-                Create Routine
+              <p>Create your first routine to start building with voice or drag-and-drop widgets.</p>
+              <Button variant="primary" icon="add" onClick={handleCreateNewRoutine}>
+                New Routine
               </Button>
             </div>
           )}
         </Card>
 
         <ExerciseLibraryPalette
-          onAddTemplate={(tpl) => addTemplate(tpl)}
-          onAddSong={(song, part) => addSongSection(song, part)}
-          onDragStateChange={setIsDraggingFromLibrary}
+          extractedSongs={extractedJobs}
+          isLoadingSongs={isLoadingSongs}
+          onAddPreset={(preset) => handleAddPreset(preset)}
+          onAddSongWidget={(widget, title, durationMin) =>
+            handleAddSongWidget(widget, title, durationMin)
+          }
+          onStartDrag={startPointerDrag}
         />
       </div>
+
+      {activeDrag && (
+        <div
+          className={styles.dragGhost}
+          style={{
+            transform: `translate3d(${activeDrag.clientX + 14}px, ${activeDrag.clientY + 14}px, 0)`,
+          }}
+          aria-hidden="true"
+        >
+          <span className="material-symbols-outlined" style={{ fontSize: '1rem' }}>
+            {activeDrag.isOverCanvas ? 'add_circle' : 'drag_indicator'}
+          </span>
+          <span>{activeDrag.payload.label}</span>
+        </div>
+      )}
 
       <BlockEditorModal
         key={editingBlock?.id ?? 'closed'}
@@ -395,17 +528,18 @@ export default function WorkoutsPage() {
         onClose={() => setConfirmDeleteOpen(false)}
         footer={
           <>
-            <Button variant="danger" onClick={handleConfirmDeleteWorkout}>
-              Delete Routine
-            </Button>
             <Button variant="secondary" autoFocus onClick={() => setConfirmDeleteOpen(false)}>
               Cancel
+            </Button>
+            <Button variant="danger" onClick={handleConfirmDeleteWorkout}>
+              Delete Routine
             </Button>
           </>
         }
       >
         <p className={styles.subtitle}>
-          Remove <strong>{draft?.name}</strong> and its {draft?.blocks.length ?? 0} exercise blocks?
+          Remove <strong>{selectedWorkout?.name}</strong> and its {blockCount} exercise blocks? Past session
+          statistics will remain in Statistics.
         </p>
       </ModalDialog>
     </div>

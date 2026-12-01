@@ -87,14 +87,23 @@ export function getStageProgress(
   };
 }
 
-/** Computes the current consecutive-day practice streak ending today or yesterday. */
+/** Computes the current consecutive-day practice streak ending today or yesterday (in local time). */
 export function getPracticeStreak(sessions: readonly SessionRecord[], today = new Date()): number {
   if (sessions.length === 0) return 0;
-  const practicedDays = new Set(sessions.map((s) => s.dateIso.slice(0, 10)));
-  const cursor = new Date(today.getFullYear(), today.getMonth(), today.getDate());
 
   const isoOf = (d: Date) =>
     `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+
+  const practicedDays = new Set(
+    sessions.map((s) => {
+      // Preserve bare YYYY-MM-DD test fixtures; convert full UTC timestamps to local calendar dates
+      if (/^\d{4}-\d{2}-\d{2}$/.test(s.dateIso)) return s.dateIso;
+      const parsed = new Date(s.dateIso);
+      return Number.isNaN(parsed.getTime()) ? s.dateIso.slice(0, 10) : isoOf(parsed);
+    }),
+  );
+
+  const cursor = new Date(today.getFullYear(), today.getMonth(), today.getDate());
 
   if (!practicedDays.has(isoOf(cursor))) {
     cursor.setDate(cursor.getDate() - 1);

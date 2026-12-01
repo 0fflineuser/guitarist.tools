@@ -2,6 +2,7 @@ import type { CSSProperties } from 'react';
 import {
   getPedalCatalogItem,
   movePedalInSlot,
+  removePedalFromBoard,
   togglePedalBypass,
   togglePedalPosition,
   updatePedalParam,
@@ -103,9 +104,7 @@ export function RigBlockInspector({
             <h3 className={styles.inspectorTitle}>
               {spec.brand} {spec.title} ({spec.modelCode})
             </h3>
-            <p className={styles.inspectorDesc}>
-              {catalog.description} · Right-click the pedal on the board to delete.
-            </p>
+            <p className={styles.inspectorDesc}>{catalog.description}</p>
           </div>
         </div>
 
@@ -142,6 +141,13 @@ export function RigBlockInspector({
             disabled={slotIdx >= sameSlot.length - 1}
             aria-label="Move block later in signal chain"
             onClick={() => onChangeBoard(movePedalInSlot(board, pedal.id, 1))}
+          />
+          <Button
+            variant="ghost"
+            size="sm"
+            icon="delete"
+            aria-label={`Remove ${spec.brand} ${spec.title}`}
+            onClick={() => onChangeBoard(removePedalFromBoard(board, pedal.id))}
           />
         </div>
       </div>

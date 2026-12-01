@@ -1,28 +1,26 @@
 import { useRef, useState } from 'react';
 import type { ThemePreference } from '../domain/types';
-import { EXERCISES } from '../data/exercises';
 import { parseBackup, serializeBackup } from '../domain/backup';
-import { getExerciseStats } from '../domain/progress';
 import { getRuntimeCapabilities } from '../audio/runtimeCapabilities';
 import { createInitialPracticeData } from '../state/storage';
 import { loadTabLibrary, saveTabLibrary } from '../state/tabLibraryDb';
 import { usePractice } from '../state/store';
 import { useTheme } from '../state/useTheme';
-import { Badge, Button, Card, ModalDialog, SegmentedControl } from '../components/ui/Primitives';
+import { Button, Card, ModalDialog, SegmentedControl } from '../components/ui/Primitives';
 import { showAppToast } from '../components/ui/AppToast';
-import { BpmSparkline } from '../components/ui/BpmSparkline';
 import { AudioInterfaceSettingsCard } from '../components/settings/AudioInterfaceSettingsCard';
 import { DesktopStorageCard } from '../components/settings/DesktopStorageCard';
+import { GeminiApiSettingsCard } from '../components/settings/GeminiApiSettingsCard';
 import { GuitarTuningCard } from '../components/settings/GuitarTuningCard';
-import { TrackStudioSettingsCard } from '../components/settings/TrackStudioSettingsCard';
 import styles from './SettingsPage.module.css';
 
 export default function SettingsPage() {
-  const { data, replaceAllData, resetAllData } = usePractice();
+  const { data, replaceAllData, resetStatisticsOnly, resetAllData } = usePractice();
   const { preference, systemPrefersDark, setPreference } = useTheme();
   const { isDesktopApp } = getRuntimeCapabilities();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const [confirmResetOpen, setConfirmResetOpen] = useState(false);
+  const [confirmResetStatsOpen, setConfirmResetStatsOpen] = useState(false);
+  const [confirmResetAllOpen, setConfirmResetAllOpen] = useState(false);
 
   const handleExport = async () => {
     const tabLibrary = await loadTabLibrary();
@@ -61,16 +59,11 @@ export default function SettingsPage() {
     });
   };
 
-  const loggedExercises = EXERCISES.map((ex) => ({
-    ex,
-    stats: getExerciseStats(ex.id, data.bpmLogs),
-  })).filter((row) => row.stats.logCount > 0);
-
   return (
     <div className={styles.page}>
       <header>
         <span className={styles.kicker}>Preferences &amp; Portability</span>
-        <h1 className={styles.title}>Progress &amp; Settings</h1>
+        <h1 className={styles.title}>Settings</h1>
       </header>
 
       <Card className={styles.section}>
@@ -95,9 +88,9 @@ export default function SettingsPage() {
         </div>
       </Card>
 
-      <GuitarTuningCard />
+      <GeminiApiSettingsCard />
 
-      <TrackStudioSettingsCard />
+      <GuitarTuningCard />
 
       {isDesktopApp && <AudioInterfaceSettingsCard />}
       {isDesktopApp && <DesktopStorageCard />}
@@ -107,8 +100,8 @@ export default function SettingsPage() {
           <div>
             <h2 className={styles.sectionTitle}>Portable JSON Snapshot</h2>
             <p className={styles.sectionSub}>
-              Export your BPM progression, curriculum progress, custom routines, pedalboard, and Tab Builder folders &amp;
-              tabs into a single JSON snapshot to move seamlessly between Desktop and Web.
+              Export your routines, statistics, pedalboard rigs, and Tab Builder folders &amp; tabs into a single JSON
+              snapshot to move seamlessly between Desktop and Web.
             </p>
           </div>
 
@@ -134,87 +127,89 @@ export default function SettingsPage() {
       </Card>
 
       <Card className={styles.section}>
-        <h2 className={styles.sectionTitle}>BPM Personal Bests</h2>
-        {loggedExercises.length === 0 ? (
-          <p className={styles.sectionSub}>
-            Log your clean BPM inside the Workout Runner to build your tempo progression history.
-          </p>
-        ) : (
-          <div className={styles.pbList}>
-            {loggedExercises.map(({ ex, stats }) => (
-              <div key={ex.id} className={styles.pbRow}>
-                <div>
-                  <div className={styles.pbTitle}>{ex.title}</div>
-                  <div className={`${styles.pbMeta} mono-tabular`}>
-                    PB {stats.bestBpm} BPM · Latest {stats.latestBpm} BPM · {stats.logCount}{' '}
-                    {stats.logCount === 1 ? 'log' : 'logs'}
-                  </div>
-                </div>
-                <BpmSparkline entries={stats.history} targetBpm={ex.graduationBpm} />
-              </div>
-            ))}
-          </div>
-        )}
-      </Card>
-
-      <Card className={styles.section}>
-        <h2 className={styles.sectionTitle}>Recent Practice Sessions ({data.sessions.length})</h2>
-        {data.sessions.length === 0 ? (
-          <p className={styles.sectionSub}>Complete your first session to start tracking streaks and weekly minutes.</p>
-        ) : (
-          <ul className={styles.sessionList}>
-            {data.sessions.slice(0, 12).map((s) => (
-              <li key={s.id} className={styles.sessionRow}>
-                <div>
-                  <div className={styles.pbTitle}>{s.workoutName}</div>
-                  <div className={`${styles.pbMeta} mono-tabular`}>
-                    {new Date(s.dateIso).toLocaleDateString()} · {Math.max(1, Math.round(s.durationSec / 60))} min
-                  </div>
-                </div>
-                <Badge tone="success">{s.completedBlockIds.length} exercises</Badge>
-              </li>
-            ))}
-          </ul>
-        )}
-      </Card>
-
-      <Card className={styles.section}>
         <div className={styles.rowBetween}>
           <div>
             <h2 className={styles.sectionTitle}>Reset Practice Data</h2>
-            <p className={styles.sectionSub}>Clears local BPM logs, custom routines, and personal song tabs.</p>
+            <p className={styles.sectionSub}>
+              Clear only your practice statistics (streaks, session counts, and BPM logs) while keeping your routines,
+              tabs, and rigs — or reset everything back to defaults.
+            </p>
           </div>
-          <Button variant="danger" icon="restart_alt" onClick={() => setConfirmResetOpen(true)}>
-            Reset Everything
-          </Button>
+          <div className={styles.btnGroup}>
+            <Button
+              variant="secondary"
+              icon="bar_chart"
+              onClick={() => setConfirmResetStatsOpen(true)}
+            >
+              Reset Statistics Only
+            </Button>
+            <Button
+              variant="danger"
+              icon="restart_alt"
+              onClick={() => setConfirmResetAllOpen(true)}
+            >
+              Reset Everything
+            </Button>
+          </div>
         </div>
       </Card>
 
       <ModalDialog
-        open={confirmResetOpen}
-        title="Reset all practice data?"
-        onClose={() => setConfirmResetOpen(false)}
+        open={confirmResetStatsOpen}
+        title="Reset personal statistics?"
+        onClose={() => setConfirmResetStatsOpen(false)}
         footer={
           <>
+            <Button variant="secondary" autoFocus onClick={() => setConfirmResetStatsOpen(false)}>
+              Cancel
+            </Button>
             <Button
               variant="danger"
               onClick={() => {
-                resetAllData();
-                setConfirmResetOpen(false);
-                showAppToast({ tone: 'success', message: 'All practice data reset to defaults.' });
+                resetStatisticsOnly();
+                setConfirmResetStatsOpen(false);
+                showAppToast({
+                  tone: 'success',
+                  message: 'Practice statistics cleared. Your routines, tabs, and rigs were kept.',
+                });
               }}
             >
-              Reset Data
-            </Button>
-            <Button variant="secondary" autoFocus onClick={() => setConfirmResetOpen(false)}>
-              Cancel
+              Reset Statistics
             </Button>
           </>
         }
       >
         <p className={styles.sectionSub}>
-          This removes all locally stored BPM logs, completed sessions, custom routines, and pasted song tabs. Export a
-          JSON backup first if you want to keep a copy.
+          This clears your practice streak, logged sessions, routine play counts, and BPM logs. Your custom routines,
+          tabs, rigs, tuning, and Gemini API key will remain intact.
+        </p>
+      </ModalDialog>
+
+      <ModalDialog
+        open={confirmResetAllOpen}
+        title="Reset all practice data?"
+        onClose={() => setConfirmResetAllOpen(false)}
+        footer={
+          <>
+            <Button variant="secondary" autoFocus onClick={() => setConfirmResetAllOpen(false)}>
+              Cancel
+            </Button>
+            <Button
+              variant="danger"
+              onClick={() => {
+                resetAllData();
+                setConfirmResetAllOpen(false);
+                showAppToast({ tone: 'success', message: 'All practice data reset to defaults.' });
+              }}
+            >
+              Reset Everything
+            </Button>
+          </>
+        }
+      >
+        <p className={styles.sectionSub}>
+          This removes all locally stored BPM logs, completed sessions, custom routines, and personal song tabs. Export
+          a JSON backup first if you want to keep a copy.
         </p>
       </ModalDialog>
     </div>

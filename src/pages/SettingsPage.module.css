@@ -165,4 +165,34 @@
     font-size: var(--text-xs);
     color: var(--text-secondary);
   }
+
+  .apiKeyForm {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
+  }
+
+  .apiKeyField {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-1);
+  }
+
+  .apiKeyLabel {
+    font-size: var(--text-xs);
+    font-weight: var(--weight-medium);
+    color: var(--text-secondary);
+  }
+
+  .apiKeyRow {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2);
+  }
+
+  .apiKeyInput {
+    flex: 1 1 18rem;
+    min-inline-size: 0;
+  }
 }

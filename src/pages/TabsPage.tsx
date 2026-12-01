@@ -94,49 +94,41 @@ export default function TabsPage() {
           {activeSong && (
             <>
               <Button variant="secondary" icon="arrow_back" onClick={() => setSelectedSongId(null)}>
-                All Songs
+                All Tabs
               </Button>
-              <Button
-                variant="secondary"
-                size="sm"
-                icon="picture_as_pdf"
-                disabled={activeSong.tracks.length === 0}
-                onClick={() => void exportTabDocumentToPdf(uploadedSongToPdfDocument(activeSong))}
-              >
-                {activeSong.tracks.length > 1 ? 'Export Song PDF' : 'Export PDF'}
-              </Button>
+              {activeSong.tracks.length > 1 && (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  icon="picture_as_pdf"
+                  onClick={() => void exportTabDocumentToPdf(uploadedSongToPdfDocument(activeSong))}
+                >
+                  Export Song PDF
+                </Button>
+              )}
             </>
           )}
-          <Button
-            variant={isTabUploadAvailable ? 'primary' : 'secondary'}
-            size="sm"
-            icon="upload_file"
-            disabled={!isTabUploadAvailable}
-            title={
-              isTabUploadAvailable
-                ? undefined
-                : 'Tab upload is unavailable in the web app because Gemini PDF parsing requires the Desktop app.'
-            }
-            onClick={() => handleOpenUpload(activeSong?.id ?? null)}
-          >
-            {isTabUploadAvailable
-              ? activeSong
-                ? 'Add Track (PDF)'
-                : 'Upload Tab PDF'
-              : 'Upload Unavailable (Web)'}
-          </Button>
+          {isTabUploadAvailable && (
+            <Button
+              variant="primary"
+              size="sm"
+              icon="upload_file"
+              onClick={() => handleOpenUpload(activeSong?.id ?? null)}
+            >
+              {activeSong ? 'Add Track (PDF)' : 'Upload Tab PDF'}
+            </Button>
+          )}
         </div>
       </header>
 
-      {!isTabUploadAvailable && (
+      {!isTabUploadAvailable && !activeSong && (
         <div className={styles.webModeNotice} role="status">
           <span className="material-symbols-outlined" aria-hidden="true">
             info
           </span>
           <span>
-            <strong>Web Mode:</strong> Tab PDF upload is unavailable without the Desktop app (Gemini PDF parsing is
-            disabled in web mode). Playback, NAM tone modeling, looping, and microphone matching via{' '}
-            <code>getUserMedia</code> remain fully available.
+            <strong>Web Mode:</strong> PDF tab upload requires the Desktop app. Interactive playback, NAM tone
+            modeling, bar looping, and live microphone note matching remain fully available here.
           </span>
         </div>
       )}
@@ -198,15 +190,6 @@ export default function TabsPage() {
                 <div className={styles.songCardActions}>
                   <Button variant="primary" size="sm" icon="play_arrow" onClick={() => openSong(song)}>
                     Open Player
-                  </Button>
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    icon="picture_as_pdf"
-                    disabled={song.tracks.length === 0}
-                    onClick={() => void exportTabDocumentToPdf(uploadedSongToPdfDocument(song))}
-                  >
-                    Export PDF
                   </Button>
                   {isTabUploadAvailable && (
                     <Button variant="secondary" size="sm" icon="add" onClick={() => handleOpenUpload(song.id)}>
@@ -300,11 +283,11 @@ export default function TabsPage() {
         onClose={() => setPendingDeleteSong(null)}
         footer={
           <>
-            <Button variant="danger" onClick={confirmDeleteSong}>
-              Delete Song
-            </Button>
             <Button variant="secondary" autoFocus onClick={() => setPendingDeleteSong(null)}>
               Cancel
+            </Button>
+            <Button variant="danger" onClick={confirmDeleteSong}>
+              Delete Song
             </Button>
           </>
         }
@@ -321,11 +304,11 @@ export default function TabsPage() {
         onClose={() => setPendingDeleteTrack(null)}
         footer={
           <>
-            <Button variant="danger" onClick={confirmDeleteTrack}>
-              Remove Track
-            </Button>
             <Button variant="secondary" autoFocus onClick={() => setPendingDeleteTrack(null)}>
               Cancel
+            </Button>
+            <Button variant="danger" onClick={confirmDeleteTrack}>
+              Remove Track
             </Button>
           </>
         }

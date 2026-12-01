@@ -96,6 +96,8 @@ export function normalizePracticeData(parsed: Partial<PracticeData> | null | und
     bpmLogs: Array.isArray(parsed.bpmLogs) ? parsed.bpmLogs : [],
     sessions: Array.isArray(parsed.sessions) ? parsed.sessions : [],
     customWorkouts: Array.isArray(parsed.customWorkouts) ? parsed.customWorkouts : defaults.customWorkouts,
+    activeTodayWorkoutId:
+      typeof parsed.activeTodayWorkoutId === 'string' ? parsed.activeTodayWorkoutId : undefined,
     tabSongs: Array.isArray(parsed.tabSongs)
       ? repairExistingTabSongs(parsed.tabSongs).songs
       : defaults.tabSongs,

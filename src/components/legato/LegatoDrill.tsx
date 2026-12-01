@@ -128,18 +128,28 @@ async function playLegatoPreview(steps: readonly LegatoStep[], bpm: number): Pro
   });
 }
 
+export interface LegatoDrillProps {
+  readonly initialDrillId?: LegatoDrillId;
+  readonly initialBaseFret?: number;
+  readonly initialStringIndex?: number;
+}
+
 /**
  * Interactive Legato Practice Lab powered by 32-frame Fractal AM4 CoreAudio Dry DI:
  * tracks hammer-ons, pull-offs, trills, and 3NPS climbs at 100 Hz pitch resolution
  * while auditing pick-discipline via sub-ms CoreAudio pick onset detection.
  */
-export function LegatoDrill() {
+export function LegatoDrill({
+  initialDrillId = 'hammer-climb',
+  initialBaseFret = 7,
+  initialStringIndex = 2,
+}: LegatoDrillProps = {}) {
   const { data } = usePractice();
   const guitarTuning = data.guitarTuning;
   const stringLabels = useMemo(() => getTuningStringLabels(guitarTuning), [guitarTuning]);
-  const [drillId, setDrillId] = useState<LegatoDrillId>('hammer-climb');
-  const [baseFret, setBaseFret] = useState<number>(7);
-  const [singleStringIdx, setSingleStringIdx] = useState<number>(2); // G string
+  const [drillId, setDrillId] = useState<LegatoDrillId>(initialDrillId);
+  const [baseFret, setBaseFret] = useState<number>(initialBaseFret);
+  const [singleStringIdx, setSingleStringIdx] = useState<number>(initialStringIndex);
   const [listenEnabled, setListenEnabled] = useState<boolean>(false);
   const [progress, setProgress] = useState<LegatoProgressSnapshot>(INITIAL_PROGRESS);
   const [announcement, setAnnouncement] = useState('');

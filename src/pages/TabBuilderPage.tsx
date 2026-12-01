@@ -299,7 +299,7 @@ export default function TabBuilderPage() {
     <div className={styles.page}>
       <header className={styles.header}>
         <div>
-          <span className={styles.kicker}>Studio Composer · IndexedDB Local Library</span>
+          <span className={styles.kicker}>Studio Composer · Local Tab Library</span>
           <h1 className={styles.title}>Tab Builder</h1>
           <p className={styles.subtitle}>
             Compose multi-measure guitar tablature with hammer-ons, pull-offs, bends, palm mutes, and real NAM playback.

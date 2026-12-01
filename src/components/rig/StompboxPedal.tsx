@@ -180,7 +180,7 @@ export function StompboxPedal({
   const chassisClass = hw[`chassis_${spec.chassis}` as keyof typeof hw] ?? '';
   const body = (
     <div
-      role={preview ? undefined : 'button'}
+      role={preview ? undefined : 'group'}
       tabIndex={preview ? undefined : 0}
       draggable={!preview}
       className={[
@@ -199,7 +199,6 @@ export function StompboxPedal({
         .filter(Boolean)
         .join(' ')}
       style={vars}
-      aria-pressed={preview ? undefined : selected}
       aria-label={
         preview
           ? undefined

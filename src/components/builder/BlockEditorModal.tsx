@@ -1,6 +1,14 @@
 import { useState } from 'react';
-import type { CompletionMode, ScaleType, Subdivision, WorkoutBlock } from '../../domain/types';
-import { NOTES, SCALE_DEFINITIONS, SHAPES } from '../../domain/music';
+import type { Subdivision, WorkoutBlock } from '../../domain/types';
+import {
+  createDefaultWidgetConfig,
+  resolveBlockWidget,
+  WIDGET_META_MAP,
+  WIDGET_TYPE_LIST,
+  widgetToCagedConfig,
+  type ExerciseWidgetConfig,
+  type ExerciseWidgetType,
+} from '../../domain/routineWidgets';
 import { parseAsciiTabToBars, recomputeBarsMidiForTuning, type TabBar } from '../../domain/tabModel';
 import {
   DEFAULT_GUITAR_TUNING_CONFIG,
@@ -17,10 +25,12 @@ import {
 } from '../../domain/tabBuilder';
 import { usePractice } from '../../state/store';
 import { useTabLibrary } from '../../state/tabLibraryDb';
+import { useAvailableSongs } from '../../tracks/useAvailableSongs';
 import { Button, ModalDialog } from '../ui/Primitives';
 import { showAppToast } from '../ui/AppToast';
 import { TabTuningControl } from '../tabs/TabTuningControl';
 import { TabBuilderEditor } from '../tabBuilder/TabBuilderEditor';
+import { WidgetConfigFields } from './WidgetConfigFields';
 import styles from './BlockEditorModal.module.css';
 
 export interface BlockEditorModalProps {
@@ -30,9 +40,7 @@ export interface BlockEditorModalProps {
 }
 
 function initializeBlockBars(block: WorkoutBlock | null, tuning: GuitarTuningConfig): TabBar[] {
-  if (block?.tabBars && block.tabBars.length > 0) {
-    return block.tabBars;
-  }
+  if (block?.tabBars && block.tabBars.length > 0) return block.tabBars;
   if (block?.tab && block.tab.trim().length > 0) {
     const parsed = parseAsciiTabToBars(block.tab, tuning);
     if (parsed.length > 0) return parsed;
@@ -45,7 +53,6 @@ function resolveInitialBlockTuning(
   globalTuning: GuitarTuningConfig,
 ): GuitarTuningConfig {
   if (block?.tabTuning) return normalizeGuitarTuning(block.tabTuning);
-  // Existing 6-string ASCII/structured blocks without explicit tuning default to 6-string Standard E
   if ((block?.tabBars && block.tabBars.length > 0) || (block?.tab && block.tab.trim().length > 0)) {
     return DEFAULT_GUITAR_TUNING_CONFIG;
   }
@@ -57,23 +64,21 @@ function hasAnyNotes(bars: readonly TabBar[]): boolean {
 }
 
 /**
- * Full configuration modal for an individual workout block (duration, BPM, CAGED, cues)
- * powered by the interactive Guitar-Pro-style Tab Builder + IndexedDB My Tabs library picker.
+ * Full configuration modal for an individual workout block — widget type & options,
+ * duration, BPM, coaching cues, and optional Tab Builder tablature.
  */
 export function BlockEditorModal({ block, onClose, onSave }: BlockEditorModalProps) {
   const { data } = usePractice();
   const { library, upsertTab } = useTabLibrary();
+  const { extractedJobs } = useAvailableSongs(Boolean(block));
 
   const [title, setTitle] = useState(block?.title ?? '');
   const [durationMin, setDurationMin] = useState(block?.durationMin ?? 10);
   const [defaultBpm, setDefaultBpm] = useState(block?.defaultBpm ?? 120);
   const [subdivision, setSubdivision] = useState<Subdivision>(block?.subdivision ?? 2);
-  const [mode, setMode] = useState<CompletionMode>(block?.mode ?? 'timer');
-  const [keyIndex, setKeyIndex] = useState(block?.caged?.keyIndex ?? 4);
-  const [scaleType, setScaleType] = useState<ScaleType>(block?.caged?.scaleType ?? 'minor-pentatonic');
-  const [showPentatonic, setShowPentatonic] = useState(block?.caged?.showPentatonic ?? true);
-  const [showChord, setShowChord] = useState(block?.caged?.showChord ?? false);
-  const [showBluesNote, setShowBluesNote] = useState(block?.caged?.showBluesNote ?? false);
+  const [widget, setWidget] = useState<ExerciseWidgetConfig>(() =>
+    block ? resolveBlockWidget(block) : { type: 'timer' },
+  );
   const [cuesText, setCuesText] = useState((block?.cues ?? []).join('\n'));
 
   const [tabTuning, setTabTuning] = useState<GuitarTuningConfig>(() =>
@@ -85,6 +90,14 @@ export function BlockEditorModal({ block, onClose, onSave }: BlockEditorModalPro
   const [linkedTabId, setLinkedTabId] = useState<string>(block?.tabId ?? '');
 
   if (!block) return null;
+
+  const handleWidgetTypeChange = (nextType: ExerciseWidgetType) => {
+    const nextConfig = createDefaultWidgetConfig(nextType);
+    setWidget(nextConfig);
+    if (nextType === 'gallop' && nextConfig.type === 'gallop' && nextConfig.bpm) {
+      setDefaultBpm(nextConfig.bpm);
+    }
+  };
 
   const handleChangeTabTuning = (nextTuning: GuitarTuningConfig) => {
     setTabTuning(nextTuning);
@@ -129,27 +142,24 @@ export function BlockEditorModal({ block, onClose, onSave }: BlockEditorModalPro
       .split('\n')
       .map((line) => line.trim())
       .filter(Boolean);
-
     const hasNotes = hasAnyNotes(tabBars);
+    const clampedBpm = Math.max(30, Math.min(300, defaultBpm));
+    const normalizedWidget: ExerciseWidgetConfig =
+      widget.type === 'gallop' ? { ...widget, bpm: clampedBpm } : widget;
 
     onSave({
       ...block,
       title: title.trim() || block.title,
+      category: WIDGET_META_MAP[normalizedWidget.type].defaultCategory,
       durationMin: Math.max(1, Math.min(90, durationMin)),
-      defaultBpm: Math.max(30, Math.min(300, defaultBpm)),
+      defaultBpm: clampedBpm,
       subdivision,
-      mode,
+      mode: normalizedWidget.type === 'caged' ? 'caged-stepper' : 'timer',
+      widget: normalizedWidget,
       caged:
-        mode === 'caged-stepper'
-          ? {
-              keyIndex,
-              scaleType,
-              shapes: block.caged?.shapes?.length ? block.caged.shapes : [...SHAPES],
-              showPentatonic,
-              showChord,
-              showBluesNote,
-            }
-          : block.caged,
+        normalizedWidget.type === 'caged'
+          ? widgetToCagedConfig(normalizedWidget, block.caged)
+          : undefined,
       cues: cues.length > 0 ? cues : ['Focus on relaxed hands and clean timing.'],
       tabBars: hasNotes ? tabBars : undefined,
       tabTuning: hasNotes ? tabTuning : undefined,
@@ -191,10 +201,16 @@ export function BlockEditorModal({ block, onClose, onSave }: BlockEditorModalPro
         </label>
 
         <label className={styles.field}>
-          <span>Practice Mode</span>
-          <select value={mode} onChange={(e) => setMode(e.target.value as CompletionMode)}>
-            <option value="timer">Countdown Timer</option>
-            <option value="caged-stepper">CAGED 5-Shape Stepper + Timer</option>
+          <span>Exercise Widget</span>
+          <select
+            value={widget.type}
+            onChange={(e) => handleWidgetTypeChange(e.target.value as ExerciseWidgetType)}
+          >
+            {WIDGET_TYPE_LIST.map((item) => (
+              <option key={item.type} value={item.type}>
+                {item.label}
+              </option>
+            ))}
           </select>
         </label>
       </div>
@@ -233,161 +249,116 @@ export function BlockEditorModal({ block, onClose, onSave }: BlockEditorModalPro
         </label>
       </div>
 
-      <fieldset
-        className={`${styles.cagedBox} ${mode !== 'caged-stepper' ? styles.cagedBoxDisabled : ''}`}
-        disabled={mode !== 'caged-stepper'}
-      >
-        <div className={styles.cagedHeaderRow}>
-          <span className={styles.cagedHeading}>CAGED 5-Shape Fretboard Options</span>
-          <span className={styles.cagedModeTag}>
-            {mode === 'caged-stepper' ? 'Active' : 'Switch Practice Mode to CAGED Stepper to enable'}
-          </span>
-        </div>
-        <div className={styles.cagedCompactRow}>
-          <label className={styles.cagedInlineField}>
-            <span>Key</span>
-            <select value={keyIndex} onChange={(e) => setKeyIndex(Number(e.target.value))}>
-              {NOTES.map((n, idx) => (
-                <option key={n} value={idx}>
-                  {n}
-                </option>
-              ))}
-            </select>
-          </label>
-
-          <label className={styles.cagedInlineField}>
-            <span>Scale</span>
-            <select value={scaleType} onChange={(e) => setScaleType(e.target.value as ScaleType)}>
-              {(Object.keys(SCALE_DEFINITIONS) as ScaleType[]).map((key) => (
-                <option key={key} value={key}>
-                  {SCALE_DEFINITIONS[key].label}
-                </option>
-              ))}
-            </select>
-          </label>
-
-          <div className={styles.checkRow}>
-            <label className={styles.checkLabel}>
-              <input type="checkbox" checked={showPentatonic} onChange={(e) => setShowPentatonic(e.target.checked)} />
-              Pentatonic
-            </label>
-            <label className={styles.checkLabel}>
-              <input type="checkbox" checked={showChord} onChange={(e) => setShowChord(e.target.checked)} />
-              Triads
-            </label>
-            <label className={styles.checkLabel}>
-              <input type="checkbox" checked={showBluesNote} onChange={(e) => setShowBluesNote(e.target.checked)} />
-              b5 Blue Note
-            </label>
-          </div>
-        </div>
-      </fieldset>
+      <WidgetConfigFields
+        widget={widget}
+        extractedSongs={extractedJobs}
+        onChange={setWidget}
+      />
 
       <label className={styles.field}>
         <span>Coaching Cues (one per line)</span>
         <textarea
           className={styles.cuesTextarea}
-          rows={Math.max(3, Math.min(8, cuesText.split('\n').length))}
+          rows={Math.max(3, Math.min(6, cuesText.split('\n').length))}
           value={cuesText}
           onChange={(e) => setCuesText(e.target.value)}
         />
       </label>
 
-      <section className={styles.tabBuilderSection} aria-label="Exercise Tab Builder">
-        <div className={styles.tabBuilderHeader}>
-          <div>
-            <span className={styles.sectionHeading}>Exercise Tablature (Tab Builder)</span>
-            <p className={styles.sectionSub}>
-              Click any string line to place frets, add hammer-ons/pull-offs/bends/palm mutes, or load a saved tab from
-              your folders.
-            </p>
-          </div>
+      {widget.type === 'timer' && (
+        <section className={styles.tabBuilderSection} aria-label="Exercise Tab Builder">
+          <div className={styles.tabBuilderHeader}>
+            <div>
+              <span className={styles.sectionHeading}>Exercise Tablature (Tab Builder)</span>
+              <p className={styles.sectionSub}>
+                Click any string line to place frets, or load a saved tab from your folders.
+              </p>
+            </div>
 
-          <div className={styles.tabLibraryControls}>
-            <TabTuningControl value={tabTuning} onChange={handleChangeTabTuning} />
+            <div className={styles.tabLibraryControls}>
+              <TabTuningControl value={tabTuning} onChange={handleChangeTabTuning} />
 
-            <select
-              className={styles.librarySelect}
-              value={linkedTabId}
-              onChange={(e) => handleLoadFromLibrary(e.target.value)}
-              aria-label="Load saved tab from My Tabs library"
-            >
-              <option value="">Load from My Tabs…</option>
-              {library.tabs.map((t) => (
-                <option key={t.id} value={t.id}>
-                  {formatTabOptionLabel(t.id)}
-                </option>
-              ))}
-            </select>
+              <select
+                className={styles.librarySelect}
+                value={linkedTabId}
+                onChange={(e) => handleLoadFromLibrary(e.target.value)}
+                aria-label="Load saved tab from My Tabs library"
+              >
+                <option value="">Load from My Tabs…</option>
+                {library.tabs.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {formatTabOptionLabel(t.id)}
+                  </option>
+                ))}
+              </select>
 
-            <Button
-              variant="secondary"
-              size="sm"
-              icon="bookmark_add"
-              disabled={!hasAnyNotes(tabBars)}
-              onClick={handleSaveToLibrary}
-            >
-              Save to My Tabs
-            </Button>
-
-            <Button
-              variant="secondary"
-              size="sm"
-              icon="picture_as_pdf"
-              disabled={!hasAnyNotes(tabBars)}
-              onClick={() => {
-                const cues = cuesText
-                  .split('\n')
-                  .map((line) => line.trim())
-                  .filter(Boolean);
-                void exportTabDocumentToPdf({
-                  title: title.trim() || block.title || 'Exercise Tab',
-                  subtitle: block.subtitle,
-                  tuning: formatTuningSummary(tabTuning),
-                  guitarTuning: tabTuning,
-                  bpm: defaultBpm,
-                  notes: cues,
-                  tracks: [
-                    {
-                      name: title.trim() || block.title || 'Exercise Tab',
-                      bpm: defaultBpm,
-                      guitarTuning: tabTuning,
-                      bars: tabBars,
-                    },
-                  ],
-                });
-              }}
-            >
-              Export PDF
-            </Button>
-
-            {hasAnyNotes(tabBars) && (
               <Button
-                variant="ghost"
+                variant="secondary"
                 size="sm"
-                icon="delete_sweep"
+                icon="bookmark_add"
+                disabled={!hasAnyNotes(tabBars)}
+                onClick={handleSaveToLibrary}
+              >
+                Save to My Tabs
+              </Button>
+
+              <Button
+                variant="secondary"
+                size="sm"
+                icon="picture_as_pdf"
+                disabled={!hasAnyNotes(tabBars)}
                 onClick={() => {
-                  setTabBars([createEmptyBar(0, 4, 16), createEmptyBar(1, 4, 16)]);
-                  setLinkedTabId('');
+                  const cues = cuesText
+                    .split('\n')
+                    .map((line) => line.trim())
+                    .filter(Boolean);
+                  void exportTabDocumentToPdf({
+                    title: title.trim() || block.title || 'Exercise Tab',
+                    subtitle: block.subtitle,
+                    tuning: formatTuningSummary(tabTuning),
+                    guitarTuning: tabTuning,
+                    bpm: defaultBpm,
+                    notes: cues,
+                    tracks: [
+                      {
+                        name: title.trim() || block.title || 'Exercise Tab',
+                        bpm: defaultBpm,
+                        guitarTuning: tabTuning,
+                        bars: tabBars,
+                      },
+                    ],
+                  });
                 }}
               >
-                Clear
+                Export PDF
               </Button>
-            )}
-          </div>
-        </div>
 
-        <TabBuilderEditor
-          bars={tabBars}
-          bpm={defaultBpm}
-          tuning={tabTuning}
-          compact
-          onChangeBars={(next) => {
-            setTabBars(next);
-          }}
-          onChangeBpm={setDefaultBpm}
-        />
-      </section>
+              {hasAnyNotes(tabBars) && (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  icon="delete_sweep"
+                  onClick={() => {
+                    setTabBars([createEmptyBar(0, 4, 16), createEmptyBar(1, 4, 16)]);
+                    setLinkedTabId('');
+                  }}
+                >
+                  Clear
+                </Button>
+              )}
+            </div>
+          </div>
+
+          <TabBuilderEditor
+            bars={tabBars}
+            bpm={defaultBpm}
+            tuning={tabTuning}
+            compact
+            onChangeBars={setTabBars}
+            onChangeBpm={setDefaultBpm}
+          />
+        </section>
+      )}
     </ModalDialog>
   );
 }

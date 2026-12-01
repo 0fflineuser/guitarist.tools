@@ -61,6 +61,23 @@ describe('focused mastery progression and backup', () => {
       new Date('2026-11-24T15:00:00Z'),
     );
     expect(streak).toBe(2);
+
+    // Late-evening local session whose UTC timestamp rolls into the next calendar day
+    const localEvening = new Date(2026, 10, 30, 22, 40, 0);
+    const lateStreak = getPracticeStreak(
+      [
+        {
+          id: 's-late',
+          workoutId: 'w',
+          workoutName: 'W',
+          dateIso: localEvening.toISOString(),
+          durationSec: 600,
+          completedBlockIds: ['b1'],
+        },
+      ],
+      localEvening,
+    );
+    expect(lateStreak).toBe(1);
   });
 
   it('should roundtrip JSON backups and reject malformed payloads safely', () => {

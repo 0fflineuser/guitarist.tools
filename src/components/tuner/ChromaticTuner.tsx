@@ -1,4 +1,5 @@
 import { useEffect, useState, useSyncExternalStore, type CSSProperties } from 'react';
+import { getSharedAudioContext } from '../../audio/audioContext';
 import { NOTES } from '../../domain/music';
 import { formatTuningShortName, getTuningStringsLowToHigh } from '../../domain/tuning';
 import { tunerEngine } from '../../audio/tunerEngine';
@@ -150,15 +151,36 @@ export function ChromaticTuner() {
         className={styles.stringsGrid}
         style={{ '--string-count': targetStrings.length } as CSSProperties}
       >
-        {targetStrings.map((str, idx) => (
-          <div
-            key={`${str.stringIndex}-${str.label}`}
-            className={`${styles.stringPill} ${closestIndex === idx ? styles.stringActive : ''}`}
-          >
-            <span className={`${styles.stringNote} mono-tabular`}>{str.note}</span>
-            <span className={styles.stringMeta}>{str.name}</span>
-          </div>
-        ))}
+        {targetStrings.map((str, idx) => {
+          const freqHz = 440 * Math.pow(2, (str.midi - 69) / 12);
+          return (
+            <button
+              key={`${str.stringIndex}-${str.label}`}
+              type="button"
+              className={`${styles.stringPill} ${closestIndex === idx ? styles.stringActive : ''}`}
+              title={`Play ${str.note} reference pitch (${Math.round(freqHz)} Hz)`}
+              onClick={() => {
+                const ctx = getSharedAudioContext();
+                if (ctx.state === 'suspended') void ctx.resume();
+                const t0 = ctx.currentTime + 0.01;
+                const osc = ctx.createOscillator();
+                const gain = ctx.createGain();
+                osc.type = 'triangle';
+                osc.frequency.setValueAtTime(freqHz, t0);
+                gain.gain.setValueAtTime(0.0005, t0);
+                gain.gain.linearRampToValueAtTime(0.22, t0 + 0.02);
+                gain.gain.exponentialRampToValueAtTime(0.0005, t0 + 1.25);
+                osc.connect(gain);
+                gain.connect(ctx.destination);
+                osc.start(t0);
+                osc.stop(t0 + 1.3);
+              }}
+            >
+              <span className={`${styles.stringNote} mono-tabular`}>{str.note}</span>
+              <span className={styles.stringMeta}>{str.name}</span>
+            </button>
+          );
+        })}
       </div>
     </Card>
   );
