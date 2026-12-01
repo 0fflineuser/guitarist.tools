@@ -177,8 +177,14 @@ function installMacOS(tauriConf, opts) {
 
   const configuredIdentity = tauriConf.bundle?.macOS?.signingIdentity;
   if (!configuredIdentity) {
-    console.log('\n3. Applying local ad-hoc code signature for seamless macOS launch...');
-    runCmd('codesign', ['--force', '--deep', '--sign', '-', targetApp], {
+    console.log('\n3. Applying local ad-hoc code signature with entitlements for seamless macOS launch...');
+    const entitlementsPath = resolve(ROOT_DIR, 'src-tauri/Entitlements.plist');
+    const signArgs = ['--force', '--deep', '--options', 'runtime'];
+    if (existsSync(entitlementsPath)) {
+      signArgs.push('--entitlements', entitlementsPath);
+    }
+    signArgs.push('--sign', '-', targetApp);
+    runCmd('codesign', signArgs, {
       dryRun: opts.dryRun,
     });
   }
