@@ -220,19 +220,28 @@ export function TabBuilderEditor({
     if (isPlaying) {
       engine.stop();
       setIsPlaying(false);
-      setPlayCursor(null);
+      setCountInStatus(null);
     } else {
-      const cursorPos = { bar: safeCursor.barIndex, step: safeCursor.stepInBar };
+      const resumePos = playCursor ?? { bar: safeCursor.barIndex, step: safeCursor.stepInBar };
       const startPos = resolvePlayStartPos(
-        safeSelection ? { bar: safeSelection.startBar, step: safeSelection.startStep } : cursorPos,
+        safeSelection ? { bar: safeSelection.startBar, step: safeSelection.startStep } : resumePos,
         loopEnabled,
         activeLoopRange,
       );
+      setPlayCursor(startPos);
       engine.setLoop(loopEnabled, activeLoopRange);
       engine.start(startPos);
       setIsPlaying(true);
     }
-  }, [activeLoopRange, isPlaying, loopEnabled, safeCursor.barIndex, safeCursor.stepInBar, safeSelection]);
+  }, [activeLoopRange, isPlaying, loopEnabled, playCursor, safeCursor.barIndex, safeCursor.stepInBar, safeSelection]);
+
+  const handleStop = useCallback(() => {
+    engineRef.current?.stop();
+    setIsPlaying(false);
+    setPlayCursor(null);
+    setCountInStatus(null);
+    setCursor((prev) => ({ ...prev, barIndex: 0, stepInBar: 0 }));
+  }, []);
 
   const handleDuplicateBarAt = useCallback(
     (barIndex: number) => {
@@ -593,6 +602,7 @@ export function TabBuilderEditor({
     <div className={styles.editor}>
       <TabBuilderToolbar
         isPlaying={isPlaying}
+        canStop={isPlaying || playCursor !== null || countInStatus !== null || safeCursor.barIndex > 0 || safeCursor.stepInBar > 0}
         loopEnabled={loopEnabled}
         loopRange={activeLoopRange}
         isLoopPinned={Boolean(safePinnedLoop)}
@@ -610,6 +620,7 @@ export function TabBuilderEditor({
         canvasId={canvasId}
         sectionInputRef={sectionInputRef}
         onTogglePlay={handleTogglePlay}
+        onStop={handleStop}
         onToggleLoop={() => {
           if (loopEnabled) {
             setLoopEnabled(false);

@@ -15,18 +15,24 @@ import styles from './TabPlayer.module.css';
 
 const BARS_PER_SYSTEM = 4;
 const LOOP_DRAG_THRESHOLD_PX = 6;
-const SHEET_PX_PER_BEAT = 64;
-const SHEET_MIN_MEASURE_PX = 184;
-const SHEET_MIN_STEP_PX = 16;
+const SHEET_MIN_PX_PER_BEAT = 32;
+const SHEET_MIN_MEASURE_PX = 112;
+const SHEET_MIN_STEP_PX = 9;
 
-/** Fixed measure width in pixels so engraved sheets never expand or compress on window resize. */
-function getFixedSheetMeasureWidthPx(bar: TabBar): number {
+/** Minimum readable measure width in px before horizontal scrolling activates on narrow viewports. */
+function getMinSheetMeasureWidthPx(bar: TabBar): number {
   const beats = bar.beats ?? 4;
   return Math.max(
     SHEET_MIN_MEASURE_PX,
-    Math.round(beats * SHEET_PX_PER_BEAT),
+    Math.round(beats * SHEET_MIN_PX_PER_BEAT),
     bar.columns.length * SHEET_MIN_STEP_PX,
   );
+}
+
+/** Proportional grid weight so bars of different meters/densities share available width cleanly. */
+function getSheetMeasureWeight(bar: TabBar): number {
+  const beats = bar.beats ?? 4;
+  return Math.max(beats, Math.round(bar.columns.length / 2.5));
 }
 
 interface TabSheetViewProps {
@@ -38,6 +44,10 @@ interface TabSheetViewProps {
   loopEnabled: boolean;
   loopRange: TabLoopRange | null;
   isPlaying: boolean;
+  /** Optional first bar offset when rendering a 2-line slice of a longer song. */
+  showTopMeta?: boolean;
+  /** Controls auto-scrolling when active system changes (defaults to 'nearest'). */
+  autoScrollMode?: 'nearest' | 'container-top' | 'none';
   onLoopRangeChange: (next: TabLoopRange) => void;
   onJumpToPos: (pos: TabPos) => void;
 }
@@ -608,7 +618,7 @@ const TabMeasureView = memo(function TabMeasureView({
  * 60–120 FPS loop dragging even on 250+ bar songs via per-measure memoization,
  * cached numeric hitboxes, rAF coalescing, and CSS content-visibility containment.
  */
-export function TabSheetView({
+export const TabSheetView = memo(function TabSheetView({
   bars,
   bpm,
   tuning = DEFAULT_GUITAR_TUNING_CONFIG,
@@ -617,6 +627,8 @@ export function TabSheetView({
   loopEnabled,
   loopRange,
   isPlaying,
+  showTopMeta = true,
+  autoScrollMode = 'nearest',
   onLoopRangeChange,
   onJumpToPos,
 }: TabSheetViewProps) {
@@ -640,12 +652,27 @@ export function TabSheetView({
 
   const visibleLoop = loopEnabled ? (isDraggingLoop ? draftLoop : loopRange) : null;
   const activeBarIdx = activeCursor?.bar ?? -1;
-  const activeSystemIdx = activeBarIdx >= 0 ? Math.floor(activeBarIdx / BARS_PER_SYSTEM) : -1;
+  const activePosInSlice = useMemo(
+    () => (activeBarIdx >= 0 ? bars.findIndex((b) => b.index === activeBarIdx) : -1),
+    [bars, activeBarIdx],
+  );
+  const activeSystemIdx = activePosInSlice >= 0 ? Math.floor(activePosInSlice / BARS_PER_SYSTEM) : -1;
 
   useEffect(() => {
-    if (activeSystemIdx < 0 || !activeSystemRef.current) return;
+    if (autoScrollMode === 'none' || activeSystemIdx < 0 || !activeSystemRef.current) return;
+    if (autoScrollMode === 'container-top') {
+      const el = activeSystemRef.current;
+      const scroller = el.closest('[data-tab-scroll-viewport]') as HTMLElement | null;
+      if (scroller) {
+        const elRect = el.getBoundingClientRect();
+        const scrollerRect = scroller.getBoundingClientRect();
+        const targetTop = Math.max(0, scroller.scrollTop + (elRect.top - scrollerRect.top) - 8);
+        scroller.scrollTo({ top: targetTop, behavior: 'smooth' });
+        return;
+      }
+    }
     activeSystemRef.current.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-  }, [activeSystemIdx]);
+  }, [activeSystemIdx, autoScrollMode]);
 
   const snapshotMeasureBoxes = useCallback(() => {
     const root = sheetRef.current;
@@ -828,17 +855,19 @@ export function TabSheetView({
       role="region"
       aria-label={`Continuous ${tuning.stringCount}-string guitar tablature`}
     >
-      <div className={styles.sheetTopMeta}>
-        <span>
-          Tuning: <strong>{formatTuningSummary(tuning)}</strong>
-        </span>
-        <span aria-hidden="true">·</span>
-        <span className="mono-tabular">
-          <strong>♩ = {bpm}</strong>
-        </span>
-        <span aria-hidden="true">·</span>
-        <span>{bars.length} measures</span>
-      </div>
+      {showTopMeta && (
+        <div className={styles.sheetTopMeta}>
+          <span>
+            Tuning: <strong>{formatTuningSummary(tuning)}</strong>
+          </span>
+          <span aria-hidden="true">·</span>
+          <span className="mono-tabular">
+            <strong>♩ = {bpm}</strong>
+          </span>
+          <span aria-hidden="true">·</span>
+          <span>{bars.length} measures</span>
+        </div>
+      )}
 
       {systems.map((sys, sysIdx) => {
         const isSystemActive = sysIdx === activeSystemIdx;
@@ -891,12 +920,18 @@ export function TabSheetView({
             <div
               className={styles.systemMeasures}
               style={{
-                gridTemplateColumns: sys.bars
-                  .map((b) => `${getFixedSheetMeasureWidthPx(b)}px`)
-                  .join(' '),
+                gridTemplateColumns: [
+                  ...sys.bars.map(
+                    (b) => `minmax(${getMinSheetMeasureWidthPx(b)}px, ${getSheetMeasureWeight(b)}fr)`,
+                  ),
+                  ...Array.from(
+                    { length: Math.max(0, BARS_PER_SYSTEM - sys.bars.length) },
+                    () => 'minmax(0, 4fr)',
+                  ),
+                ].join(' '),
               }}
             >
-              {sys.bars.map((bar) => {
+              {sys.bars.map((bar, bPos) => {
                 const [loopStartStep, loopEndStep] = getBarLoopSlice(bar.index, bar.columns.length, visibleLoop);
                 const barMatchStates = hasMatchEntries
                   ? bar.columns
@@ -911,9 +946,9 @@ export function TabSheetView({
                   <TabMeasureView
                     key={bar.index}
                     bar={bar}
-                    nextBarFirstCol={bars[bar.index + 1]?.columns[0]}
+                    nextBarFirstCol={bars[sysIdx * BARS_PER_SYSTEM + bPos + 1]?.columns[0]}
                     stringLabels={stringLabels}
-                    isLastBarOfSong={bar.index === bars.length - 1}
+                    isLastBarOfSong={sysIdx * BARS_PER_SYSTEM + bPos === bars.length - 1}
                     systemHasArticulations={sys.hasArticulations}
                     activeStep={activeBarIdx === bar.index ? (activeCursor?.step ?? -1) : -1}
                     loopEnabled={loopEnabled}
@@ -935,4 +970,4 @@ export function TabSheetView({
       })}
     </div>
   );
-}
+});

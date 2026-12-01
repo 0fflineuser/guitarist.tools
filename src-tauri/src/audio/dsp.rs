@@ -52,19 +52,96 @@ fn pick_stronger(a: f32, b: f32) -> f32 {
     }
 }
 
-/// Real-time, zero-allocation pick-attack onset detector tuned for rapid metal gallops.
-/// Uses a cascaded 2nd-order high-pass filter (~1.4 kHz) to reject ringing 82 Hz low-E sustain
-/// so rapid 16th-note down-up gallop pairs register cleanly even when the upstroke is softer.
+/// Asymmetric peak-tracking envelope state for one onset detection band.
+struct BandEnvelope {
+    fast: f32,
+    slow: f32,
+    peak_since_attack: f32,
+    valley_since_peak: f32,
+    armed: bool,
+}
+
+impl BandEnvelope {
+    fn new() -> Self {
+        Self {
+            fast: 0.0,
+            slow: 0.0,
+            peak_since_attack: 0.0,
+            valley_since_peak: 0.0,
+            armed: true,
+        }
+    }
+
+    #[inline]
+    #[allow(clippy::too_many_arguments)]
+    fn update(
+        &mut self,
+        input: f32,
+        fast_atk: f32,
+        fast_rel: f32,
+        slow_atk: f32,
+        slow_rel: f32,
+        rearm_ratio: f32,
+        threshold: f32,
+        can_rearm: bool,
+    ) {
+        self.fast = if input > self.fast {
+            fast_atk * self.fast + (1.0 - fast_atk) * input
+        } else {
+            fast_rel * self.fast + (1.0 - fast_rel) * input
+        };
+        // Track `self.fast` (not raw rectified input) so fast/slow converges to ~1.0 during steady sustain
+        // while fast downward release (4ms) lets slow drop cleanly into palm-mute dips before soft upstrokes.
+        self.slow = if self.fast > self.slow {
+            slow_atk * self.slow + (1.0 - slow_atk) * self.fast
+        } else {
+            slow_rel * self.slow + (1.0 - slow_rel) * self.fast
+        };
+
+        if !self.armed {
+            if self.fast > self.peak_since_attack {
+                self.peak_since_attack = self.fast;
+            }
+            if can_rearm
+                && (self.fast < self.peak_since_attack * rearm_ratio
+                    || self.fast < threshold * 0.50)
+            {
+                self.armed = true;
+                self.valley_since_peak = self.fast;
+            }
+        } else if self.fast < self.valley_since_peak {
+            self.valley_since_peak = self.fast;
+        }
+    }
+
+    #[inline]
+    fn is_onset(&self, threshold: f32, rise_ratio: f32, valley_mult: f32) -> bool {
+        self.armed
+            && self.fast >= threshold
+            && self.fast > self.slow * rise_ratio
+            && self.fast > self.valley_since_peak * valley_mult + threshold * 0.20
+    }
+
+    #[inline]
+    fn disarm(&mut self) {
+        self.peak_since_attack = self.fast;
+        self.valley_since_peak = self.fast;
+        self.armed = false;
+    }
+}
+
+/// Real-time, zero-allocation dual-band pick-attack onset detector tuned from 40 to 220 BPM.
+/// - Band 1 (2nd-order ~1.4 kHz high-pass): catches soft rapid 16th-note upstrokes over ringing low-E sustain.
+/// - Band 2 (full-band asymmetric 0.8ms attack / 18ms release): matches UI peak scale while eliminating
+///   82 Hz low-E cycle ripple (12.1 ms period) so sustained notes never double-trigger on sustain tails.
 pub struct OnsetDetector {
     sample_rate: f64,
     hp1_prev_x: f32,
     hp1_prev_y: f32,
     hp2_prev_x: f32,
     hp2_prev_y: f32,
-    fast_env: f32,
-    slow_env: f32,
-    peak_since_attack: f32,
-    armed: bool,
+    hf_band: BandEnvelope,
+    fb_band: BandEnvelope,
     sample_counter: u64,
     last_attack_sample: i64,
 }
@@ -77,10 +154,8 @@ impl OnsetDetector {
             hp1_prev_y: 0.0,
             hp2_prev_x: 0.0,
             hp2_prev_y: 0.0,
-            fast_env: 0.0,
-            slow_env: 0.0,
-            peak_since_attack: 0.0,
-            armed: true,
+            hf_band: BandEnvelope::new(),
+            fb_band: BandEnvelope::new(),
             sample_counter: 0,
             last_attack_sample: -1_000_000,
         }
@@ -89,12 +164,21 @@ impl OnsetDetector {
     /// Processes a single sample. Returns `Some(strength)` on the exact sample of a pick onset.
     pub fn process_sample(&mut self, x: f32, threshold: f32, min_debounce_sec: f64) -> Option<f32> {
         let sr = self.sample_rate;
-        let fast_coeff = (-1.0 / (sr * 0.0015)).exp() as f32;
-        // 16ms baseline resets cleanly between rapid 16th-note gallop strokes (even at 200 BPM = 75ms)
-        let slow_coeff = (-1.0 / (sr * 0.016)).exp() as f32;
-        let debounce_samples = (min_debounce_sec * sr).round() as i64;
+        let hf_atk = (-1.0 / (sr * 0.0008)).exp() as f32;
+        let hf_rel = (-1.0 / (sr * 0.018)).exp() as f32;
+        let hf_slow_atk = (-1.0 / (sr * 0.024)).exp() as f32;
+        let hf_slow_rel = (-1.0 / (sr * 0.004)).exp() as f32;
 
-        // 2-stage high-pass (~1.4 kHz @ 48 kHz) isolates crisp pick scratch & attack, rejecting ringing low-E body
+        let fb_atk = (-1.0 / (sr * 0.0008)).exp() as f32;
+        let fb_rel = (-1.0 / (sr * 0.028)).exp() as f32;
+        let fb_slow_atk = (-1.0 / (sr * 0.028)).exp() as f32;
+        let fb_slow_rel = (-1.0 / (sr * 0.004)).exp() as f32;
+
+        let debounce_samples = (min_debounce_sec * sr).round() as i64;
+        let idx = self.sample_counter as i64;
+        self.sample_counter += 1;
+        let is_debounced = idx - self.last_attack_sample >= debounce_samples;
+
         let hp_alpha = 0.84_f32;
         let hp1 = hp_alpha * (self.hp1_prev_y + x - self.hp1_prev_x);
         self.hp1_prev_x = x;
@@ -104,36 +188,50 @@ impl OnsetDetector {
         self.hp2_prev_x = hp1;
         self.hp2_prev_y = hp2;
 
-        // Blend high-pass transient (primary) with full-band envelope (safety net for dark neck pickups)
-        let transient = (hp2.abs() * 1.8).max(x.abs() * 0.55);
+        self.hf_band.update(
+            hp2.abs() * 1.6,
+            hf_atk,
+            hf_rel,
+            hf_slow_atk,
+            hf_slow_rel,
+            0.62,
+            threshold,
+            is_debounced,
+        );
+        self.fb_band.update(
+            x.abs(),
+            fb_atk,
+            fb_rel,
+            fb_slow_atk,
+            fb_slow_rel,
+            0.60,
+            threshold,
+            is_debounced,
+        );
 
-        self.fast_env = fast_coeff * self.fast_env + (1.0 - fast_coeff) * transient;
-        self.slow_env = slow_coeff * self.slow_env + (1.0 - slow_coeff) * transient;
+        let hf_hit = self.hf_band.is_onset(threshold, 1.38, 1.50);
+        let fb_hit = self.fb_band.is_onset(threshold, 1.38, 1.55);
 
-        if self.fast_env > self.peak_since_attack {
-            self.peak_since_attack = self.fast_env;
-        }
-        // Re-arm once the transient dips below 68% of its peak or below gate
-        if !self.armed && (self.fast_env < self.peak_since_attack * 0.68 || self.fast_env < threshold * 0.85) {
-            self.armed = true;
-        }
-
-        let idx = self.sample_counter as i64;
-        self.sample_counter += 1;
-
-        let is_above_gate = self.fast_env >= threshold;
-        let is_sharp_rise = self.fast_env > self.slow_env * 1.28;
-        let is_debounced = idx - self.last_attack_sample >= debounce_samples;
-
-        if self.armed && is_above_gate && is_sharp_rise && is_debounced {
+        if (hf_hit || fb_hit) && is_debounced {
             self.last_attack_sample = idx;
-            self.peak_since_attack = self.fast_env;
-            self.armed = false;
-            let strength = (self.fast_env / (threshold * 3.0).max(0.05)).min(1.0);
+            let env = self.fb_band.fast.max(self.hf_band.fast);
+            self.hf_band.disarm();
+            self.fb_band.disarm();
+            let strength = (env / (threshold * 3.0).max(0.05)).min(1.0);
             Some(strength)
         } else {
             None
         }
+    }
+
+    /// Returns `(fast_env, slow_env, armed)` snapshot for offline onset diagnostics.
+    #[inline]
+    pub fn telemetry(&self) -> (f32, f32, bool) {
+        (
+            self.fb_band.fast.max(self.hf_band.fast),
+            self.fb_band.slow.max(self.hf_band.slow),
+            self.fb_band.armed || self.hf_band.armed,
+        )
     }
 }
 
@@ -346,6 +444,86 @@ mod tests {
             let err_ms = ((got - expected) * 1000.0).abs();
             assert!(err_ms < 2.5, "Onset error too high: {err_ms:.2}ms");
         }
+    }
+
+    #[test]
+    fn never_false_triggers_on_45bpm_ringing_low_e_sustain_or_swallows_soft_upstroke() {
+        let sr = 48_000.0;
+        let mut det = OnsetDetector::new(sr);
+        // Reproduces real Fractal AM4 45 BPM Dry DI recording:
+        // loud 82.4 Hz low-E ringing for 220ms -> palm mute -> soft upstroke -> loud downstroke
+        let strike_times = [0.100_f64, 0.340, 0.590];
+        let strike_gains = [0.14_f32, 0.06, 0.14];
+        let mut detected_times = Vec::new();
+
+        for i in 0..48_000 {
+            let t = i as f64 / sr;
+            let mut sample = 0.0_f32;
+            for (idx, (&st, &gain)) in strike_times.iter().zip(strike_gains.iter()).enumerate() {
+                if t >= st {
+                    let dt = (t - st) as f32;
+                    // Mute first note cleanly right before the soft upstroke at 0.340s
+                    let mute = if idx == 0 && t >= 0.300 { 0.0 } else { 1.0 };
+                    let body = (TAU * 82.4 * dt).sin() * (-dt * 4.5).exp() * gain * mute;
+                    let pick = (TAU * 2200.0 * dt).sin() * (-dt * 260.0).exp() * gain * 0.45 * mute;
+                    sample += body + pick;
+                }
+            }
+            if det.process_sample(sample, 0.015, 0.075).is_some() {
+                detected_times.push(t);
+            }
+        }
+
+        assert_eq!(
+            detected_times.len(),
+            3,
+            "Expected exactly 3 attacks with zero sustain double-triggers, got {:?}",
+            detected_times
+        );
+        for (got, expected) in detected_times.iter().zip(strike_times.iter()) {
+            let err_ms = ((got - expected) * 1000.0).abs();
+            assert!(err_ms < 3.0, "Onset error too high: {err_ms:.2}ms");
+        }
+    }
+
+    #[test]
+    fn never_double_triggers_on_ringing_drop_d_power_chord_or_delayed_hf_sustain() {
+        let sr = 48_000.0;
+        let mut det = OnsetDetector::new(sr);
+        let mut detected = Vec::new();
+
+        // 2 seconds of ringing Drop-D power chord (73.42 Hz + 110 Hz + 146.83 Hz) with 36.6 Hz beating
+        // plus high-frequency string harmonic sustain starting 5ms after the fundamental.
+        for i in 0..96_000 {
+            let t = i as f64 / sr;
+            let sample = if t >= 0.1 {
+                let dt = (t - 0.1) as f32;
+                let decay = (-dt / 0.8).exp();
+                let chord = 0.18
+                    * decay
+                    * (0.50 * (TAU * 73.42 * dt).sin()
+                        + 0.35 * (TAU * 110.0 * dt).sin()
+                        + 0.25 * (TAU * 146.83 * dt).sin());
+                let hf_sustain = if dt >= 0.005 {
+                    0.015 * (-dt / 0.3).exp() * (TAU * 2100.0 * dt).sin()
+                } else {
+                    0.0
+                };
+                chord + hf_sustain
+            } else {
+                0.0
+            };
+            if det.process_sample(sample, 0.015, 0.075).is_some() {
+                detected.push(t);
+            }
+        }
+
+        assert_eq!(
+            detected.len(),
+            1,
+            "Expected exactly 1 attack on a sustained ringing power chord, got {:?}",
+            detected
+        );
     }
 
     #[test]

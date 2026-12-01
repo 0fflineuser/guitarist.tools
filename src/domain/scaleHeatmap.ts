@@ -15,10 +15,7 @@ import {
 } from './tuning';
 import { formatMidiNoteName, type FretHeatLevel, type FretNoteGetter, type FretNoteVariant } from './caged';
 
-const SILENCE_RETRIGGER_MS = 150;
-const ONSET_WINDOW_MS = 140;
-const SAME_NOTE_MIN_GAP_MS = 95;
-const CONSECUTIVE_CONFIRM_FRAMES = 2;
+export { ScaleHeatmapSession } from './scaleHeatmapSession';
 
 export interface NotePitchClassStat {
   readonly pitchClass: number;
@@ -151,83 +148,6 @@ export function buildScaleHeatmapSnapshot(
     maxPitchClassCount,
     pitchClassStats,
   };
-}
-
-/**
- * Real-time note-event counter for Free Play Scale Heatmap sessions.
- * Debounces continuous pitch frames into musical note attacks (pitch transitions,
- * silence re-articulations, or explicit pick onsets) without inflating counts on sustained notes.
- */
-export class ScaleHeatmapSession {
-  private countsByMidi: Record<number, number> = {};
-  private lastSampleAtMs = -Infinity;
-  private candidateMidi: number | null = null;
-  private candidateStreak = 0;
-  private activeMidi: number | null = null;
-  private lastCountedAtMs = -Infinity;
-  private pendingOnsetAtMs = -Infinity;
-
-  public reset(): void {
-    this.countsByMidi = {};
-    this.lastSampleAtMs = -Infinity;
-    this.candidateMidi = null;
-    this.candidateStreak = 0;
-    this.activeMidi = null;
-    this.lastCountedAtMs = -Infinity;
-    this.pendingOnsetAtMs = -Infinity;
-  }
-
-  public recordOnset(atMs: number): void {
-    this.pendingOnsetAtMs = atMs;
-  }
-
-  /**
-   * Processes one live pitch sample. Returns `true` when a new distinct note hit was recorded.
-   */
-  public recordPitchSample(midiNote: number, atMs: number): boolean {
-    const hadSilenceGap = atMs - this.lastSampleAtMs >= SILENCE_RETRIGGER_MS;
-    this.lastSampleAtMs = atMs;
-
-    if (hadSilenceGap) {
-      this.activeMidi = null;
-      this.candidateMidi = null;
-      this.candidateStreak = 0;
-    }
-
-    if (this.candidateMidi === midiNote) {
-      this.candidateStreak++;
-    } else {
-      this.candidateMidi = midiNote;
-      this.candidateStreak = 1;
-    }
-
-    if (this.candidateStreak < CONSECUTIVE_CONFIRM_FRAMES) {
-      return false;
-    }
-
-    const hasFreshOnset =
-      atMs - this.pendingOnsetAtMs <= ONSET_WINDOW_MS &&
-      atMs - this.lastCountedAtMs >= SAME_NOTE_MIN_GAP_MS;
-
-    const isNewPitch = this.activeMidi !== midiNote;
-    if (!isNewPitch && !hasFreshOnset) {
-      return false;
-    }
-
-    this.activeMidi = midiNote;
-    this.lastCountedAtMs = atMs;
-    this.pendingOnsetAtMs = -Infinity;
-    this.countsByMidi[midiNote] = (this.countsByMidi[midiNote] ?? 0) + 1;
-    return true;
-  }
-
-  public getCountsByMidi(): Readonly<Record<number, number>> {
-    return { ...this.countsByMidi };
-  }
-
-  public getSnapshot(keyIndex: number, scaleType: ScaleType, includeBluesNote = false): ScaleHeatmapSnapshot {
-    return buildScaleHeatmapSnapshot(this.countsByMidi, keyIndex, scaleType, includeBluesNote);
-  }
 }
 
 /** Creates a `<Fretboard>` note resolver that visualizes scale heatmap density and out-of-scale hits. */

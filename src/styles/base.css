@@ -16,6 +16,7 @@
     background-color: var(--surface-canvas);
     color: var(--text-primary);
     scroll-behavior: smooth;
+    scroll-padding-block-start: 10.5rem;
     user-select: none;
     -webkit-user-select: none;
   }

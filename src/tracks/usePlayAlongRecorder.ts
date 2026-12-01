@@ -1,0 +1,853 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { triggerMetronomeClick } from '../audio/clickSynth';
+import {
+  formatRecordingError,
+  getDesktopMoviesDir,
+  openRecordingSink,
+  revealSavedVideo,
+  type RecordingSink,
+  type SavedVideoRecording,
+} from './desktopRecordingBridge';
+import { PlayAlongAudioGraph } from './recordingAudioGraph';
+import {
+  clampSyncCompensationMs,
+  computeCalibratedLatencyMs,
+  estimateDefaultSyncCompensationMs,
+  loadSavedSyncCompensationMs,
+  saveSyncCompensationMs,
+} from './recordingSyncCalibration';
+import {
+  buildRecordingFilename,
+  pickPreferredAudioInput,
+  pickPreferredCamera,
+  pickSupportedVideoMimeType,
+  type RecordingChannelMode,
+  type SimpleMediaDevice,
+} from './recordingUtils';
+import type { TrackAudioOutputBus } from './useMultiTrackAudio';
+
+export type RecorderStatus = 'idle' | 'initializing' | 'ready' | 'recording' | 'saving' | 'error';
+
+export interface SyncCalibrationState {
+  readonly phase: 'idle' | 'count-in' | 'listening' | 'done' | 'failed';
+  readonly beat: number;
+  readonly detectedHits: number;
+  readonly message: string | null;
+}
+
+const IDLE_CALIBRATION: SyncCalibrationState = {
+  phase: 'idle',
+  beat: 0,
+  detectedHits: 0,
+  message: null,
+};
+
+export interface PlayAlongRecorderOptions {
+  readonly isEnabled: boolean;
+  readonly songTitle: string;
+  readonly ensureAudioOutputBus: () => TrackAudioOutputBus;
+  readonly isTrackPlaying: boolean;
+  readonly onStartTrackPlayback: () => void;
+  readonly onStopTrackPlayback: () => void;
+}
+
+export interface PlayAlongRecorderController {
+  readonly status: RecorderStatus;
+  readonly error: string | null;
+  readonly previewStream: MediaStream | null;
+  readonly cameras: readonly SimpleMediaDevice[];
+  readonly audioInputs: readonly SimpleMediaDevice[];
+  readonly selectedCameraId: string;
+  readonly selectedAudioId: string;
+  readonly channelMode: RecordingChannelMode;
+  readonly detectedChannels: number;
+  readonly guitarGain: number;
+  readonly backingGain: number;
+  readonly monitorGuitar: boolean;
+  readonly syncWithPlayback: boolean;
+  readonly mirrorPreview: boolean;
+  readonly syncCompensationMs: number;
+  readonly calibration: SyncCalibrationState;
+  readonly guitarLevel: number;
+  readonly elapsedSec: number;
+  readonly moviesDir: string | null;
+  readonly lastSaved: SavedVideoRecording | null;
+  readonly setSelectedCameraId: (deviceId: string) => void;
+  readonly setSelectedAudioId: (deviceId: string) => void;
+  readonly setChannelMode: (mode: RecordingChannelMode) => void;
+  readonly setGuitarGain: (gain: number) => void;
+  readonly setBackingGain: (gain: number) => void;
+  readonly setMonitorGuitar: (enabled: boolean) => void;
+  readonly setSyncWithPlayback: (enabled: boolean) => void;
+  readonly setMirrorPreview: (enabled: boolean) => void;
+  readonly setSyncCompensationMs: (ms: number) => void;
+  readonly runSyncCalibration: () => Promise<void>;
+  readonly cancelSyncCalibration: () => void;
+  readonly startRecording: () => Promise<void>;
+  readonly stopRecording: () => Promise<void>;
+  readonly revealLastSaved: () => Promise<void>;
+  readonly refreshDevices: () => Promise<void>;
+  readonly resetPreview: () => void;
+}
+
+const CHUNK_TIMESLICE_MS = 1500;
+const METER_INTERVAL_MS = 50;
+
+function stopStreamTracks(stream: MediaStream | null): void {
+  if (!stream) return;
+  for (const track of stream.getTracks()) {
+    try {
+      track.stop();
+    } catch {
+      // Track already stopped.
+    }
+  }
+}
+
+function buildAudioConstraints(deviceId: string): MediaTrackConstraints {
+  return {
+    ...(deviceId ? { deviceId: { ideal: deviceId } } : {}),
+    channelCount: { ideal: 4 },
+    echoCancellation: false,
+    noiseSuppression: false,
+    autoGainControl: false,
+  };
+}
+
+function buildVideoConstraints(deviceId: string): MediaTrackConstraints {
+  return {
+    ...(deviceId ? { deviceId: { ideal: deviceId } } : {}),
+    width: { ideal: 1280 },
+    height: { ideal: 720 },
+    frameRate: { ideal: 30 },
+  };
+}
+
+function toSimpleDevices(
+  devices: readonly MediaDeviceInfo[],
+  kind: 'videoinput' | 'audioinput',
+): SimpleMediaDevice[] {
+  let index = 1;
+  return devices
+    .filter((d) => d.kind === kind && d.deviceId !== '')
+    .map((d) => {
+      const fallback = kind === 'videoinput' ? `Camera ${index}` : `Audio Input ${index}`;
+      index += 1;
+      return { deviceId: d.deviceId, label: d.label.trim() || fallback };
+    });
+}
+
+function formatMediaError(err: unknown): string {
+  if (err instanceof DOMException) {
+    if (err.name === 'NotAllowedError' || err.name === 'PermissionDeniedError') {
+      return 'Camera or microphone permission was denied. Enable access in System Settings → Privacy & Security.';
+    }
+    if (err.name === 'NotFoundError' || err.name === 'DevicesNotFoundError') {
+      return 'No camera or audio input device was found.';
+    }
+    if (err.name === 'NotReadableError') {
+      return 'Camera or audio interface is currently in use by another app.';
+    }
+  }
+  return err instanceof Error ? err.message : 'Unable to initialize camera and audio capture.';
+}
+
+export function usePlayAlongRecorder(
+  options: PlayAlongRecorderOptions,
+): PlayAlongRecorderController {
+  const {
+    isEnabled,
+    songTitle,
+    ensureAudioOutputBus,
+    isTrackPlaying,
+    onStartTrackPlayback,
+    onStopTrackPlayback,
+  } = options;
+
+  const [recordingPhase, setRecordingPhase] = useState<'idle' | 'recording' | 'saving'>('idle');
+  const [cameraError, setCameraError] = useState<string | null>(null);
+  const [recordingError, setRecordingError] = useState<string | null>(null);
+  const [previewStream, setPreviewStream] = useState<MediaStream | null>(null);
+  const [cameras, setCameras] = useState<readonly SimpleMediaDevice[]>([]);
+  const [audioInputs, setAudioInputs] = useState<readonly SimpleMediaDevice[]>([]);
+  const [selectedCameraId, setSelectedCameraIdState] = useState('');
+  const [selectedAudioId, setSelectedAudioIdState] = useState('');
+  const [channelMode, setChannelMode] = useState<RecordingChannelMode>('ch1-2');
+  const [detectedChannels, setDetectedChannels] = useState(2);
+  const [guitarGain, setGuitarGain] = useState(1.0);
+  const [backingGain, setBackingGain] = useState(1.0);
+  const [monitorGuitar, setMonitorGuitar] = useState(false);
+  const [syncWithPlayback, setSyncWithPlayback] = useState(true);
+  const [mirrorPreview, setMirrorPreview] = useState(true);
+  const [syncCompensationMs, setSyncCompensationMsState] = useState(140);
+  const [calibration, setCalibration] = useState<SyncCalibrationState>(IDLE_CALIBRATION);
+  const [guitarLevel, setGuitarLevel] = useState(0);
+  const [elapsedSec, setElapsedSec] = useState(0);
+  const [moviesDir, setMoviesDir] = useState<string | null>(null);
+  const [lastSaved, setLastSaved] = useState<SavedVideoRecording | null>(null);
+
+  const activeAudioLabelRef = useRef('');
+  const syncCompensationMsRef = useRef(140);
+  const calibrationCleanupRef = useRef<(() => void) | null>(null);
+  const videoStreamRef = useRef<MediaStream | null>(null);
+  const audioStreamRef = useRef<MediaStream | null>(null);
+  const graphRef = useRef<PlayAlongAudioGraph | null>(null);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const sinkRef = useRef<RecordingSink | null>(null);
+  const writeChainRef = useRef<Promise<void>>(Promise.resolve());
+  const writeErrorRef = useRef<Error | null>(null);
+  const stopResolverRef = useRef<(() => void) | null>(null);
+  const hasAutoPickedDevicesRef = useRef(false);
+
+  const mediaUnavailableError =
+    isEnabled && typeof navigator !== 'undefined' && !navigator.mediaDevices?.getUserMedia
+      ? 'Camera and audio recording is not supported in this runtime.'
+      : null;
+
+  const effectiveCameraError = isEnabled ? (cameraError ?? mediaUnavailableError) : null;
+  const effectiveError = isEnabled ? (recordingError ?? effectiveCameraError) : null;
+  const effectivePreviewStream = isEnabled ? previewStream : null;
+  const status: RecorderStatus = !isEnabled
+    ? 'idle'
+    : recordingPhase === 'recording'
+      ? 'recording'
+      : recordingPhase === 'saving'
+        ? 'saving'
+        : effectiveCameraError
+          ? 'error'
+          : effectivePreviewStream
+            ? 'ready'
+            : 'initializing';
+
+  const statusRef = useRef<RecorderStatus>(status);
+  const isTrackPlayingRef = useRef(isTrackPlaying);
+
+  const setSelectedCameraId = useCallback((deviceId: string) => {
+    setCameraError(null);
+    setRecordingError(null);
+    setPreviewStream(null);
+    setSelectedCameraIdState(deviceId);
+  }, []);
+
+  const setSelectedAudioId = useCallback((deviceId: string) => {
+    setCameraError(null);
+    setRecordingError(null);
+    setPreviewStream(null);
+    setSelectedAudioIdState(deviceId);
+  }, []);
+
+  const setSyncCompensationMs = useCallback((ms: number) => {
+    const clamped = clampSyncCompensationMs(ms);
+    syncCompensationMsRef.current = clamped;
+    setSyncCompensationMsState(clamped);
+    graphRef.current?.setSyncCompensationMs(clamped);
+    saveSyncCompensationMs(activeAudioLabelRef.current, clamped);
+  }, []);
+
+  const cancelSyncCalibration = useCallback(() => {
+    calibrationCleanupRef.current?.();
+    calibrationCleanupRef.current = null;
+    setCalibration(IDLE_CALIBRATION);
+  }, []);
+
+  const resetPreview = useCallback(() => {
+    calibrationCleanupRef.current?.();
+    calibrationCleanupRef.current = null;
+    setCalibration(IDLE_CALIBRATION);
+    setCameraError(null);
+    setRecordingError(null);
+    setPreviewStream(null);
+    setRecordingPhase('idle');
+    setElapsedSec(0);
+  }, []);
+
+  useEffect(() => {
+    statusRef.current = status;
+  }, [status]);
+
+  useEffect(() => {
+    isTrackPlayingRef.current = isTrackPlaying;
+  }, [isTrackPlaying]);
+
+  // Keep live audio graph parameters synced without rebuilding streams
+  useEffect(() => {
+    graphRef.current?.setChannelMode(channelMode);
+  }, [channelMode]);
+
+  useEffect(() => {
+    graphRef.current?.setGuitarGain(guitarGain);
+  }, [guitarGain]);
+
+  useEffect(() => {
+    graphRef.current?.setBackingGain(backingGain);
+  }, [backingGain]);
+
+  useEffect(() => {
+    graphRef.current?.setMonitorGuitar(monitorGuitar);
+  }, [monitorGuitar]);
+
+  useEffect(() => {
+    graphRef.current?.setSyncCompensationMs(syncCompensationMs);
+  }, [syncCompensationMs]);
+
+  // Fetch Desktop Movies directory path once when studio opens
+  useEffect(() => {
+    if (!isEnabled) return;
+    let cancelled = false;
+    void getDesktopMoviesDir()
+      .then((dir) => {
+        if (!cancelled) setMoviesDir(dir);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [isEnabled]);
+
+  const refreshDevices = useCallback(async () => {
+    if (!navigator.mediaDevices?.enumerateDevices) return;
+    const all = await navigator.mediaDevices.enumerateDevices();
+    const nextCameras = toSimpleDevices(all, 'videoinput');
+    const nextAudio = toSimpleDevices(all, 'audioinput');
+    setCameras(nextCameras);
+    setAudioInputs(nextAudio);
+
+    if (!hasAutoPickedDevicesRef.current) {
+      hasAutoPickedDevicesRef.current = true;
+      const preferredCam = pickPreferredCamera(nextCameras);
+      const preferredAudio = pickPreferredAudioInput(nextAudio);
+      if (preferredCam) setSelectedCameraIdState((prev) => prev || preferredCam);
+      if (preferredAudio) setSelectedAudioIdState((prev) => prev || preferredAudio);
+    }
+  }, []);
+
+  // Acquire/rebuild video + guitar audio streams whenever enabled or device selection changes
+  useEffect(() => {
+    if (!isEnabled) {
+      const activeRecorder = mediaRecorderRef.current;
+      if (activeRecorder && activeRecorder.state !== 'inactive') {
+        try {
+          activeRecorder.stop();
+        } catch {
+          // Ignore stop race on unmount/close.
+        }
+      }
+      mediaRecorderRef.current = null;
+      const openSink = sinkRef.current;
+      sinkRef.current = null;
+      if (openSink) void openSink.cancel();
+
+      graphRef.current?.dispose();
+      graphRef.current = null;
+      stopStreamTracks(videoStreamRef.current);
+      stopStreamTracks(audioStreamRef.current);
+      videoStreamRef.current = null;
+      audioStreamRef.current = null;
+      hasAutoPickedDevicesRef.current = false;
+      return;
+    }
+
+    if (!navigator.mediaDevices?.getUserMedia) {
+      return;
+    }
+
+    let cancelled = false;
+
+    const openStreams = async () => {
+      const [nextVideo, nextAudio] = await Promise.all([
+        navigator.mediaDevices.getUserMedia({
+          video: buildVideoConstraints(selectedCameraId),
+          audio: false,
+        }),
+        navigator.mediaDevices.getUserMedia({
+          video: false,
+          audio: buildAudioConstraints(selectedAudioId),
+        }),
+      ]);
+
+      if (cancelled) {
+        stopStreamTracks(nextVideo);
+        stopStreamTracks(nextAudio);
+        return;
+      }
+
+      graphRef.current?.dispose();
+      stopStreamTracks(videoStreamRef.current);
+      stopStreamTracks(audioStreamRef.current);
+
+      videoStreamRef.current = nextVideo;
+      audioStreamRef.current = nextAudio;
+
+      const { ctx, mixOutputBus } = ensureAudioOutputBus();
+      if (ctx.state === 'suspended') {
+        void ctx.resume().catch(() => {});
+      }
+
+      const audioTrack = nextAudio.getAudioTracks()[0];
+      const audioLabel = audioTrack?.label ?? '';
+      activeAudioLabelRef.current = audioLabel;
+      const trackSettings = audioTrack?.getSettings?.() as
+        | (MediaTrackSettings & { latency?: number })
+        | undefined;
+      const savedSyncMs = loadSavedSyncCompensationMs(audioLabel);
+      const resolvedSyncMs =
+        savedSyncMs ??
+        estimateDefaultSyncCompensationMs(
+          ctx.baseLatency,
+          ctx.outputLatency,
+          trackSettings?.latency,
+        );
+      syncCompensationMsRef.current = resolvedSyncMs;
+      setSyncCompensationMsState(resolvedSyncMs);
+
+      const graph = new PlayAlongAudioGraph({
+        ctx,
+        mixOutputBus,
+        guitarStream: nextAudio,
+        channelMode,
+        guitarGain,
+        backingGain,
+        monitorGuitar,
+        syncCompensationMs: resolvedSyncMs,
+      });
+      graphRef.current = graph;
+      setDetectedChannels(graph.detectedChannels);
+      setCameraError(null);
+      setPreviewStream(nextVideo);
+
+      await refreshDevices();
+    };
+
+    void openStreams().catch((err: unknown) => {
+      if (cancelled) return;
+      setPreviewStream(null);
+      setCameraError(formatMediaError(err));
+    });
+
+    const handleDeviceChange = () => {
+      void refreshDevices().catch(() => {});
+    };
+    navigator.mediaDevices.addEventListener?.('devicechange', handleDeviceChange);
+
+    return () => {
+      cancelled = true;
+      navigator.mediaDevices.removeEventListener?.('devicechange', handleDeviceChange);
+    };
+    // Intentionally exclude live audio gain/channel/monitor knobs so tweaking them never restarts hardware streams.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isEnabled, selectedCameraId, selectedAudioId, ensureAudioOutputBus, refreshDevices]);
+
+  // Always release hardware camera, mic, audio graph, and unfinished file handles on unmount
+  useEffect(() => {
+    return () => {
+      calibrationCleanupRef.current?.();
+      calibrationCleanupRef.current = null;
+      const activeRecorder = mediaRecorderRef.current;
+      if (activeRecorder && activeRecorder.state !== 'inactive') {
+        try {
+          activeRecorder.stop();
+        } catch {
+          // Already stopped.
+        }
+      }
+      mediaRecorderRef.current = null;
+      const openSink = sinkRef.current;
+      sinkRef.current = null;
+      if (openSink) void openSink.cancel();
+      graphRef.current?.dispose();
+      graphRef.current = null;
+      stopStreamTracks(videoStreamRef.current);
+      stopStreamTracks(audioStreamRef.current);
+      videoStreamRef.current = null;
+      audioStreamRef.current = null;
+    };
+  }, []);
+
+  // Smooth live guitar input peak meter while studio is open (quantized to integer % to avoid idle re-renders)
+  useEffect(() => {
+    if (!isEnabled || (status !== 'ready' && status !== 'recording')) {
+      return;
+    }
+    const id = window.setInterval(() => {
+      const peak = graphRef.current?.readGuitarPeakLevel() ?? 0;
+      const quantized = Math.round(peak * 100) / 100;
+      setGuitarLevel((prev) => (prev === quantized ? prev : quantized));
+    }, METER_INTERVAL_MS);
+    return () => window.clearInterval(id);
+  }, [isEnabled, status]);
+
+  // Live recording timer
+  useEffect(() => {
+    if (status !== 'recording') return;
+    const startedAt = Date.now();
+    const id = window.setInterval(() => {
+      setElapsedSec(Math.floor((Date.now() - startedAt) / 1000));
+    }, 250);
+    return () => window.clearInterval(id);
+  }, [status]);
+
+  const runSyncCalibration = useCallback(async () => {
+    if (statusRef.current !== 'ready') return;
+    const graph = graphRef.current;
+    if (!graph) return;
+
+    calibrationCleanupRef.current?.();
+    calibrationCleanupRef.current = null;
+
+    if (isTrackPlayingRef.current) {
+      onStopTrackPlayback();
+    }
+
+    const { ctx } = ensureAudioOutputBus();
+    if (ctx.state === 'suspended') {
+      await ctx.resume().catch(() => {});
+    }
+
+    const clickGain = ctx.createGain();
+    clickGain.gain.value = 0.9;
+    clickGain.connect(ctx.destination);
+
+    const beatIntervalSec = 0.6; // 100 BPM — comfortable, unambiguous beat grid
+    const startAt = ctx.currentTime + 0.15;
+    const measureBeats = [0, 1, 2, 3].map((i) => startAt + (4 + i) * beatIntervalSec);
+
+    for (let i = 0; i < 8; i += 1) {
+      const isAccent = i % 4 === 0;
+      triggerMetronomeClick(
+        ctx,
+        clickGain,
+        startAt + i * beatIntervalSec,
+        isAccent ? 1.0 : 0.78,
+        'woodblock',
+        isAccent,
+        true,
+      );
+    }
+
+    const deltasMs: number[] = [];
+    const hitRecorded = [false, false, false, false];
+    let noiseSamples = 0;
+    let noiseSum = 0;
+    let armed = true;
+    let finished = false;
+
+    setCalibration({
+      phase: 'count-in',
+      beat: 1,
+      detectedHits: 0,
+      message: 'Listen to the 4 count-in clicks, then pick 4 muted notes right on the beat…',
+    });
+
+    const cleanup = () => {
+      if (finished) return;
+      finished = true;
+      window.clearInterval(pollId);
+      try {
+        clickGain.disconnect();
+      } catch {
+        // Already disconnected.
+      }
+    };
+
+    const pollId = window.setInterval(() => {
+      if (finished) return;
+      const now = ctx.currentTime;
+      const level = graph.readGuitarPeakLevel();
+
+      // Measure quiet guitar channel noise floor during count-in beats
+      if (now < measureBeats[0]! - 0.12) {
+        noiseSamples += 1;
+        noiseSum += level;
+        const countBeat = Math.max(1, Math.min(4, Math.floor((now - startAt) / beatIntervalSec) + 1));
+        setCalibration((prev) =>
+          prev.phase === 'count-in' && prev.beat === countBeat
+            ? prev
+            : {
+                phase: 'count-in',
+                beat: countBeat,
+                detectedHits: 0,
+                message: `Count-in ${countBeat}/4 — get ready to pick on the beat…`,
+              },
+        );
+        return;
+      }
+
+      const noiseFloor = noiseSamples > 0 ? noiseSum / noiseSamples : 0.01;
+      const triggerThreshold = Math.max(0.055, noiseFloor * 3.2);
+      const rearmThreshold = triggerThreshold * 0.55;
+
+      // Determine active beat slot (accepts hits from -30ms early up to +440ms late)
+      let currentBeatIdx = -1;
+      for (let i = 0; i < measureBeats.length; i += 1) {
+        const beatTime = measureBeats[i]!;
+        if (now >= beatTime - 0.03 && now <= beatTime + 0.44) {
+          currentBeatIdx = i;
+          break;
+        }
+      }
+
+      if (level < rearmThreshold) {
+        armed = true;
+      }
+
+      if (currentBeatIdx >= 0 && !hitRecorded[currentBeatIdx] && armed && level >= triggerThreshold) {
+        hitRecorded[currentBeatIdx] = true;
+        armed = false;
+        const deltaMs = (now - measureBeats[currentBeatIdx]!) * 1000;
+        deltasMs.push(deltaMs);
+      }
+
+      const displayBeat = Math.max(
+        1,
+        Math.min(4, Math.floor((now - measureBeats[0]!) / beatIntervalSec) + 1),
+      );
+      setCalibration((prev) =>
+        prev.phase === 'listening' &&
+        prev.beat === displayBeat &&
+        prev.detectedHits === deltasMs.length
+          ? prev
+          : {
+              phase: 'listening',
+              beat: displayBeat,
+              detectedHits: deltasMs.length,
+              message: `Pick on beat ${displayBeat}/4 (${deltasMs.length} detected)`,
+            },
+      );
+
+      // End calibration shortly after the 4th beat window closes
+      if (now >= measureBeats[3]! + 0.48) {
+        cleanup();
+        calibrationCleanupRef.current = null;
+        const measured = deltasMs.length >= 2 ? computeCalibratedLatencyMs(deltasMs) : null;
+        if (measured !== null) {
+          setSyncCompensationMs(measured);
+          setCalibration({
+            phase: 'done',
+            beat: 4,
+            detectedHits: deltasMs.length,
+            message: `Synced! Measured ${measured} ms round-trip latency (${deltasMs.length}/4 hits) and saved for this interface.`,
+          });
+        } else {
+          setCalibration({
+            phase: 'failed',
+            beat: 4,
+            detectedHits: deltasMs.length,
+            message: `Only detected ${deltasMs.length}/4 hits — make sure your guitar input meter moves and pick firmly on beats 1–4.`,
+          });
+        }
+      }
+    }, 6);
+
+    calibrationCleanupRef.current = cleanup;
+  }, [ensureAudioOutputBus, onStopTrackPlayback, setSyncCompensationMs]);
+
+  const startRecording = useCallback(async () => {
+    if (statusRef.current !== 'ready') return;
+    const videoStream = videoStreamRef.current;
+    const graph = graphRef.current;
+    if (!videoStream || !graph) {
+      setRecordingError('Camera or audio graph is not ready yet.');
+      return;
+    }
+    if (typeof MediaRecorder === 'undefined') {
+      setRecordingError('MediaRecorder is unavailable in this environment.');
+      return;
+    }
+
+    setRecordingError(null);
+    setLastSaved(null);
+
+    const { ctx } = ensureAudioOutputBus();
+    if (ctx.state === 'suspended') {
+      await ctx.resume().catch(() => {});
+    }
+
+    const mime = pickSupportedVideoMimeType();
+    const fileName = buildRecordingFilename(songTitle, mime.extension);
+
+    let sink: RecordingSink;
+    try {
+      sink = await openRecordingSink(fileName, mime.mimeType);
+    } catch (err: unknown) {
+      setRecordingError(formatRecordingError(err, 'Could not open video file in Movies folder.'));
+      return;
+    }
+
+    const combinedStream = new MediaStream([
+      ...videoStream.getVideoTracks(),
+      ...graph.recordedStream.getAudioTracks(),
+    ]);
+
+    const recorderOptions: MediaRecorderOptions = {
+      videoBitsPerSecond: 6_000_000,
+      audioBitsPerSecond: 256_000,
+      ...(mime.mimeType ? { mimeType: mime.mimeType } : {}),
+    };
+
+    let recorder: MediaRecorder;
+    try {
+      recorder = new MediaRecorder(combinedStream, recorderOptions);
+    } catch (err: unknown) {
+      await sink.cancel();
+      setRecordingError(formatRecordingError(err, 'Failed to initialize video encoder.'));
+      return;
+    }
+
+    sinkRef.current = sink;
+    mediaRecorderRef.current = recorder;
+    writeChainRef.current = Promise.resolve();
+    writeErrorRef.current = null;
+
+    recorder.ondataavailable = (event: BlobEvent) => {
+      if (!event.data || event.data.size === 0) return;
+      const chunk = event.data;
+      writeChainRef.current = writeChainRef.current.then(async () => {
+        if (writeErrorRef.current) return;
+        try {
+          await sink.appendChunk(chunk);
+        } catch (chunkErr: unknown) {
+          writeErrorRef.current =
+            chunkErr instanceof Error ? chunkErr : new Error('Failed writing video chunk.');
+        }
+      });
+    };
+
+    recorder.onstop = () => {
+      stopResolverRef.current?.();
+      stopResolverRef.current = null;
+    };
+
+    recorder.onerror = () => {
+      writeErrorRef.current = new Error('Video encoder encountered an unexpected error.');
+    };
+
+    recorder.start(CHUNK_TIMESLICE_MS);
+    setElapsedSec(0);
+    setRecordingPhase('recording');
+
+    if (syncWithPlayback && !isTrackPlayingRef.current) {
+      onStartTrackPlayback();
+    }
+  }, [ensureAudioOutputBus, songTitle, syncWithPlayback, onStartTrackPlayback]);
+
+  const stopRecording = useCallback(async () => {
+    const recorder = mediaRecorderRef.current;
+    const sink = sinkRef.current;
+    if (!recorder || !sink || statusRef.current !== 'recording') return;
+
+    setRecordingPhase('saving');
+    if (syncWithPlayback && isTrackPlayingRef.current) {
+      onStopTrackPlayback();
+    }
+
+    try {
+      await new Promise<void>((resolve) => {
+        if (recorder.state === 'inactive') {
+          resolve();
+          return;
+        }
+        stopResolverRef.current = resolve;
+        recorder.stop();
+      });
+
+      await writeChainRef.current;
+      if (writeErrorRef.current) {
+        throw writeErrorRef.current;
+      }
+
+      const saved = await sink.finish();
+      setLastSaved(saved);
+      setRecordingPhase('idle');
+    } catch (err: unknown) {
+      await sink.cancel();
+      setRecordingError(formatRecordingError(err, 'Failed to save recorded video.'));
+      setRecordingPhase('idle');
+    } finally {
+      mediaRecorderRef.current = null;
+      sinkRef.current = null;
+      stopResolverRef.current = null;
+    }
+  }, [syncWithPlayback, onStopTrackPlayback]);
+
+  const revealLastSaved = useCallback(async () => {
+    if (!lastSaved?.savedToMovies) return;
+    await revealSavedVideo(lastSaved.path);
+  }, [lastSaved]);
+
+  const effectiveGuitarLevel =
+    isEnabled && (status === 'ready' || status === 'recording') ? guitarLevel : 0;
+  const effectiveElapsedSec = status === 'recording' ? elapsedSec : 0;
+
+  return useMemo(
+    () => ({
+      status,
+      error: effectiveError,
+      previewStream: effectivePreviewStream,
+      cameras,
+      audioInputs,
+      selectedCameraId,
+      selectedAudioId,
+      channelMode,
+      detectedChannels,
+      guitarGain,
+      backingGain,
+      monitorGuitar,
+      syncWithPlayback,
+      mirrorPreview,
+      syncCompensationMs,
+      calibration,
+      guitarLevel: effectiveGuitarLevel,
+      elapsedSec: effectiveElapsedSec,
+      moviesDir,
+      lastSaved,
+      setSelectedCameraId,
+      setSelectedAudioId,
+      setChannelMode,
+      setGuitarGain,
+      setBackingGain,
+      setMonitorGuitar,
+      setSyncWithPlayback,
+      setMirrorPreview,
+      setSyncCompensationMs,
+      runSyncCalibration,
+      cancelSyncCalibration,
+      startRecording,
+      stopRecording,
+      revealLastSaved,
+      refreshDevices,
+      resetPreview,
+    }),
+    [
+      status,
+      effectiveError,
+      effectivePreviewStream,
+      cameras,
+      audioInputs,
+      selectedCameraId,
+      selectedAudioId,
+      channelMode,
+      detectedChannels,
+      guitarGain,
+      backingGain,
+      monitorGuitar,
+      syncWithPlayback,
+      mirrorPreview,
+      syncCompensationMs,
+      calibration,
+      effectiveGuitarLevel,
+      effectiveElapsedSec,
+      moviesDir,
+      lastSaved,
+      setSelectedCameraId,
+      setSelectedAudioId,
+      setSyncCompensationMs,
+      runSyncCalibration,
+      cancelSyncCalibration,
+      startRecording,
+      stopRecording,
+      revealLastSaved,
+      refreshDevices,
+      resetPreview,
+    ],
+  );
+}

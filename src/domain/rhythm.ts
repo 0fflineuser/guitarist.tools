@@ -31,6 +31,7 @@ export interface ScheduledTarget {
 
 export interface HitJudgment {
   targetId: number;
+  barIndex: number;
   slotInBar: number;
   hitTime: number;
   targetTime: number;
@@ -185,34 +186,59 @@ export function computeDebounceSec(bpm: number): number {
   return Math.max(0.032, Math.min(0.075, sixteenthSec * 0.52));
 }
 
-/** Matches a detected pick attack timestamp against the nearest unmatched scheduled target. */
+/** Computes asymmetric late/early matching windows (seconds) that prevent late hits from stealing upcoming slots. */
+export function computeMatchWindows(bpm: number): { maxLateSec: number; maxEarlySec: number } {
+  const sixteenthSec = 60 / Math.max(30, bpm) / 4;
+  return {
+    maxLateSec: Math.min(0.24, sixteenthSec * 0.72),
+    maxEarlySec: Math.min(0.12, sixteenthSec * 0.42),
+  };
+}
+
+/** Matches a detected pick attack timestamp against the best unmatched scheduled target without stealing far-future slots. */
 export function matchAttackToTarget(
   hitTimeSec: number,
   targets: readonly ScheduledTarget[],
   consumedTargetIds: ReadonlySet<number>,
-  maxWindowSec: number,
+  maxLateSec: number,
+  maxEarlySec: number = maxLateSec,
 ): HitJudgment | null {
-  let bestTarget: ScheduledTarget | null = null;
-  let bestAbsSec = Infinity;
+  let bestPast: { target: ScheduledTarget; delta: number } | null = null;
+  let bestFuture: { target: ScheduledTarget; delta: number } | null = null;
 
   for (const target of targets) {
     if (consumedTargetIds.has(target.id)) continue;
-    const diff = Math.abs(hitTimeSec - target.audioTime);
-    if (diff < bestAbsSec && diff <= maxWindowSec) {
-      bestAbsSec = diff;
-      bestTarget = target;
+    const delta = hitTimeSec - target.audioTime;
+    if (delta >= 0 && delta <= maxLateSec) {
+      if (!bestPast || delta < bestPast.delta) {
+        bestPast = { target, delta };
+      }
+    } else if (delta < 0 && -delta <= maxEarlySec) {
+      if (!bestFuture || -delta < -bestFuture.delta) {
+        bestFuture = { target, delta };
+      }
     }
   }
 
-  if (!bestTarget) return null;
-  const deltaMs = Math.round((hitTimeSec - bestTarget.audioTime) * 1000);
+  // Only allow an early future match to beat an unconsumed past target when it is genuinely close to the upcoming beat.
+  const nearEarlyLimit = Math.min(0.08, maxEarlySec * 0.7);
+  const chosen =
+    bestPast && bestFuture
+      ? -bestFuture.delta <= nearEarlyLimit && -bestFuture.delta < bestPast.delta
+        ? bestFuture
+        : bestPast
+      : (bestPast ?? bestFuture);
+
+  if (!chosen) return null;
+  const deltaMs = Math.round(chosen.delta * 1000);
   const { grade, direction } = gradeHitOffset(deltaMs);
 
   return {
-    targetId: bestTarget.id,
-    slotInBar: bestTarget.slotInBar,
+    targetId: chosen.target.id,
+    barIndex: chosen.target.barIndex,
+    slotInBar: chosen.target.slotInBar,
     hitTime: hitTimeSec,
-    targetTime: bestTarget.audioTime,
+    targetTime: chosen.target.audioTime,
     deltaMs,
     grade,
     direction,

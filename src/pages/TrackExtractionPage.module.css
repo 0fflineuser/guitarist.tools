@@ -74,6 +74,63 @@
     inline-size: 100%;
   }
 
+  .transportRightGroup {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-3);
+  }
+
+  .masterVolumeControl {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    padding: 0.25rem 0.55rem;
+    border-radius: var(--radius-sm);
+    background: var(--surface-sunken);
+    border: 1px solid var(--border-subtle);
+  }
+
+  .masterVolumeBtn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0;
+    border: none;
+    background: transparent;
+    color: var(--text-secondary);
+    cursor: pointer;
+  }
+
+  .masterVolumeBtn:hover {
+    color: var(--text-primary);
+  }
+
+  .masterVolumeBtn .material-symbols-outlined {
+    font-size: 1.05rem;
+  }
+
+  .masterVolumeLabel {
+    font-size: var(--text-2xs);
+    font-weight: var(--weight-medium);
+    color: var(--text-secondary);
+    white-space: nowrap;
+  }
+
+  .masterVolumeSlider {
+    inline-size: 5.5rem;
+    accent-color: var(--accent-primary);
+    cursor: pointer;
+  }
+
+  .masterVolumePct {
+    font-family: var(--font-mono);
+    font-size: var(--text-2xs);
+    color: var(--text-muted);
+    inline-size: 2.4rem;
+    text-align: end;
+  }
+
   /* Desktop workspace: Library rail + active extraction/mixer canvas */
   .studioGrid {
     display: grid;

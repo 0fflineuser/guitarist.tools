@@ -25,6 +25,11 @@ import { loadAndDecodeStems } from './audioWaveforms';
 
 const ATOMIC_START_LEAD_SEC = 0.03;
 
+export interface TrackAudioOutputBus {
+  readonly ctx: AudioContext;
+  readonly mixOutputBus: GainNode;
+}
+
 export interface MultiTrackAudioController {
   readonly isLoading: boolean;
   readonly loadError: string | null;
@@ -35,15 +40,19 @@ export interface MultiTrackAudioController {
   readonly loopPass: number;
   readonly waveforms: Readonly<Record<string, Float32Array>>;
   readonly mixState: Readonly<Record<string, TrackMixState>>;
+  readonly masterVolume: number;
   readonly guitarMode: GuitarMixMode;
   readonly hasSplitGuitar: boolean;
+  readonly play: () => void;
   readonly togglePlay: () => void;
   readonly stop: (resetPositionSec?: number) => void;
   readonly seek: (timeSeconds: number) => void;
+  readonly setMasterVolume: (volume: number) => void;
   readonly setVolume: (stemId: string, volume: number) => void;
   readonly toggleMute: (stemId: string) => void;
   readonly toggleSolo: (stemId: string) => void;
   readonly setGuitarMode: (mode: GuitarMixMode) => void;
+  readonly ensureAudioOutputBus: () => TrackAudioOutputBus;
 }
 
 interface ActiveNodes {
@@ -93,6 +102,7 @@ function computeEffectiveGain(
 
 function createStemGainBus(
   ctx: AudioContext,
+  destination: AudioNode,
   stems: readonly StemMetadata[],
   buffers: Readonly<Record<string, AudioBuffer>>,
   mixState: Readonly<Record<string, TrackMixState>>,
@@ -104,7 +114,7 @@ function createStemGainBus(
   masterGain.gain.setValueAtTime(0, ctx.currentTime);
   masterGain.gain.setValueAtTime(0, Math.max(ctx.currentTime, fadeInAtAudioTime));
   masterGain.gain.linearRampToValueAtTime(1, Math.max(ctx.currentTime, fadeInAtAudioTime) + 0.008);
-  masterGain.connect(ctx.destination);
+  masterGain.connect(destination);
 
   const gains: Record<string, GainNode> = {};
   const hasAnySolo = stems.some((s) => mixState[s.id]?.isSolo);
@@ -127,6 +137,7 @@ function createStemGainBus(
 
 function createPlaybackGraph(
   ctx: AudioContext,
+  destination: AudioNode,
   stems: readonly StemMetadata[],
   buffers: Readonly<Record<string, AudioBuffer>>,
   mixState: Readonly<Record<string, TrackMixState>>,
@@ -139,6 +150,7 @@ function createPlaybackGraph(
   const sources: AudioBufferSourceNode[] = [];
   const { masterGain, gains } = createStemGainBus(
     ctx,
+    destination,
     stems,
     buffers,
     mixState,
@@ -259,9 +271,12 @@ export function useMultiTrackAudio(
   const [mixState, setMixState] = useState<Record<string, TrackMixState>>(() =>
     buildInitialMixState(stems),
   );
+  const [masterVolume, setMasterVolumeState] = useState(1.0);
   const [guitarMode, setGuitarMode] = useState<GuitarMixMode>('split');
 
   const audioContextRef = useRef<AudioContext | null>(null);
+  const mixOutputBusRef = useRef<GainNode | null>(null);
+  const masterVolumeRef = useRef(1.0);
   const buffersRef = useRef<Record<string, AudioBuffer>>({});
   const activeNodesRef = useRef<ActiveNodes | null>(null);
   const countInGainRef = useRef<GainNode | null>(null);
@@ -378,12 +393,38 @@ export function useMultiTrackAudio(
     }
   }, [mixState, guitarMode, stems, hasSplitGuitar]);
 
+  const ensureAudioOutputBus = useCallback((): TrackAudioOutputBus => {
+    let ctx = audioContextRef.current;
+    if (!ctx) {
+      ctx = new AudioContext();
+      audioContextRef.current = ctx;
+    }
+    let mixOutputBus = mixOutputBusRef.current;
+    if (!mixOutputBus || mixOutputBus.context !== ctx) {
+      mixOutputBus = ctx.createGain();
+      mixOutputBus.gain.value = masterVolumeRef.current;
+      mixOutputBus.connect(ctx.destination);
+      mixOutputBusRef.current = mixOutputBus;
+    }
+    return { ctx, mixOutputBus };
+  }, []);
+
+  const setMasterVolume = useCallback((volume: number) => {
+    const clamped = Math.max(0, Math.min(1.5, volume));
+    masterVolumeRef.current = clamped;
+    setMasterVolumeState(clamped);
+    const bus = mixOutputBusRef.current;
+    const ctx = audioContextRef.current;
+    if (bus && ctx) {
+      bus.gain.setTargetAtTime(clamped, ctx.currentTime, 0.015);
+    }
+  }, []);
+
   useEffect(() => {
     if (stems.length === 0) return () => stopActiveSources();
 
     let isCancelled = false;
-    const ctx = audioContextRef.current ?? new AudioContext();
-    audioContextRef.current = ctx;
+    const { ctx } = ensureAudioOutputBus();
 
     void loadAndDecodeStems(ctx, apiBaseUrl, jobId, stems)
       .then((decoded) => {
@@ -405,25 +446,33 @@ export function useMultiTrackAudio(
       playSessionIdRef.current += 1;
       isPlayingRef.current = false;
       stopActiveSources();
+      const busToDisconnect = mixOutputBusRef.current;
+      mixOutputBusRef.current = null;
       const ctxToClose = audioContextRef.current;
       audioContextRef.current = null;
-      if (ctxToClose) {
-        // Allow the 16ms fade-out to flush pure silence through CoreAudio before closing the device
-        if (ctxToClose.state === 'running') {
-          window.setTimeout(() => {
-            void ctxToClose.close().catch(() => {});
-          }, 48);
-        } else {
+      const closeContext = () => {
+        try {
+          busToDisconnect?.disconnect();
+        } catch {
+          // Already disconnected.
+        }
+        if (ctxToClose) {
           void ctxToClose.close().catch(() => {});
         }
+      };
+      if (ctxToClose && ctxToClose.state === 'running') {
+        // Allow the 16ms fade-out to flush pure silence through CoreAudio before closing the device
+        window.setTimeout(closeContext, 48);
+      } else {
+        closeContext();
       }
     };
-  }, [apiBaseUrl, jobId, stems, stopActiveSources]);
+  }, [apiBaseUrl, jobId, stems, stopActiveSources, ensureAudioOutputBus]);
 
   const startPlaybackFrom = useCallback(
     (startOffset: number, loopOverride?: TrackLoopRange | null, withCountIn = false) => {
-      const ctx = audioContextRef.current;
-      if (!ctx || duration <= 0) return;
+      const { ctx, mixOutputBus } = ensureAudioOutputBus();
+      if (duration <= 0) return;
 
       const sessionId = ++playSessionIdRef.current;
       stopActiveSources();
@@ -447,6 +496,7 @@ export function useMultiTrackAudio(
           if (loopPlan) {
             const { masterGain, gains } = createStemGainBus(
               ctx,
+              mixOutputBus,
               stems,
               buffersRef.current,
               mixState,
@@ -460,7 +510,7 @@ export function useMultiTrackAudio(
             const countInGain = ctx.createGain();
             const metSettings = metronomeSettingsRef.current;
             countInGain.gain.value = Math.max(0.75, Math.min(1.4, metSettings.volume || 1));
-            countInGain.connect(ctx.destination);
+            countInGain.connect(mixOutputBus);
             countInGainRef.current = countInGain;
 
             const passes: ScheduledLoopPass[] = [];
@@ -540,6 +590,7 @@ export function useMultiTrackAudio(
                   activePass.audioStartOffset,
                   null,
                   resolvedLoop.endTime,
+                  mixOutputBus,
                 );
               }
             };
@@ -609,7 +660,7 @@ export function useMultiTrackAudio(
           const countInGain = ctx.createGain();
           const metSettings = metronomeSettingsRef.current;
           countInGain.gain.value = Math.max(0.75, Math.min(1.4, metSettings.volume || 1));
-          countInGain.connect(ctx.destination);
+          countInGain.connect(mixOutputBus);
           countInGainRef.current = countInGain;
 
           scheduleCountInClicks(ctx, countInGain, baseStartAt, countInPlan, metSettings);
@@ -627,6 +678,7 @@ export function useMultiTrackAudio(
 
         activeNodesRef.current = createPlaybackGraph(
           ctx,
+          mixOutputBus,
           stems,
           buffersRef.current,
           mixState,
@@ -636,7 +688,14 @@ export function useMultiTrackAudio(
           songStartAt,
           resolvedLoop,
         );
-        beatSchedulerRef.current?.start(ctx, songStartAt, clampedOffset, resolvedLoop);
+        beatSchedulerRef.current?.start(
+          ctx,
+          songStartAt,
+          clampedOffset,
+          resolvedLoop,
+          null,
+          mixOutputBus,
+        );
         startedAtContextTimeRef.current = songStartAt;
         offsetSecondsRef.current = clampedOffset;
         isPlayingRef.current = true;
@@ -700,6 +759,7 @@ export function useMultiTrackAudio(
       hasSplitGuitar,
       guitarMode,
       stopActiveSources,
+      ensureAudioOutputBus,
       countInBars,
       fallbackBpm,
       fallbackBeatsPerBar,
@@ -747,16 +807,22 @@ export function useMultiTrackAudio(
     startPlaybackFrom(nextPos, activeLoopRange, false);
   }, [activeLoopRange, countInBars, resolveCurrentSongPosition, startPlaybackFrom]);
 
+  const play = useCallback(() => {
+    const ctx = audioContextRef.current;
+    if (!ctx || isLoading || duration <= 0 || isPlayingRef.current) return;
+    const startPos = resolveTrackPlayStart(
+      offsetSecondsRef.current,
+      activeLoopRef.current !== null,
+      activeLoopRef.current,
+    );
+    startPlaybackFrom(startPos, undefined, true);
+  }, [isLoading, duration, startPlaybackFrom]);
+
   const togglePlay = useCallback(() => {
     const ctx = audioContextRef.current;
     if (!ctx || isLoading || duration <= 0) return;
     if (!isPlaying) {
-      const startPos = resolveTrackPlayStart(
-        offsetSecondsRef.current,
-        activeLoopRef.current !== null,
-        activeLoopRef.current,
-      );
-      startPlaybackFrom(startPos, undefined, true);
+      play();
       return;
     }
     playSessionIdRef.current += 1;
@@ -766,7 +832,7 @@ export function useMultiTrackAudio(
     setCountInState(null);
     setCurrentTime(offsetSecondsRef.current);
     setIsPlaying(false);
-  }, [isLoading, duration, isPlaying, resolveCurrentSongPosition, stopActiveSources, startPlaybackFrom]);
+  }, [isLoading, duration, isPlaying, play, resolveCurrentSongPosition, stopActiveSources]);
 
   const stop = useCallback(
     (resetPositionSec?: number) => {
@@ -834,14 +900,18 @@ export function useMultiTrackAudio(
     loopPass,
     waveforms,
     mixState,
+    masterVolume,
     guitarMode,
     hasSplitGuitar,
+    play,
     togglePlay,
     stop,
     seek,
+    setMasterVolume,
     setVolume,
     toggleMute,
     toggleSolo,
     setGuitarMode,
+    ensureAudioOutputBus,
   };
 }

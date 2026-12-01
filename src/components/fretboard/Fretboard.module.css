@@ -102,7 +102,6 @@
     align-items: center;
     justify-content: center;
     position: relative;
-    z-index: 2;
   }
 
   .openCell {
@@ -130,48 +129,47 @@
   }
 
   .noteInteractive:focus-visible {
+    outline: none;
+  }
+
+  /* Hover & focus highlight without scaling so notes never jump or shift */
+  .noteInteractive:hover .noteDot {
+    box-shadow: 0 0 0 2px var(--text-primary);
+    filter: brightness(1.12);
+  }
+
+  .noteInteractive:focus-visible .noteDot {
     outline: 2px solid var(--accent-primary);
     outline-offset: 2px;
+    filter: brightness(1.12);
   }
 
-  .noteInteractive:hover .noteDot,
-  .noteInteractive:focus-visible .noteDot {
-    transform: scale(1.12);
-  }
-
+  /* Shared Top-Layer popover="hint" tooltip — escapes overflow-x: auto & per-row stacking contexts */
   .noteTooltip {
-    position: absolute;
-    inset-inline-start: 50%;
-    transform: translateX(-50%);
-    padding: 0.25rem 0.5rem;
+    position: fixed;
+    inset: auto;
+    margin: 0;
+    padding: 0.3rem 0.55rem;
     border-radius: var(--radius-xs);
     border: 1px solid var(--border-strong);
     background: var(--surface-panel);
     color: var(--text-primary);
     font-family: var(--font-mono);
-    font-size: 0.68rem;
+    font-size: 0.7rem;
     font-weight: var(--weight-medium);
     white-space: nowrap;
     box-shadow: var(--shadow-lg);
-    pointer-events: none;
-    opacity: 0;
-    visibility: hidden;
-    z-index: 30;
-    transition: opacity 90ms ease;
+    z-index: 9999;
   }
 
-  .noteTooltipAbove {
-    inset-block-end: calc(100% + 6px);
+  .noteTooltip[hidden] {
+    display: none;
   }
 
-  .noteTooltipBelow {
-    inset-block-start: calc(100% + 6px);
-  }
-
-  .noteInteractive:hover .noteTooltip,
-  .noteInteractive:focus-visible .noteTooltip {
-    opacity: 1;
-    visibility: visible;
+  @supports selector(:popover-open) {
+    .noteTooltip:not(:popover-open) {
+      display: none;
+    }
   }
 
   .noteDot {
@@ -184,9 +182,9 @@
     font-family: var(--font-mono);
     font-size: 0.7rem;
     font-weight: var(--weight-bold);
-    transition: transform var(--duration-fast) var(--ease-standard),
-      background-color 120ms ease,
-      box-shadow 120ms ease;
+    transition: background-color 120ms ease,
+      box-shadow 120ms ease,
+      filter 120ms ease;
   }
 
   /* Scale Heatmap — In-Scale Density Ramp (0 unplayed -> 5 peak frequency) */

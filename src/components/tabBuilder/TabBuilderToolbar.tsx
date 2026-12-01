@@ -14,6 +14,7 @@ import styles from './TabBuilder.module.css';
 
 export interface TabBuilderToolbarProps {
   isPlaying: boolean;
+  canStop: boolean;
   loopEnabled: boolean;
   loopRange: TabLoopRange | null;
   isLoopPinned: boolean;
@@ -31,6 +32,7 @@ export interface TabBuilderToolbarProps {
   canvasId: string;
   sectionInputRef: RefObject<HTMLInputElement | null>;
   onTogglePlay: () => void;
+  onStop: () => void;
   onToggleLoop: () => void;
   onPinSelectionAsLoop: () => void;
   onClearPinnedLoop: () => void;
@@ -68,6 +70,7 @@ const TECHNIQUES: readonly { id: TabTechniqueId; label: string; title: string }[
  */
 export function TabBuilderToolbar({
   isPlaying,
+  canStop,
   loopEnabled,
   loopRange,
   isLoopPinned,
@@ -85,6 +88,7 @@ export function TabBuilderToolbar({
   canvasId,
   sectionInputRef,
   onTogglePlay,
+  onStop,
   onToggleLoop,
   onPinSelectionAsLoop,
   onClearPinnedLoop,
@@ -165,28 +169,44 @@ export function TabBuilderToolbar({
   const activeBarNum = activeBar ? activeBar.barNumber ?? activeBar.index + 1 : 1;
 
   return (
-    <div className={styles.toolbarStack}>
-      <div
-        ref={toolbarRef}
-        role="toolbar"
-        aria-label="Tab builder controls"
-        aria-controls={canvasId}
-        className={styles.toolbarRow}
-        {...({ focusgroup: 'toolbar wrap' } as Record<string, string>)}
-      >
-        {/* Transport Group */}
-        <div role="group" aria-label="Playback transport" className={styles.toolGroup}>
-          <button
-            type="button"
-            className={`${styles.tbBtn} ${styles.tbBtnPrimary}`}
-            onClick={onTogglePlay}
-            title="Play or stop tab (Space)"
-          >
-            <span className="material-symbols-outlined" aria-hidden="true">
-              {isPlaying ? 'stop' : 'play_arrow'}
-            </span>
-            <span>{isPlaying ? 'Stop' : 'Play'}</span>
-          </button>
+    <div className={styles.toolbarStickyHost}>
+      <div className={styles.toolbarStack}>
+        <div
+          ref={toolbarRef}
+          role="toolbar"
+          aria-label="Tab builder controls"
+          aria-controls={canvasId}
+          className={styles.toolbarRow}
+          {...({ focusgroup: 'toolbar wrap' } as Record<string, string>)}
+        >
+          {/* Transport Group */}
+          <div role="group" aria-label="Playback transport" className={styles.toolGroup}>
+            <button
+              type="button"
+              className={`${styles.tbBtn} ${styles.tbBtnPrimary}`}
+              onClick={onTogglePlay}
+              title={isPlaying ? 'Pause playback (Space)' : 'Play tab (Space)'}
+            >
+              <span className="material-symbols-outlined" aria-hidden="true">
+                {isPlaying ? 'pause' : 'play_arrow'}
+              </span>
+              <span>{isPlaying ? 'Pause' : 'Play'}</span>
+            </button>
+
+            <button
+              type="button"
+              className={styles.tbBtn}
+              aria-disabled={!canStop}
+              onClick={() => {
+                if (canStop) onStop();
+              }}
+              title="Stop playback and return to start"
+            >
+              <span className="material-symbols-outlined" aria-hidden="true">
+                stop
+              </span>
+              <span>Stop</span>
+            </button>
 
           <button
             type="button"
@@ -457,6 +477,7 @@ export function TabBuilderToolbar({
             </span>
           )}
         </div>
+      </div>
       </div>
     </div>
   );

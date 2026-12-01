@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from '
 import type { MetronomeSound } from '../../domain/types';
 import {
   computeDebounceSec,
+  computeMatchWindows,
   computeTimingStats,
   getRhythmPattern,
   isTargetSlot,
@@ -217,13 +218,13 @@ export function RhythmSyncMonitor({ initialPatternId = 'gallop' }: RhythmSyncMon
         return;
       }
 
-      const sixteenthSec = 60 / cs.bpm / 4;
-      const maxWindowSec = Math.min(0.11, sixteenthSec * 0.72);
+      const { maxLateSec, maxEarlySec } = computeMatchWindows(cs.bpm);
       const judgment = matchAttackToTarget(
         compensatedAudioTime,
         scheduledTargetsRef.current,
         consumedTargetIdsRef.current,
-        maxWindowSec,
+        maxLateSec,
+        maxEarlySec,
       );
 
       const elapsed = compensatedAudioTime - cs.barStartAudioTime;
@@ -245,7 +246,7 @@ export function RhythmSyncMonitor({ initialPatternId = 'gallop' }: RhythmSyncMon
           barFraction: barFrac,
           barIndex: cs.barIndex,
           grade: 'off',
-          deltaMs: 99,
+          deltaMs: null,
         });
       }
     });
@@ -531,7 +532,7 @@ export function RhythmSyncMonitor({ initialPatternId = 'gallop' }: RhythmSyncMon
 
           <input
             type="range"
-            min={50}
+            min={40}
             max={240}
             value={bpm}
             onChange={(e) => updateBpm(Number(e.target.value))}

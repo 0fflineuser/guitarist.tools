@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { MetronomeSound } from '../../domain/types';
 import {
   BAR_CYCLE_PRESETS,
+  computeMatchWindows,
   computeTimingStats,
   getBarPhase,
   getRhythmPattern,
@@ -20,12 +21,15 @@ import {
   saveNativeAudioPrefs,
   setNativeMetronomeRunning,
   startNativeAudioEngine,
+  startRhythmDiagnostics,
   stopNativeAudioEngine,
+  stopRhythmDiagnostics,
   subscribeNativeAudioEvents,
   updateNativeAudioParams,
   type ClickSubdivision,
   type HalLatencyReport,
   type NativeAudioDeviceList,
+  type RhythmDiagnosticSummary,
 } from '../../audio/nativeRhythmBridge';
 import { stopAllWebMetronomes } from '../../audio/metronome';
 import { usePractice } from '../../state/store';
@@ -89,6 +93,12 @@ export function NativeCoreAudioSync({ initialPatternId = 'gallop' }: { initialPa
   const [clickSamplesMs, setClickSamplesMs] = useState<number[]>([]);
   const clickVerifyRef = useRef(false);
 
+  const [diagRecording, setDiagRecording] = useState(false);
+  const [diagCountdown, setDiagCountdown] = useState(0);
+  const [diagSummary, setDiagSummary] = useState<RhythmDiagnosticSummary | null>(null);
+  const [diagError, setDiagError] = useState<string | null>(null);
+  const diagTimerRef = useRef<number | null>(null);
+
   const mountedRef = useRef(true);
   const levelBarRef = useRef<HTMLDivElement | null>(null);
   const chBarRefs = useRef<(HTMLDivElement | null)[]>([null, null, null, null]);
@@ -97,6 +107,7 @@ export function NativeCoreAudioSync({ initialPatternId = 'gallop' }: { initialPa
   const targetsRef = useRef<ScheduledTarget[]>([]);
   const scheduledBarsRef = useRef<Set<number>>(new Set());
   const consumedRef = useRef<Set<number>>(new Set());
+  const barGradesRef = useRef<Map<number, Record<number, HitJudgment['grade']>>>(new Map());
   const nextTargetIdRef = useRef(1);
   const lastAudioTimeRef = useRef(0);
   const lastPerfTimeRef = useRef(0);
@@ -285,17 +296,21 @@ export function NativeCoreAudioSync({ initialPatternId = 'gallop' }: { initialPa
           }
         };
 
+        const curPhase = getBarPhase(step.barIndex, cycleRef.current.playBars, cycleRef.current.restBars);
+        cs.barIndex = step.barIndex;
+        cs.barStartAudioTime = step.barStartTime;
+        cs.barDurationSec = step.barDurationSec;
+        cs.isRestBar = curPhase.mode === 'rest';
+
         if (step.slotInBar === 0) {
-          const curPhase = getBarPhase(step.barIndex, cycleRef.current.playBars, cycleRef.current.restBars);
-          cs.barIndex = step.barIndex;
-          cs.barStartAudioTime = step.barStartTime;
-          cs.barDurationSec = step.barDurationSec;
-          cs.isRestBar = curPhase.mode === 'rest';
           cs.samples = cs.samples.filter((s) => step.barIndex - s.barIndex <= 1);
           cs.markers = cs.markers.filter((m) => step.barIndex - m.barIndex <= 1);
           targetsRef.current = targetsRef.current.filter((t) => step.audioTime - t.audioTime < 3);
+          for (const key of barGradesRef.current.keys()) {
+            if (key < step.barIndex) barGradesRef.current.delete(key);
+          }
           setBarPhase(curPhase);
-          setSlotGrades({});
+          setSlotGrades({ ...(barGradesRef.current.get(step.barIndex) ?? {}) });
         }
 
         ensureBarScheduled(step.barIndex, step.barStartTime, step.barDurationSec);
@@ -324,21 +339,38 @@ export function NativeCoreAudioSync({ initialPatternId = 'gallop' }: { initialPa
           return;
         }
 
-        const sixteenthSec = 60 / cs.bpm / 4;
-        const maxWindowSec = Math.min(0.11, sixteenthSec * 0.72);
-        const judgment = matchAttackToTarget(ev.audioTime, targetsRef.current, consumedRef.current, maxWindowSec);
+        const { maxLateSec, maxEarlySec } = computeMatchWindows(cs.bpm);
+        const judgment = matchAttackToTarget(
+          ev.audioTime,
+          targetsRef.current,
+          consumedRef.current,
+          maxLateSec,
+          maxEarlySec,
+        );
         const elapsed = ev.audioTime - cs.barStartAudioTime;
         const barFrac = (((elapsed / cs.barDurationSec) % 1) + 1) % 1;
 
         if (judgment) {
           consumedRef.current.add(judgment.targetId);
-          cs.markers.push({ barFraction: barFrac, barIndex: cs.barIndex, grade: judgment.grade, deltaMs: judgment.deltaMs });
+          cs.markers.push({
+            barFraction: barFrac,
+            barIndex: judgment.barIndex,
+            grade: judgment.grade,
+            deltaMs: judgment.deltaMs,
+          });
+          const nextBarGrades = {
+            ...(barGradesRef.current.get(judgment.barIndex) ?? {}),
+            [judgment.slotInBar]: judgment.grade,
+          };
+          barGradesRef.current.set(judgment.barIndex, nextBarGrades);
           setLastJudgment(judgment);
-          setSlotGrades((prev) => ({ ...prev, [judgment.slotInBar]: judgment.grade }));
+          if (judgment.barIndex === cs.barIndex) {
+            setSlotGrades(nextBarGrades);
+          }
           setJudgments((prev) => [...prev.slice(-(MAX_JUDGMENTS - 1)), judgment]);
         } else if (!cs.isRestBar) {
           // Ignore stray noise or string muting during REST bars so accuracy & streaks stay pure
-          cs.markers.push({ barFraction: barFrac, barIndex: cs.barIndex, grade: 'off', deltaMs: 99 });
+          cs.markers.push({ barFraction: barFrac, barIndex: cs.barIndex, grade: 'off', deltaMs: null });
         }
       },
     })
@@ -371,6 +403,7 @@ export function NativeCoreAudioSync({ initialPatternId = 'gallop' }: { initialPa
       targetsRef.current = [];
       scheduledBarsRef.current.clear();
       consumedRef.current.clear();
+      barGradesRef.current.clear();
       canvasStateRef.current.samples = [];
       canvasStateRef.current.markers = [];
     } else {
@@ -390,6 +423,59 @@ export function NativeCoreAudioSync({ initialPatternId = 'gallop' }: { initialPa
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [togglePlay]);
+
+  const handleStopDiagnostics = useCallback(async () => {
+    if (diagTimerRef.current !== null) {
+      window.clearInterval(diagTimerRef.current);
+      diagTimerRef.current = null;
+    }
+    setDiagRecording(false);
+    setDiagCountdown(0);
+    try {
+      const summary = await stopRhythmDiagnostics();
+      setDiagSummary(summary);
+      setDiagError(null);
+    } catch (err) {
+      setDiagError(err instanceof Error ? err.message : String(err));
+    }
+  }, []);
+
+  const handleToggleDiagnostics = useCallback(async () => {
+    if (diagRecording) {
+      await handleStopDiagnostics();
+      return;
+    }
+    setDiagError(null);
+    setDiagSummary(null);
+    try {
+      if (!isPlaying) {
+        togglePlay();
+      }
+      await startRhythmDiagnostics(patternId, 10);
+      setDiagRecording(true);
+      let remaining = 10;
+      setDiagCountdown(remaining);
+      diagTimerRef.current = window.setInterval(() => {
+        remaining -= 1;
+        if (remaining <= 0) {
+          void handleStopDiagnostics();
+        } else {
+          setDiagCountdown(remaining);
+        }
+      }, 1000);
+    } catch (err) {
+      setDiagRecording(false);
+      setDiagError(err instanceof Error ? err.message : String(err));
+    }
+  }, [diagRecording, handleStopDiagnostics, isPlaying, patternId, togglePlay]);
+
+  useEffect(() => {
+    return () => {
+      if (diagTimerRef.current !== null) {
+        window.clearInterval(diagTimerRef.current);
+      }
+    };
+  }, []);
 
   const updateBpm = (next: number) => {
     const clamped = Math.max(40, Math.min(260, Math.round(next)));
@@ -435,6 +521,7 @@ export function NativeCoreAudioSync({ initialPatternId = 'gallop' }: { initialPa
     targetsRef.current = [];
     scheduledBarsRef.current.clear();
     consumedRef.current.clear();
+    barGradesRef.current.clear();
     canvasStateRef.current.markers = [];
   };
 
@@ -635,7 +722,7 @@ export function NativeCoreAudioSync({ initialPatternId = 'gallop' }: { initialPa
             </div>
           </div>
 
-          <input type="range" min={50} max={240} value={bpm} onChange={(e) => updateBpm(Number(e.target.value))} />
+          <input type="range" min={40} max={240} value={bpm} onChange={(e) => updateBpm(Number(e.target.value))} />
 
           <div className={styles.calibrateRow}>
             <span className={styles.calHint}>Click Subdivision</span>
@@ -718,6 +805,15 @@ export function NativeCoreAudioSync({ initialPatternId = 'gallop' }: { initialPa
               {isPlaying ? 'Stop Sync' : 'Start Sync'}
             </Button>
             <Button
+              variant={diagRecording ? 'danger' : 'secondary'}
+              size="md"
+              icon={diagRecording ? 'stop_circle' : 'bug_report'}
+              disabled={isConnecting || !engineRunning}
+              onClick={() => void handleToggleDiagnostics()}
+            >
+              {diagRecording ? `Stop Debug (${diagCountdown}s)` : 'Capture 10s Debug'}
+            </Button>
+            <Button
               variant={justLogged ? 'primary' : 'secondary'}
               size="md"
               icon={justLogged ? 'check' : 'bookmark_add'}
@@ -730,6 +826,24 @@ export function NativeCoreAudioSync({ initialPatternId = 'gallop' }: { initialPa
               {justLogged ? 'Logged!' : `Log ${bpm}`}
             </Button>
           </div>
+          {diagError && (
+            <div role="alert" className={styles.errorBox}>
+              {diagError}
+            </div>
+          )}
+          {diagSummary && (
+            <div className={styles.cardHint} role="status" style={{ marginBlockStart: '0.5rem' }}>
+              <strong>Debug saved ({diagSummary.durationSecs}s @ {diagSummary.bpm} BPM):</strong>{' '}
+              {diagSummary.attackCount} attacks · {diagSummary.stepCount} steps · Max Ch1–4:{' '}
+              <span className="mono-tabular">
+                {diagSummary.maxChannelPeaks.map((v) => v.toFixed(3)).join(' / ')}
+              </span>{' '}
+              · Max fastEnv{' '}
+              <span className="mono-tabular">
+                {diagSummary.maxFastEnv.toFixed(4)} / gate {diagSummary.threshold.toFixed(3)}
+              </span>
+            </div>
+          )}
         </Card>
       </div>
 
@@ -789,6 +903,7 @@ export function NativeCoreAudioSync({ initialPatternId = 'gallop' }: { initialPa
           setJudgments([]);
           setLastJudgment(null);
           setSlotGrades({});
+          barGradesRef.current.clear();
           canvasStateRef.current.markers = [];
         }}
       />

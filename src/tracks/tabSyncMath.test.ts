@@ -1,0 +1,100 @@
+import { describe, expect, it } from 'vitest';
+import {
+  findBestMatchingTabCandidate,
+  resolveSyncedTabCursor,
+  resolveSyncedTabPositionToSeconds,
+  type SyncedBarTiming,
+  type SyncedTabCandidate,
+} from './tabSyncMath';
+import type { TabBar } from '../domain/tabModel';
+
+function makeDummyBars(count: number, stepsPerBar = 8): TabBar[] {
+  return Array.from({ length: count }, (_, index) => ({
+    index,
+    stepsPerBar,
+    beats: 4,
+    columns: Array.from({ length: stepsPerBar }, (__, stepInBar) => ({
+      id: `${index}-${stepInBar}`,
+      barIndex: index,
+      stepInBar,
+      notes: [],
+    })),
+  }));
+}
+
+describe('tabSyncMath', () => {
+  const candidates: SyncedTabCandidate[] = [
+    {
+      key: 'tabs:rtth:rhythm',
+      songId: 'rtth',
+      trackId: 'rhythm',
+      title: 'Run to the Hills',
+      artist: 'Iron Maiden',
+      trackName: 'Rhythm Guitar',
+      role: 'rhythm',
+      bpm: 176,
+      bars: makeDummyBars(4),
+      source: 'tabs',
+    },
+    {
+      key: 'tabs:seek:rhythm',
+      songId: 'seek',
+      trackId: 'rhythm',
+      title: 'Seek and Destroy',
+      artist: 'Metallica',
+      trackName: 'Rhythm Guitar',
+      role: 'rhythm',
+      bpm: 140,
+      bars: makeDummyBars(4),
+      source: 'tabs',
+    },
+  ];
+
+  it('matches noisy uploaded track filenames to existing tabs in the library', () => {
+    const seek = findBestMatchingTabCandidate(
+      'Seek & Destroy (Remastered) [FLTchCiC0T0].mp4',
+      'Metallica',
+      candidates,
+    );
+    expect(seek?.candidate.songId).toBe('seek');
+
+    const rtth = findBestMatchingTabCandidate(
+      'Iron Maiden - Run To The Hills - Remastered [Q3sJlr0kw8I].mp4',
+      '',
+      candidates,
+    );
+    expect(rtth?.candidate.songId).toBe('rtth');
+
+    const unrelated = findBestMatchingTabCandidate('Holy Diver [v9M7g-nKMBU].mp4', 'Dio', candidates);
+    expect(unrelated).toBeNull();
+  });
+
+  it('resolves live cursor bar and step smoothly with intro silence and user offset', () => {
+    const bars = makeDummyBars(3, 8);
+    const timings: SyncedBarTiming[] = [
+      { bar_index: 0, start_sec: 8.0, end_sec: 10.0 },
+      { bar_index: 1, start_sec: 10.0, end_sec: 12.0 },
+      { bar_index: 2, start_sec: 12.0, end_sec: 13.6 },
+    ];
+
+    expect(resolveSyncedTabCursor(3.0, timings, bars)).toBeNull();
+    expect(resolveSyncedTabCursor(8.0, timings, bars)).toEqual({ bar: 0, step: 0 });
+    expect(resolveSyncedTabCursor(9.05, timings, bars)).toEqual({ bar: 0, step: 4 });
+    expect(resolveSyncedTabCursor(12.85, timings, bars)).toEqual({ bar: 2, step: 4 });
+    // User +0.25s offset nudges cursor 1 step forward on a 2.0s/8-step bar
+    expect(resolveSyncedTabCursor(9.0, timings, bars, 0.25)).toEqual({ bar: 0, step: 5 });
+    expect(resolveSyncedTabCursor(14.5, timings, bars)).toBeNull();
+  });
+
+  it('converts clicked tab bar/step positions back into audio seek timestamps', () => {
+    const bars = makeDummyBars(2, 8);
+    const timings: SyncedBarTiming[] = [
+      { bar_index: 0, start_sec: 4.0, end_sec: 6.0 },
+      { bar_index: 1, start_sec: 6.0, end_sec: 8.0 },
+    ];
+    expect(resolveSyncedTabPositionToSeconds({ bar: 1, step: 4 }, timings, bars, 0)).toBeCloseTo(
+      7.0,
+      3,
+    );
+  });
+});

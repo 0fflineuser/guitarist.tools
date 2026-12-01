@@ -1,14 +1,17 @@
 mod audio;
+mod recording;
 mod storage;
 mod tracks;
 
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use audio::diagnostics::RhythmDiagnosticSummary;
 use audio::engine::{
     AudioDeviceList, CoreAudioEngine, EngineParamPatch, EngineStartConfig, EngineStatusSnapshot,
 };
 use audio::loopback::LoopbackTestResult;
+use recording::{RecordingSaveResult, RecordingSessionStart, VideoRecordingManager};
 use storage::{DesktopStorage, DesktopStorageInfo};
 use tauri::{AppHandle, Manager, RunEvent, State};
 use tracks::{TracksEngineManager, TracksEngineStatus};
@@ -69,6 +72,31 @@ async fn run_loopback_test(
     tauri::async_runtime::spawn_blocking(move || engine.run_loopback_test())
         .await
         .map_err(|e| format!("Loopback test failed: {e}"))?
+}
+
+#[tauri::command]
+async fn start_rhythm_diagnostics(
+    engine: State<'_, Arc<CoreAudioEngine>>,
+    pattern_id: String,
+    duration_secs: Option<f64>,
+) -> Result<(), String> {
+    let engine = Arc::clone(engine.inner());
+    let secs = duration_secs.unwrap_or(10.0);
+    tauri::async_runtime::spawn_blocking(move || engine.start_diagnostics(pattern_id, secs))
+        .await
+        .map_err(|e| format!("Failed to start rhythm diagnostics: {e}"))?
+}
+
+#[tauri::command]
+async fn stop_rhythm_diagnostics(
+    engine: State<'_, Arc<CoreAudioEngine>>,
+    storage: State<'_, Arc<DesktopStorage>>,
+) -> Result<RhythmDiagnosticSummary, String> {
+    let engine = Arc::clone(engine.inner());
+    let out_dir = storage.data_dir().join("rhythm-debug");
+    tauri::async_runtime::spawn_blocking(move || engine.stop_diagnostics(&out_dir))
+        .await
+        .map_err(|e| format!("Failed to save rhythm diagnostics: {e}"))?
 }
 
 // ---------------------------------------------------------------------------
@@ -234,6 +262,102 @@ fn resolve_unique_pdf_path(dir: &std::path::Path, filename: &str) -> PathBuf {
 }
 
 // ---------------------------------------------------------------------------
+// Play-Along Video Recording Commands (Auto-Save to OS Movies Directory)
+// ---------------------------------------------------------------------------
+
+fn resolve_movies_dir(app: &AppHandle, storage: &DesktopStorage) -> PathBuf {
+    app.path()
+        .video_dir()
+        .unwrap_or_else(|_| storage.data_dir().join("recordings"))
+}
+
+#[tauri::command]
+async fn get_movies_directory(
+    app: AppHandle,
+    storage: State<'_, Arc<DesktopStorage>>,
+) -> Result<String, String> {
+    let dir = resolve_movies_dir(&app, storage.inner());
+    Ok(dir.to_string_lossy().to_string())
+}
+
+#[tauri::command]
+async fn begin_video_recording(
+    app: AppHandle,
+    storage: State<'_, Arc<DesktopStorage>>,
+    recorder: State<'_, Arc<VideoRecordingManager>>,
+    filename: String,
+) -> Result<RecordingSessionStart, String> {
+    let movies_dir = resolve_movies_dir(&app, storage.inner());
+    let recorder = Arc::clone(recorder.inner());
+    tauri::async_runtime::spawn_blocking(move || recorder.begin_session(&movies_dir, &filename))
+        .await
+        .map_err(|e| format!("Failed to start video recording file: {e}"))?
+}
+
+#[tauri::command]
+async fn append_video_recording_chunk(
+    request: tauri::ipc::Request<'_>,
+    recorder: State<'_, Arc<VideoRecordingManager>>,
+) -> Result<u64, String> {
+    let session_id = request
+        .headers()
+        .get("x-recording-session-id")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string)
+        .ok_or_else(|| "Missing x-recording-session-id header.".to_string())?;
+    let bytes = match request.body() {
+        tauri::ipc::InvokeBody::Raw(raw) => raw.clone(),
+        tauri::ipc::InvokeBody::Json(_) => {
+            return Err("Expected raw binary video chunk body.".to_string());
+        }
+    };
+    let recorder = Arc::clone(recorder.inner());
+    tauri::async_runtime::spawn_blocking(move || recorder.append_chunk(&session_id, &bytes))
+        .await
+        .map_err(|e| format!("Failed to write recording chunk: {e}"))?
+}
+
+#[tauri::command]
+async fn finish_video_recording(
+    recorder: State<'_, Arc<VideoRecordingManager>>,
+    session_id: String,
+) -> Result<RecordingSaveResult, String> {
+    let recorder = Arc::clone(recorder.inner());
+    tauri::async_runtime::spawn_blocking(move || recorder.finish_session(&session_id))
+        .await
+        .map_err(|e| format!("Failed to finish video recording: {e}"))?
+}
+
+#[tauri::command]
+async fn cancel_video_recording(
+    recorder: State<'_, Arc<VideoRecordingManager>>,
+    session_id: String,
+) -> Result<(), String> {
+    let recorder = Arc::clone(recorder.inner());
+    tauri::async_runtime::spawn_blocking(move || recorder.cancel_session(&session_id))
+        .await
+        .map_err(|e| format!("Failed to cancel video recording: {e}"))
+}
+
+#[tauri::command]
+async fn reveal_saved_video(
+    app: AppHandle,
+    storage: State<'_, Arc<DesktopStorage>>,
+    path: String,
+) -> Result<(), String> {
+    let movies_dir = resolve_movies_dir(&app, storage.inner());
+    tauri::async_runtime::spawn_blocking(move || {
+        let target = PathBuf::from(&path);
+        if !recording::is_path_inside_dir(&target, &movies_dir) {
+            return Err("Refusing to reveal path outside the Movies directory.".to_string());
+        }
+        storage::reveal_path_in_os(&target)
+    })
+    .await
+    .map_err(|e| format!("Failed to reveal saved video: {e}"))?
+}
+
+// ---------------------------------------------------------------------------
 // Local AI Track Extraction Sidecar Commands
 // ---------------------------------------------------------------------------
 
@@ -290,6 +414,8 @@ async fn stop_tracks_engine(
 pub fn run() {
     let tracks_manager = Arc::new(TracksEngineManager::new());
     let tracks_manager_for_exit = Arc::clone(&tracks_manager);
+    let recording_manager = Arc::new(VideoRecordingManager::new());
+    let recording_manager_for_exit = Arc::clone(&recording_manager);
 
     let app = tauri::Builder::default()
         .setup(|app| {
@@ -306,6 +432,7 @@ pub fn run() {
             Ok(())
         })
         .manage(Arc::new(CoreAudioEngine::new()))
+        .manage(recording_manager)
         .manage(tracks_manager)
         .invoke_handler(tauri::generate_handler![
             list_audio_devices,
@@ -315,12 +442,20 @@ pub fn run() {
             update_audio_params,
             get_audio_status,
             run_loopback_test,
+            start_rhythm_diagnostics,
+            stop_rhythm_diagnostics,
             get_desktop_storage_info,
             read_desktop_document,
             write_desktop_document,
             set_desktop_data_dir,
             reveal_desktop_data_dir,
             save_exported_pdf,
+            get_movies_directory,
+            begin_video_recording,
+            append_video_recording_chunk,
+            finish_video_recording,
+            cancel_video_recording,
+            reveal_saved_video,
             get_tracks_engine_status,
             start_tracks_engine,
             setup_tracks_engine,
@@ -331,6 +466,7 @@ pub fn run() {
 
     app.run(move |_app_handle, event| {
         if matches!(event, RunEvent::Exit) {
+            recording_manager_for_exit.cancel_all();
             tracks_manager_for_exit.stop();
         }
     });

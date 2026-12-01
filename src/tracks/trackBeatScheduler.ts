@@ -59,6 +59,7 @@ export class TrackBeatScheduler {
     startSongOffset: number,
     loopRange: TrackLoopRange | null = null,
     maxSongEndTime: number | null = null,
+    destinationNode?: AudioNode,
   ): void {
     this.stop();
     this.ctx = ctx;
@@ -85,7 +86,7 @@ export class TrackBeatScheduler {
     limiter.release.value = 0.04;
 
     gainNode.connect(limiter);
-    limiter.connect(ctx.destination);
+    limiter.connect(destinationNode ?? ctx.destination);
     this.gainNode = gainNode;
     this.limiterNode = limiter;
 

@@ -175,6 +175,7 @@ export function TabPlayer({
     if (isPlaying) {
       engine.stop();
       setIsPlaying(false);
+      setCountInStatus(null);
     } else {
       resetMatchingState();
       const startPos = resolvePlayStartPos(activeCursor, loopEnabled, loopRange);
@@ -184,6 +185,14 @@ export function TabPlayer({
       setIsPlaying(true);
     }
   }, [activeCursor, isPlaying, loopEnabled, loopRange, resetMatchingState]);
+
+  const handleStop = useCallback(() => {
+    engineRef.current?.stop();
+    setIsPlaying(false);
+    setActiveCursor(null);
+    setCountInStatus(null);
+    resetMatchingState();
+  }, [resetMatchingState]);
 
   const handleToggleLoop = () => {
     if (loopEnabled) {
@@ -281,20 +290,35 @@ export function TabPlayer({
 
   return (
     <div className={styles.player}>
-      <Card className={styles.controlsCard}>
-        <div className={styles.transportRow}>
-          <div className={styles.leftTransport}>
-            <button
-              type="button"
-              className={`${styles.toolBtn} ${styles.toolBtnPrimary}`}
-              onClick={togglePlay}
-              disabled={track.bars.length === 0}
-            >
-              <span className="material-symbols-outlined" aria-hidden="true">
-                {isPlaying ? 'stop' : 'play_arrow'}
-              </span>
-              <span>{isPlaying ? 'Stop' : 'Play'}</span>
-            </button>
+      <div className={styles.stickyControlsHost}>
+        <Card className={styles.controlsCard}>
+          <div className={styles.transportRow}>
+            <div className={styles.leftTransport}>
+              <button
+                type="button"
+                className={`${styles.toolBtn} ${styles.toolBtnPrimary}`}
+                onClick={togglePlay}
+                disabled={track.bars.length === 0}
+                title={isPlaying ? 'Pause playback (Space)' : 'Play tab (Space)'}
+              >
+                <span className="material-symbols-outlined" aria-hidden="true">
+                  {isPlaying ? 'pause' : 'play_arrow'}
+                </span>
+                <span>{isPlaying ? 'Pause' : 'Play'}</span>
+              </button>
+
+              <button
+                type="button"
+                className={styles.toolBtn}
+                onClick={handleStop}
+                disabled={!isPlaying && activeCursor === null && countInStatus === null}
+                title="Stop playback and return to start"
+              >
+                <span className="material-symbols-outlined" aria-hidden="true">
+                  stop
+                </span>
+                <span>Stop</span>
+              </button>
 
             <button
               type="button"
@@ -478,7 +502,8 @@ export function TabPlayer({
             </p>
           </div>
         </div>
-      </Card>
+        </Card>
+      </div>
 
       <Card className={styles.scoreCard}>
         <TabSheetView

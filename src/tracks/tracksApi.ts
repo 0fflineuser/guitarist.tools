@@ -1,4 +1,6 @@
 import { isTauriRuntime } from '../audio/nativeRhythmBridge';
+import type { TabBar, TabTrackRole } from '../domain/tabModel';
+import type { TabSyncResult } from './tabSyncMath';
 import type {
   BeatMap,
   BeatMapOverridesPatch,
@@ -214,4 +216,31 @@ export async function updateTrackBeatMapOverrides(
     throw new Error(await parseErrorMessage(response));
   }
   return (await response.json()) as BeatMap;
+}
+
+/** Synchronizes existing guitar tablature bars to a separated track's real audio timeline via DTW. */
+export async function syncTrackTab(
+  apiBaseUrl: string,
+  jobId: string,
+  payload: {
+    readonly bpm: number;
+    readonly role: TabTrackRole;
+    readonly bars: readonly TabBar[];
+    readonly force?: boolean;
+  },
+): Promise<TabSyncResult> {
+  const response = await fetch(`${apiBaseUrl}/jobs/${encodeURIComponent(jobId)}/sync-tab`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      bpm: payload.bpm,
+      role: payload.role,
+      bars: payload.bars,
+      force: payload.force ?? false,
+    }),
+  });
+  if (!response.ok) {
+    throw new Error(await parseErrorMessage(response));
+  }
+  return (await response.json()) as TabSyncResult;
 }

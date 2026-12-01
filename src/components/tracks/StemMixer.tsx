@@ -1,7 +1,13 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { revealDesktopDataDir } from '../../state/desktopStorage';
+import { usePractice } from '../../state/store';
+import { useTabLibrary } from '../../state/tabLibraryDb';
 import { computeMasterWaveformPeaks, formatTrackTime } from '../../tracks/audioWaveforms';
 import { findBeatStateAtTime, findNearestDownbeatTime } from '../../tracks/beatMapMath';
+import {
+  collectAvailableTabCandidates,
+  findBestMatchingTabCandidate,
+} from '../../tracks/tabSyncMath';
 import { getTrackDisplayMetadata } from '../../tracks/trackMetadata';
 import {
   clampTimelineZoom,
@@ -24,12 +30,15 @@ import type {
   TrackJobRecord,
 } from '../../tracks/types';
 import { useMultiTrackAudio } from '../../tracks/useMultiTrackAudio';
+import { usePlayAlongRecorder } from '../../tracks/usePlayAlongRecorder';
 import { useTrackBeatMap } from '../../tracks/useTrackBeatMap';
 import { Badge, Button, Card, SegmentedControl } from '../ui/Primitives';
 import { SmartMetronomeBar } from './SmartMetronomeBar';
 import { StemTrackRow } from './StemTrackRow';
+import { SyncedTabPreview } from './SyncedTabPreview';
 import { TrackArtwork } from './TrackArtwork';
 import { SongLoopBar, TrackLoopTimeline } from './TrackLoopTimeline';
+import { VideoRecorderPanel } from './VideoRecorderPanel';
 import styles from '../../pages/TrackExtractionPage.module.css';
 
 interface StemMixerProps {
@@ -72,8 +81,16 @@ export function StemMixer({
   const [loopEnabled, setLoopEnabled] = useState(false);
   const [loopRange, setLoopRange] = useState<TrackLoopRange | null>(null);
   const [draftLoop, setDraftLoop] = useState<TrackLoopRange | null>(null);
+  const masterVolumeId = useId();
+  const { data: practiceData } = usePractice();
+  const { library: tabLibrary } = useTabLibrary();
+
   const [snapToBars, setSnapToBars] = useState(true);
   const [countInBars, setCountInBars] = useState(1);
+  const [isRecorderOpen, setIsRecorderOpen] = useState(false);
+  const [isSyncedTabOpen, setIsSyncedTabOpen] = useState(false);
+  const [selectedTabKeyOverride, setSelectedTabKeyOverride] = useState<string | null>(null);
+  const lastNonZeroMasterVolRef = useRef(1.0);
 
   // Full-song zoom & horizontal scroll viewport state (shared across Master Timeline & all Stems)
   const [zoom, setZoom] = useState(1);
@@ -100,6 +117,52 @@ export function StemMixer({
     beatState.beatMap?.median_bpm ?? job.median_bpm,
     beatState.beatMap?.dominant_beats_per_bar ?? job.dominant_beats_per_bar,
   );
+
+  const displayMeta = getTrackDisplayMetadata(job);
+  const tabCandidates = useMemo(
+    () => collectAvailableTabCandidates(practiceData.tabSongs, tabLibrary.tabs),
+    [practiceData.tabSongs, tabLibrary.tabs],
+  );
+  const autoTabMatch = useMemo(
+    () =>
+      findBestMatchingTabCandidate(
+        `${displayMeta.title} ${job.original_filename}`,
+        displayMeta.artist ?? '',
+        tabCandidates,
+      ),
+    [displayMeta.title, displayMeta.artist, job.original_filename, tabCandidates],
+  );
+  const selectedTabKey = selectedTabKeyOverride ?? autoTabMatch?.candidate.key ?? '';
+
+  const handleRecorderStopPlayback = useCallback(() => audio.stop(), [audio]);
+
+  const handleCloseSyncedTab = useCallback(() => setIsSyncedTabOpen(false), []);
+  const handleSelectSyncedTabKey = useCallback((nextKey: string) => setSelectedTabKeyOverride(nextKey), []);
+
+  const handleToggleMasterMute = useCallback(() => {
+    if (audio.masterVolume > 0.001) {
+      lastNonZeroMasterVolRef.current = audio.masterVolume;
+      audio.setMasterVolume(0);
+    } else {
+      audio.setMasterVolume(lastNonZeroMasterVolRef.current || 1.0);
+    }
+  }, [audio]);
+
+  const recorder = usePlayAlongRecorder({
+    isEnabled: isRecorderOpen,
+    songTitle: displayMeta.title,
+    ensureAudioOutputBus: audio.ensureAudioOutputBus,
+    isTrackPlaying: audio.isPlaying,
+    onStartTrackPlayback: audio.play,
+    onStopTrackPlayback: handleRecorderStopPlayback,
+  });
+
+  const handleToggleRecorderExpanded = useCallback(() => {
+    setIsRecorderOpen((prev) => {
+      if (prev) recorder.resetPreview();
+      return !prev;
+    });
+  }, [recorder]);
 
   const progressRatio = audio.duration > 0 ? audio.currentTime / audio.duration : 0;
   const hasAnySolo = job.stems.some((stem) => audio.mixState[stem.id]?.isSolo);
@@ -374,7 +437,6 @@ export function StemMixer({
     return !stem.is_sub_stem;
   });
 
-  const displayMeta = getTrackDisplayMetadata(job);
   const artistAlbumLine = [displayMeta.artist, displayMeta.album].filter(Boolean).join(' · ');
 
   return (
@@ -517,19 +579,75 @@ export function StemMixer({
             >
               Count-In
             </Button>
+
+            <Button
+              variant={isSyncedTabOpen ? 'primary' : 'secondary'}
+              size="sm"
+              icon="library_music"
+              disabled={audio.isLoading || audio.duration <= 0}
+              aria-pressed={isSyncedTabOpen}
+              title={
+                autoTabMatch
+                  ? `Synchronize & preview "${autoTabMatch.candidate.title}" tabs along with this song`
+                  : 'Synchronize & preview an existing tab along with this song'
+              }
+              onClick={() => setIsSyncedTabOpen((prev) => !prev)}
+            >
+              {autoTabMatch ? 'Synced Tabs · Match' : 'Synced Tabs'}
+            </Button>
           </div>
 
-          {audio.hasSplitGuitar && (
-            <SegmentedControl<GuitarMixMode>
-              ariaLabel="Guitar track mode"
-              value={audio.guitarMode}
-              onChange={audio.setGuitarMode}
-              options={[
-                { value: 'split', label: 'Lead & Rhythm' },
-                { value: 'combined', label: 'Full Guitar' },
-              ]}
-            />
-          )}
+          <div className={styles.transportRightGroup}>
+            <div className={styles.masterVolumeControl}>
+              <button
+                type="button"
+                className={styles.masterVolumeBtn}
+                onClick={handleToggleMasterMute}
+                aria-label={audio.masterVolume <= 0.001 ? 'Unmute song master volume' : 'Mute song master volume'}
+                title={audio.masterVolume <= 0.001 ? 'Unmute song' : 'Mute song'}
+              >
+                <span className="material-symbols-outlined" aria-hidden="true">
+                  {audio.masterVolume <= 0.001
+                    ? 'volume_off'
+                    : audio.masterVolume < 0.5
+                      ? 'volume_down'
+                      : 'volume_up'}
+                </span>
+              </button>
+              <label htmlFor={masterVolumeId} className={styles.masterVolumeLabel}>
+                Song Vol
+              </label>
+              <input
+                id={masterVolumeId}
+                type="range"
+                min={0}
+                max={1.5}
+                step={0.02}
+                value={audio.masterVolume}
+                className={styles.masterVolumeSlider}
+                onChange={(e) => {
+                  const next = Number(e.target.value);
+                  if (next > 0.001) lastNonZeroMasterVolRef.current = next;
+                  audio.setMasterVolume(next);
+                }}
+              />
+              <span className={styles.masterVolumePct}>
+                {Math.round(audio.masterVolume * 100)}%
+              </span>
+            </div>
+
+            {audio.hasSplitGuitar && (
+              <SegmentedControl<GuitarMixMode>
+                ariaLabel="Guitar track mode"
+                value={audio.guitarMode}
+                onChange={audio.setGuitarMode}
+                options={[
+                  { value: 'split', label: 'Lead & Rhythm' },
+                  { value: 'combined', label: 'Full Guitar' },
+                ]}
+              />
+            )}
+          </div>
         </div>
 
         <TrackLoopTimeline
@@ -578,6 +696,21 @@ export function StemMixer({
         )}
       </Card>
 
+      {isSyncedTabOpen && (
+        <SyncedTabPreview
+          apiBaseUrl={apiBaseUrl}
+          jobId={job.id}
+          candidates={tabCandidates}
+          selectedKey={selectedTabKey}
+          autoMatchedKey={autoTabMatch?.candidate.key ?? null}
+          currentTime={audio.currentTime}
+          isPlaying={audio.isPlaying}
+          onSelectKey={handleSelectSyncedTabKey}
+          onSeekSong={handleSongSeek}
+          onClose={handleCloseSyncedTab}
+        />
+      )}
+
       <SmartMetronomeBar
         beatMap={beatState.beatMap}
         activeBeat={activeBeat}
@@ -621,6 +754,13 @@ export function StemMixer({
           })}
         </ul>
       </Card>
+
+      <VideoRecorderPanel
+        isExpanded={isRecorderOpen}
+        disabled={audio.isLoading}
+        recorder={recorder}
+        onToggleExpanded={handleToggleRecorderExpanded}
+      />
     </>
   );
 }

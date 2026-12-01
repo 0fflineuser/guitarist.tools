@@ -1,4 +1,4 @@
-import { useEffect, useRef, type CSSProperties } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
 import { NUM_FRETS } from '../../domain/music';
 import {
   DEFAULT_GUITAR_TUNING_CONFIG,
@@ -10,6 +10,24 @@ import styles from './Fretboard.module.css';
 
 const SINGLE_DOTS = new Set([3, 5, 7, 9, 15, 17, 19, 21]);
 const FRET_WIDTH_PX = 38;
+const TOOLTIP_GAP_PX = 8;
+const TOOLTIP_VIEWPORT_MARGIN_PX = 8;
+const TOOLTIP_FLIP_THRESHOLD_PX = 44;
+const TOOLTIP_HIDE_DELAY_MS = 90;
+
+interface ActiveNoteTooltip {
+  readonly key: string;
+  readonly text: string;
+  readonly anchorCenterX: number;
+  readonly anchorTop: number;
+  readonly anchorBottom: number;
+  readonly placement: 'above' | 'below';
+}
+
+type PopoverCapableDiv = HTMLDivElement & {
+  showPopover?: () => void;
+  hidePopover?: () => void;
+};
 
 export interface FretboardProps {
   getNote: FretNoteGetter;
@@ -39,6 +57,22 @@ function resolveNoteDotClasses(note: FretNote): string {
   return classes.filter(Boolean).join(' ');
 }
 
+function positionTooltipInViewport(el: HTMLDivElement, tip: ActiveNoteTooltip): void {
+  const tipRect = el.getBoundingClientRect();
+  const maxLeft = Math.max(TOOLTIP_VIEWPORT_MARGIN_PX, window.innerWidth - tipRect.width - TOOLTIP_VIEWPORT_MARGIN_PX);
+  const clampedLeft = Math.min(
+    Math.max(TOOLTIP_VIEWPORT_MARGIN_PX, tip.anchorCenterX - tipRect.width / 2),
+    maxLeft,
+  );
+  const top =
+    tip.placement === 'above'
+      ? Math.max(TOOLTIP_VIEWPORT_MARGIN_PX, tip.anchorTop - tipRect.height - TOOLTIP_GAP_PX)
+      : tip.anchorBottom + TOOLTIP_GAP_PX;
+
+  el.style.left = `${Math.round(clampedLeft)}px`;
+  el.style.top = `${Math.round(top)}px`;
+}
+
 /** Keyboard-scrollable 22-fret 6-, 7-, or 8-string guitar fretboard synchronized to Studio Precision tokens. */
 export function Fretboard({
   getNote,
@@ -50,9 +84,95 @@ export function Fretboard({
   ariaLabel = 'Interactive guitar fretboard',
 }: FretboardProps) {
   const scrollerRef = useRef<HTMLDivElement | null>(null);
+  const tooltipRef = useRef<PopoverCapableDiv | null>(null);
+  const hideTimerRef = useRef<number | null>(null);
+  const tooltipId = useId();
+  const [activeTooltip, setActiveTooltip] = useState<ActiveNoteTooltip | null>(null);
+
   const frets = Array.from({ length: numFrets + 1 }, (_, i) => i);
   const stringLabels = getTuningStringLabels(tuning);
   const boardWidth = numFrets * FRET_WIDTH_PX + 48;
+
+  const cancelScheduledHide = useCallback(() => {
+    if (hideTimerRef.current !== null) {
+      window.clearTimeout(hideTimerRef.current);
+      hideTimerRef.current = null;
+    }
+  }, []);
+
+  const hideTooltipNow = useCallback(() => {
+    cancelScheduledHide();
+    setActiveTooltip(null);
+  }, [cancelScheduledHide]);
+
+  const scheduleTooltipHide = useCallback(() => {
+    cancelScheduledHide();
+    hideTimerRef.current = window.setTimeout(() => {
+      hideTimerRef.current = null;
+      setActiveTooltip(null);
+    }, TOOLTIP_HIDE_DELAY_MS);
+  }, [cancelScheduledHide]);
+
+  const openNoteTooltip = useCallback(
+    (noteKey: string, text: string, target: HTMLElement) => {
+      cancelScheduledHide();
+      const rect = target.getBoundingClientRect();
+      setActiveTooltip({
+        key: noteKey,
+        text,
+        anchorCenterX: rect.left + rect.width / 2,
+        anchorTop: rect.top,
+        anchorBottom: rect.bottom,
+        placement: rect.top < TOOLTIP_FLIP_THRESHOLD_PX ? 'below' : 'above',
+      });
+    },
+    [cancelScheduledHide],
+  );
+
+  useEffect(() => () => cancelScheduledHide(), [cancelScheduledHide]);
+
+  // Promote active tooltip into the browser Top Layer (popover="hint") and clamp inside viewport
+  useLayoutEffect(() => {
+    const el = tooltipRef.current;
+    if (!el) return;
+
+    if (!activeTooltip) {
+      if (typeof el.hidePopover === 'function') {
+        try {
+          if (el.matches(':popover-open')) el.hidePopover();
+        } catch {
+          // Ignore if already closed
+        }
+      }
+      return;
+    }
+
+    if (typeof el.showPopover === 'function') {
+      try {
+        if (!el.matches(':popover-open')) el.showPopover();
+      } catch {
+        // Fallback to position: fixed when popover API is unavailable
+      }
+    }
+    positionTooltipInViewport(el, activeTooltip);
+  }, [activeTooltip]);
+
+  // WCAG 1.4.13 dismissible via Escape without moving pointer/focus, and close on scroll
+  useEffect(() => {
+    if (!activeTooltip) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') hideTooltipNow();
+    };
+    const scroller = scrollerRef.current;
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('scroll', hideTooltipNow, { passive: true, capture: true });
+    scroller?.addEventListener('scroll', hideTooltipNow, { passive: true });
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('scroll', hideTooltipNow, true);
+      scroller?.removeEventListener('scroll', hideTooltipNow);
+    };
+  }, [activeTooltip, hideTooltipNow]);
 
   useEffect(() => {
     const el = scrollerRef.current;
@@ -110,7 +230,10 @@ export function Fretboard({
                   const note = getNote(sIdx, fret, midi);
                   const isLive =
                     livePosition !== null && livePosition.stringIndex === sIdx && livePosition.fret === fret;
-                  const tooltipBelow = sIdx === 0;
+                  const noteKey = `${sIdx}-${fret}`;
+                  const hasTooltip = Boolean(note?.tooltipDetail);
+                  const isTooltipOwner = activeTooltip?.key === noteKey;
+
                   return (
                     <div key={fret} className={`${styles.cell} ${fret === 0 ? styles.openCell : ''}`}>
                       {fret === 0 && !note && (
@@ -120,21 +243,29 @@ export function Fretboard({
                       )}
                       {note && (
                         <span
-                          className={`${styles.noteWrap} ${note.tooltipDetail ? styles.noteInteractive : ''}`}
-                          tabIndex={note.tooltipDetail ? 0 : undefined}
+                          className={`${styles.noteWrap} ${hasTooltip ? styles.noteInteractive : ''}`}
+                          tabIndex={hasTooltip ? 0 : undefined}
                           aria-label={note.tooltipDetail ?? note.title}
+                          aria-describedby={isTooltipOwner ? tooltipId : undefined}
+                          onMouseEnter={
+                            note.tooltipDetail
+                              ? (e) => openNoteTooltip(noteKey, note.tooltipDetail!, e.currentTarget)
+                              : undefined
+                          }
+                          onMouseLeave={hasTooltip ? scheduleTooltipHide : undefined}
+                          onFocus={
+                            note.tooltipDetail
+                              ? (e) => openNoteTooltip(noteKey, note.tooltipDetail!, e.currentTarget)
+                              : undefined
+                          }
+                          onBlur={hasTooltip ? hideTooltipNow : undefined}
                         >
-                          <span className={resolveNoteDotClasses(note)} title={note.title}>
+                          <span
+                            className={resolveNoteDotClasses(note)}
+                            title={hasTooltip ? undefined : note.title}
+                          >
                             {note.label}
                           </span>
-                          {note.tooltipDetail && (
-                            <span
-                              role="tooltip"
-                              className={`${styles.noteTooltip} ${tooltipBelow ? styles.noteTooltipBelow : styles.noteTooltipAbove}`}
-                            >
-                              {note.tooltipDetail}
-                            </span>
-                          )}
                         </span>
                       )}
                       {isLive && <span className={styles.liveHalo} aria-hidden="true" />}
@@ -166,6 +297,19 @@ export function Fretboard({
             );
           })}
         </div>
+      </div>
+
+      <div
+        ref={tooltipRef}
+        id={tooltipId}
+        role="tooltip"
+        {...({ popover: 'hint' } as Record<string, string>)}
+        hidden={!activeTooltip}
+        className={styles.noteTooltip}
+        onMouseEnter={cancelScheduledHide}
+        onMouseLeave={scheduleTooltipHide}
+      >
+        {activeTooltip?.text ?? ''}
       </div>
     </div>
   );

@@ -122,6 +122,22 @@ export interface LoopbackTestResult {
   residualTrimMs: number;
 }
 
+export interface RhythmDiagnosticSummary {
+  wavPath: string;
+  jsonPath: string;
+  durationSecs: number;
+  sampleRate: number;
+  stepCount: number;
+  attackCount: number;
+  tracePoints: number;
+  maxChannelPeaks: [number, number, number, number];
+  maxSelectedPeak: number;
+  maxFastEnv: number;
+  threshold: number;
+  bpm: number;
+  channelMode: string;
+}
+
 export interface NativeFrameEvent {
   rms: number;
   peak: number;
@@ -211,6 +227,19 @@ export async function updateNativeAudioParams(patch: EngineParamPatch): Promise<
 export async function runNativeLoopbackTest(): Promise<LoopbackTestResult> {
   const invoke = await getInvoke();
   return invoke<LoopbackTestResult>('run_loopback_test');
+}
+
+export async function startRhythmDiagnostics(
+  patternId: string,
+  durationSecs = 10,
+): Promise<void> {
+  const invoke = await getInvoke();
+  await invoke('start_rhythm_diagnostics', { patternId, durationSecs });
+}
+
+export async function stopRhythmDiagnostics(): Promise<RhythmDiagnosticSummary> {
+  const invoke = await getInvoke();
+  return invoke<RhythmDiagnosticSummary>('stop_rhythm_diagnostics');
 }
 
 export async function subscribeNativeAudioEvents(handlers: {

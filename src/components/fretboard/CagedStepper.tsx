@@ -142,9 +142,9 @@ export function CagedStepper({
   }, []);
 
   const pitch = useLivePitch(listenEnabled, {
-    onPitchSample: (midiNote, compensatedAtMs) => {
+    onPitchSample: (midiNote, compensatedAtMs, frequencyHz) => {
       if (drillModeRef.current === 'heatmap') {
-        if (heatmapSessionRef.current.recordPitchSample(midiNote, compensatedAtMs)) {
+        if (heatmapSessionRef.current.recordPitchSample(midiNote, compensatedAtMs, frequencyHz)) {
           setHeatmapCounts(heatmapSessionRef.current.getCountsByMidi());
         }
         return;

@@ -12,7 +12,7 @@ export interface CanvasHitMarker {
   barFraction: number;
   barIndex: number;
   grade: HitJudgment['grade'];
-  deltaMs: number;
+  deltaMs: number | null;
 }
 
 export interface RhythmCanvasStateRef {
@@ -34,6 +34,12 @@ interface RhythmSyncCanvasProps {
 }
 
 const SLOTS_PER_BAR = 16;
+
+/** Maps a bar fraction (0..1) so each 16th-note slot lands at the horizontal center of its step cell below. */
+function barFractionToX(barFraction: number, width: number): number {
+  const shifted = (((barFraction + 0.5 / SLOTS_PER_BAR) % 1) + 1) % 1;
+  return shifted * width;
+}
 
 function readCssVar(el: HTMLElement, name: string, fallback: string): string {
   const val = getComputedStyle(el).getPropertyValue(name).trim();
@@ -98,10 +104,10 @@ export function RhythmSyncCanvas({ pattern, stateRef }: RhythmSyncCanvasProps) {
       const barDur = Math.max(0.4, state.barDurationSec);
       const tightBandWidthPx = Math.max(4, ((TIGHT_WINDOW_MS / 1000) / barDur) * width);
 
-      // Draw 16th-note gridlines and target pocket zones
+      // Draw 16th-note gridlines and target pocket zones aligned to the center of each step cell below
       const isRest = Boolean(state.isPlaying && state.isRestBar);
       for (let slot = 0; slot < SLOTS_PER_BAR; slot++) {
-        const x = (slot / SLOTS_PER_BAR) * width;
+        const x = barFractionToX(slot / SLOTS_PER_BAR, width);
         const isBeat = slot % 4 === 0;
         const isTarget = isTargetSlot(pattern, slot);
 
@@ -123,10 +129,10 @@ export function RhythmSyncCanvas({ pattern, stateRef }: RhythmSyncCanvasProps) {
         ctx.lineWidth = isBeat ? 1.5 : 1;
         ctx.stroke();
 
-        // Top beat numbers & bottom pick labels
+        // Top beat numbers & bottom pick labels centered directly over each step box
         ctx.font = '600 11px "JetBrains Mono", monospace';
         ctx.textAlign = 'center';
-        const labelX = Math.min(width - 10, Math.max(10, x + 2));
+        const labelX = Math.min(width - 10, Math.max(10, x));
 
         if (isBeat) {
           ctx.fillStyle = isRest ? muted : accent;
@@ -176,7 +182,7 @@ export function RhythmSyncCanvas({ pattern, stateRef }: RhythmSyncCanvasProps) {
         const ageBars = state.barIndex - sample.barIndex;
         if (ageBars < 0 || ageBars > 1) continue;
         const alpha = ageBars === 0 ? 0.92 : 0.22;
-        const x = sample.barFraction * width;
+        const x = barFractionToX(sample.barFraction, width);
         const amp = Math.min(plotHeight * 0.46, (sample.rms / 0.15) * (plotHeight * 0.46));
         if (amp < 1.2) continue;
 
@@ -186,13 +192,15 @@ export function RhythmSyncCanvas({ pattern, stateRef }: RhythmSyncCanvasProps) {
       }
       ctx.globalAlpha = 1;
 
-      // Stamp graded pick-attack markers directly onto the timeline
+      // Stamp graded pick-attack markers directly onto the timeline with exact signed ms delta
+      let lastLabelX = -100;
+      let labelRow = 0;
       for (const marker of state.markers) {
         const ageBars = state.barIndex - marker.barIndex;
-        if (ageBars < 0 || ageBars > 1) continue;
-        const x = marker.barFraction * width;
+        if (ageBars < -1 || ageBars > 1) continue;
+        const x = barFractionToX(marker.barFraction, width);
         const color = marker.grade === 'tight' ? success : marker.grade === 'close' ? accent : danger;
-        ctx.globalAlpha = ageBars === 0 ? 1 : 0.35;
+        ctx.globalAlpha = ageBars <= 0 ? 1 : 0.35;
 
         ctx.beginPath();
         ctx.moveTo(x, plotTop + 4);
@@ -205,6 +213,23 @@ export function RhythmSyncCanvas({ pattern, stateRef }: RhythmSyncCanvasProps) {
         ctx.arc(x, midY, 5.5, 0, Math.PI * 2);
         ctx.fillStyle = color;
         ctx.fill();
+
+        if (ageBars <= 0 && marker.deltaMs !== null) {
+          if (Math.abs(x - lastLabelX) < 38) {
+            labelRow = (labelRow + 1) % 2;
+          } else {
+            labelRow = 0;
+          }
+          lastLabelX = x;
+          const sign = marker.deltaMs > 0 ? '+' : '';
+          const txt = `${sign}${marker.deltaMs}ms`;
+          const textX = Math.min(width - 20, Math.max(20, x));
+          const textY = plotTop + 13 + labelRow * 12;
+          ctx.font = '600 10px "JetBrains Mono", monospace';
+          ctx.textAlign = 'center';
+          ctx.fillStyle = color;
+          ctx.fillText(txt, textX, textY);
+        }
       }
       ctx.globalAlpha = 1;
 
@@ -212,8 +237,7 @@ export function RhythmSyncCanvas({ pattern, stateRef }: RhythmSyncCanvasProps) {
       if (state.isPlaying && state.barDurationSec > 0) {
         const now = state.getCurrentAudioTime();
         const rawFrac = (now - state.barStartAudioTime) / state.barDurationSec;
-        const frac = ((rawFrac % 1) + 1) % 1;
-        const playheadX = frac * width;
+        const playheadX = barFractionToX(rawFrac, width);
 
         ctx.beginPath();
         ctx.moveTo(playheadX, plotTop);

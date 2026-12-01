@@ -14,6 +14,7 @@ from pydantic import BaseModel, ConfigDict
 from app.config import AppSettings
 from app.engines.beat_tracker import BeatTracker
 from app.engines.tab_extractor import ExtractionConfig, extract_tab_from_track_dir
+from app.engines.tab_extractor.tab_sync import sync_tab_to_track_dir
 from app.engines.tab_extractor.types import ExtractionStrategy
 from app.errors import FileTooLargeError
 from app.models import (
@@ -185,7 +186,32 @@ def build_jobs_router(
         result = extract_tab_from_track_dir(track_dir, settings.models_cache_dir, config=cfg)
         return result.to_frontend_dict()
 
+    @router.post("/jobs/{job_id}/sync-tab")
+    def sync_job_tab(job_id: str, body: TabSyncRequest) -> dict[str, object]:
+        """Synchronize an existing guitar tab's bars against this track's real audio timeline."""
+        store.get_job(job_id)  # Ensure job exists
+        track_dir = settings.storage_dir / job_id
+        result = sync_tab_to_track_dir(
+            track_dir=track_dir,
+            bars=body.bars,
+            default_bpm=body.bpm,
+            preferred_role=body.role,
+            force=body.force,
+        )
+        return result.to_dict()
+
     return router
+
+
+class TabSyncRequest(BaseModel):
+    """Existing tab bars payload to synchronize to an extracted song's real audio."""
+
+    model_config = ConfigDict(frozen=True)
+
+    bpm: float = 120.0
+    role: str = "rhythm"
+    force: bool = False
+    bars: list[dict[str, object]]
 
 
 class TabExtractionRequest(BaseModel):

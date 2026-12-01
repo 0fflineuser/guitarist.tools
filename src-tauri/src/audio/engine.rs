@@ -1,3 +1,4 @@
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -12,6 +13,9 @@ use tauri::{AppHandle, Emitter};
 use crate::audio::clock::{now_secs, stream_instant_to_secs};
 use crate::audio::devices::{
     is_fractal_device, is_guitar_interface_or_modeler, resolve_stream_spec, select_device,
+};
+use crate::audio::diagnostics::{
+    DetectorTracePoint, DiagnosticRecorder, RhythmDiagnosticConfig, RhythmDiagnosticSummary,
 };
 use crate::audio::dsp::{
     click_tier_for_slot, summarize_latency_ms, write_stereo_monitor_frame, ChannelSelect, ClickVoice,
@@ -111,6 +115,8 @@ enum AudioEvent {
     Pitch(Option<NativePitchEvent>),
     LoopbackEmit(f64),
     LoopbackArrive(f64),
+    DiagAudio(Vec<[f32; 4]>),
+    DiagTrace(DetectorTracePoint),
 }
 
 struct SharedParams {
@@ -124,6 +130,7 @@ struct SharedParams {
     min_debounce_ms: AtomicU32,
     loopback_trigger_seq: AtomicU32,
     loopback_active: AtomicBool,
+    diag_recording: AtomicBool,
     /// Extra hardware latency (input_dev + input_stream) in microseconds for capture timestamping.
     input_hw_latency_us: AtomicU64,
     /// Extra hardware latency (output_dev + output_stream) in microseconds for playback timestamping.
@@ -143,6 +150,7 @@ impl SharedParams {
             min_debounce_ms: AtomicU32::new(45),
             loopback_trigger_seq: AtomicU32::new(0),
             loopback_active: AtomicBool::new(false),
+            diag_recording: AtomicBool::new(false),
             input_hw_latency_us: AtomicU64::new(0),
             output_hw_latency_us: AtomicU64::new(0),
         }
@@ -242,6 +250,7 @@ pub struct CoreAudioEngine {
     params: Arc<SharedParams>,
     meta: Arc<Mutex<Option<ActiveMeta>>>,
     loopback: Arc<Mutex<LoopbackState>>,
+    diagnostics: Arc<Mutex<DiagnosticRecorder>>,
     cmd_tx: Sender<StreamCommand>,
 }
 
@@ -253,11 +262,13 @@ impl CoreAudioEngine {
             emitted: Vec::new(),
             arrivals: Vec::new(),
         }));
+        let diagnostics = Arc::new(Mutex::new(DiagnosticRecorder::new()));
         let (cmd_tx, cmd_rx) = bounded::<StreamCommand>(16);
 
         let thread_params = Arc::clone(&params);
         let thread_meta = Arc::clone(&meta);
         let thread_loopback = Arc::clone(&loopback);
+        let thread_diag = Arc::clone(&diagnostics);
 
         thread::spawn(move || {
             let mut active_streams: Option<RunningStreams> = None;
@@ -276,7 +287,7 @@ impl CoreAudioEngine {
                         if let Some(running) = active_streams.take() {
                             running.stop_dispatcher.store(true, Ordering::Relaxed);
                         }
-                        match open_streams(app, cfg, &thread_params, &thread_loopback) {
+                        match open_streams(app, cfg, &thread_params, &thread_loopback, &thread_diag) {
                             Ok((streams, active_meta, snapshot)) => {
                                 active_streams = Some(streams);
                                 if let Ok(mut guard) = thread_meta.lock() {
@@ -300,6 +311,7 @@ impl CoreAudioEngine {
             params,
             meta,
             loopback,
+            diagnostics,
             cmd_tx,
         }
     }
@@ -385,10 +397,45 @@ impl CoreAudioEngine {
     pub fn stop(&self) {
         self.params.metronome_playing.store(false, Ordering::Relaxed);
         self.params.loopback_active.store(false, Ordering::Relaxed);
+        self.params.diag_recording.store(false, Ordering::Relaxed);
         let (reply_tx, reply_rx) = bounded(1);
         if self.cmd_tx.send(StreamCommand::Stop { reply: reply_tx }).is_ok() {
             let _ = reply_rx.recv_timeout(Duration::from_secs(2));
         }
+    }
+
+    pub fn start_diagnostics(&self, pattern_id: String, max_secs: f64) -> Result<(), String> {
+        let (hal, channel_mode) = {
+            let guard = self.meta.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(ref running) = *guard else {
+                return Err("Start the native audio engine before capturing diagnostics.".into());
+            };
+            (running.hal.clone(), running.channel_mode.clone())
+        };
+        let cfg = RhythmDiagnosticConfig {
+            sample_rate: hal.sample_rate,
+            bpm: self.params.bpm.load(Ordering::Relaxed),
+            threshold: self.params.threshold_milli.load(Ordering::Relaxed) as f32 / 1000.0,
+            channel_mode,
+            fine_trim_ms: self.params.fine_trim_micros.load(Ordering::Relaxed) as f64 / 1000.0,
+            min_debounce_ms: self.params.min_debounce_ms.load(Ordering::Relaxed),
+            pattern_id,
+            hal: Some(hal),
+        };
+        {
+            let mut rec = self.diagnostics.lock().unwrap_or_else(|e| e.into_inner());
+            rec.start(cfg, max_secs);
+        }
+        self.params.diag_recording.store(true, Ordering::Relaxed);
+        Ok(())
+    }
+
+    pub fn stop_diagnostics(&self, out_dir: &Path) -> Result<RhythmDiagnosticSummary, String> {
+        self.params.diag_recording.store(false, Ordering::Relaxed);
+        // Let any in-flight channel packets drain into the recorder before flushing
+        thread::sleep(Duration::from_millis(60));
+        let mut rec = self.diagnostics.lock().unwrap_or_else(|e| e.into_inner());
+        rec.stop_and_save(out_dir)
     }
 
     pub fn set_metronome_playing(&self, playing: bool) {
@@ -535,6 +582,7 @@ fn open_streams(
     cfg: EngineStartConfig,
     params: &Arc<SharedParams>,
     loopback: &Arc<Mutex<LoopbackState>>,
+    diagnostics: &Arc<Mutex<DiagnosticRecorder>>,
 ) -> Result<(RunningStreams, ActiveMeta, EngineStatusSnapshot), String> {
     let host = cpal::default_host();
     let input_device = select_device(
@@ -629,7 +677,13 @@ fn open_streams(
     params.output_hw_latency_us.store(out_hw_us, Ordering::Relaxed);
 
     let stop_dispatcher = Arc::new(AtomicBool::new(false));
-    spawn_event_dispatcher(app, rx, Arc::clone(&stop_dispatcher), Arc::clone(loopback));
+    spawn_event_dispatcher(
+        app,
+        rx,
+        Arc::clone(&stop_dispatcher),
+        Arc::clone(loopback),
+        Arc::clone(diagnostics),
+    );
 
     let snapshot = EngineStatusSnapshot {
         running: true,
@@ -764,6 +818,12 @@ where
     });
 
     let mut frame_f32 = vec![0.0_f32; channels];
+    let mut diag_audio_buf: Vec<[f32; 4]> = Vec::with_capacity(256);
+    let mut diag_trace_acc: u32 = 0;
+    let mut diag_sel_peak: f32 = 0.0;
+    let mut diag_ch_peaks = [0.0_f32; 4];
+    let mut diag_max_fast: f32 = 0.0;
+    let diag_trace_interval = ((sr / 200.0).round() as u32).max(1);
 
     device
         .build_input_stream(
@@ -777,6 +837,7 @@ where
 
                 let channel_sel = params.channel_select();
                 let is_loopback = params.loopback_active.load(Ordering::Relaxed);
+                let is_diag = params.diag_recording.load(Ordering::Relaxed);
                 let threshold = if is_loopback {
                     (params.threshold_milli.load(Ordering::Relaxed) as f32 / 1000.0).min(0.018)
                 } else {
@@ -796,6 +857,9 @@ where
                             let a = val.abs();
                             if a > ch_peaks[ch] {
                                 ch_peaks[ch] = a;
+                            }
+                            if is_diag && a > diag_ch_peaks[ch] {
+                                diag_ch_peaks[ch] = a;
                             }
                         }
                     }
@@ -833,6 +897,50 @@ where
                                 strength,
                             }));
                         }
+                    }
+
+                    if is_diag {
+                        let c0 = frame_f32.first().copied().unwrap_or(0.0);
+                        let c1 = frame_f32.get(1).copied().unwrap_or(0.0);
+                        let c2 = frame_f32.get(2).copied().unwrap_or(0.0);
+                        let c3 = frame_f32.get(3).copied().unwrap_or(0.0);
+                        diag_audio_buf.push([c0, c1, c2, c3]);
+                        if diag_audio_buf.len() >= 256 {
+                            let chunk = std::mem::replace(&mut diag_audio_buf, Vec::with_capacity(256));
+                            let _ = tx.try_send(AudioEvent::DiagAudio(chunk));
+                        }
+                        if abs_s > diag_sel_peak {
+                            diag_sel_peak = abs_s;
+                        }
+                        let (fe, se, armed) = detector.telemetry();
+                        if fe > diag_max_fast {
+                            diag_max_fast = fe;
+                        }
+                        diag_trace_acc += 1;
+                        if diag_trace_acc >= diag_trace_interval {
+                            let physical_t = capture_start + (frame_idx as f64 / sr) - hw_in_sec;
+                            let ratio = if se > 1e-6 { diag_max_fast / se } else { 0.0 };
+                            let _ = tx.try_send(AudioEvent::DiagTrace(DetectorTracePoint {
+                                audio_time: physical_t - fine_trim_sec,
+                                selected_peak: diag_sel_peak,
+                                channel_peaks: diag_ch_peaks,
+                                fast_env: diag_max_fast,
+                                slow_env: se,
+                                ratio,
+                                armed,
+                                threshold,
+                            }));
+                            diag_trace_acc = 0;
+                            diag_sel_peak = 0.0;
+                            diag_ch_peaks = [0.0; 4];
+                            diag_max_fast = 0.0;
+                        }
+                    } else if !diag_audio_buf.is_empty() {
+                        diag_audio_buf.clear();
+                        diag_trace_acc = 0;
+                        diag_sel_peak = 0.0;
+                        diag_ch_peaks = [0.0; 4];
+                        diag_max_fast = 0.0;
                     }
 
                     if acc_samples >= frame_emit_interval {
@@ -876,6 +984,7 @@ where
     let mut slot_in_bar: u32 = 0;
     let mut bar_index: u32 = 0;
     let mut bar_start_time: f64 = 0.0;
+    let mut last_bpm: f64 = 0.0;
     let mut last_ping_seq: u32 = params.loopback_trigger_seq.load(Ordering::Relaxed);
 
     device
@@ -922,6 +1031,11 @@ where
                             let exact_audio_time = playback_start + (frame_idx as f64 / sr) + hw_out_sec;
                             if slot_in_bar == 0 {
                                 bar_start_time = exact_audio_time;
+                                last_bpm = bpm;
+                            } else if (bpm - last_bpm).abs() > 0.1 {
+                                bar_start_time =
+                                    exact_audio_time - (slot_in_bar as f64) * (bar_dur_sec / 16.0);
+                                last_bpm = bpm;
                             }
                             if let Some(tier) = click_tier_for_slot(slot_in_bar, click_sub_code) {
                                 click_voice.trigger_click(sr_f32, tier, sound_kind);
@@ -960,6 +1074,7 @@ fn spawn_event_dispatcher(
     rx: Receiver<AudioEvent>,
     stop_flag: Arc<AtomicBool>,
     loopback: Arc<Mutex<LoopbackState>>,
+    diagnostics: Arc<Mutex<DiagnosticRecorder>>,
 ) {
     thread::spawn(move || {
         while !stop_flag.load(Ordering::Relaxed) {
@@ -968,9 +1083,15 @@ fn spawn_event_dispatcher(
                     let _ = app.emit("rhythm:frame", payload);
                 }
                 Ok(AudioEvent::Attack(payload)) => {
+                    if let Ok(mut rec) = diagnostics.lock() {
+                        rec.push_attack(payload.clone());
+                    }
                     let _ = app.emit("rhythm:attack", payload);
                 }
                 Ok(AudioEvent::Step(payload)) => {
+                    if let Ok(mut rec) = diagnostics.lock() {
+                        rec.push_step(payload.clone());
+                    }
                     let _ = app.emit("rhythm:step", payload);
                 }
                 Ok(AudioEvent::Pitch(payload)) => {
@@ -984,6 +1105,16 @@ fn spawn_event_dispatcher(
                 Ok(AudioEvent::LoopbackArrive(t)) => {
                     if let Ok(mut lb) = loopback.lock() {
                         lb.arrivals.push(t);
+                    }
+                }
+                Ok(AudioEvent::DiagAudio(chunk)) => {
+                    if let Ok(mut rec) = diagnostics.lock() {
+                        rec.push_audio_chunk(&chunk);
+                    }
+                }
+                Ok(AudioEvent::DiagTrace(point)) => {
+                    if let Ok(mut rec) = diagnostics.lock() {
+                        rec.push_trace(point);
                     }
                 }
                 Err(crossbeam_channel::RecvTimeoutError::Timeout) => continue,

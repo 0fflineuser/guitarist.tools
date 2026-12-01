@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   computeDebounceSec,
+  computeMatchWindows,
   computeTimingStats,
   getBarPhase,
   getRhythmPattern,
@@ -60,6 +61,29 @@ describe('rhythm pattern grid and timing grader', () => {
     expect(stats.onGridPercent).toBe(67);
     expect(stats.bestStreak).toBe(2);
     expect(stats.currentStreak).toBe(0);
+  });
+
+  it('should prevent late gallop hits at 45 BPM from stealing upcoming slots and causing cascading misses', () => {
+    const slotSec = 60 / 45 / 4; // 0.3333s
+    const targets: ScheduledTarget[] = [
+      { id: 1, barIndex: 0, slotInBar: 2, audioTime: 2 * slotSec },
+      { id: 2, barIndex: 0, slotInBar: 3, audioTime: 3 * slotSec },
+      { id: 3, barIndex: 0, slotInBar: 4, audioTime: 4 * slotSec },
+    ];
+    const consumed = new Set<number>();
+    const { maxLateSec, maxEarlySec } = computeMatchWindows(45);
+
+    // Late '&' (+180ms), late 'a' (+120ms), late '2' (+90ms): each must match its own slot
+    const j1 = matchAttackToTarget(2 * slotSec + 0.18, targets, consumed, maxLateSec, maxEarlySec);
+    expect(j1?.slotInBar).toBe(2);
+    consumed.add(j1!.targetId);
+
+    const j2 = matchAttackToTarget(3 * slotSec + 0.12, targets, consumed, maxLateSec, maxEarlySec);
+    expect(j2?.slotInBar).toBe(3);
+    consumed.add(j2!.targetId);
+
+    const j3 = matchAttackToTarget(4 * slotSec + 0.09, targets, consumed, maxLateSec, maxEarlySec);
+    expect(j3?.slotInBar).toBe(4);
   });
 
   it('should scale debounce below 16th-note spacing for fast gallop tempos', () => {

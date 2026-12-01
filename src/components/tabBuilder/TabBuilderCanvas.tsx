@@ -26,18 +26,24 @@ import {
 import styles from './TabBuilder.module.css';
 
 const DRAG_THRESHOLD_PX = 6;
-const BUILDER_PX_PER_BEAT = 108;
-const BUILDER_MIN_MEASURE_PX = 216;
-const BUILDER_MIN_STEP_PX = 26;
+const BUILDER_MIN_PX_PER_BEAT = 42;
+const BUILDER_MIN_MEASURE_PX = 148;
+const BUILDER_MIN_STEP_PX = 14;
 
-/** Computes a fixed, non-responsive pixel width for a measure so resizing the window never stretches tabs. */
-function getFixedMeasureWidthPx(bar: TabBar): number {
+/** Minimum readable width in px before horizontal scroll activates on narrow viewports. */
+function getMinBuilderMeasureWidthPx(bar: TabBar): number {
   const beats = bar.beats ?? 4;
   return Math.max(
     BUILDER_MIN_MEASURE_PX,
-    Math.round(beats * BUILDER_PX_PER_BEAT),
+    Math.round(beats * BUILDER_MIN_PX_PER_BEAT),
     bar.stepsPerBar * BUILDER_MIN_STEP_PX,
   );
+}
+
+/** Proportional grid track weight so measures fill available width cleanly without unnecessary scrollbars. */
+function getBuilderMeasureWeight(bar: TabBar): number {
+  const beats = bar.beats ?? 4;
+  return Math.max(beats, Math.round(bar.stepsPerBar / 3));
 }
 
 interface CachedBarBox {
@@ -454,11 +460,19 @@ export function TabBuilderCanvas({
               <div className={styles.clefFooterSpacer} />
             </div>
 
-            {/* Measures in System (fixed pixel widths — never stretch on window resize) */}
+            {/* Measures in System (responsive fit without unnecessary horizontal scrollbar) */}
             <div
               className={styles.systemMeasures}
               style={{
-                gridTemplateColumns: sysBars.map((b) => `${getFixedMeasureWidthPx(b)}px`).join(' '),
+                gridTemplateColumns: [
+                  ...sysBars.map(
+                    (b) => `minmax(${getMinBuilderMeasureWidthPx(b)}px, ${getBuilderMeasureWeight(b)}fr)`,
+                  ),
+                  ...Array.from(
+                    { length: Math.max(0, barsPerSystem - sysBars.length) },
+                    () => 'minmax(0, 4fr)',
+                  ),
+                ].join(' '),
               }}
             >
               {sysBars.map((bar) => {

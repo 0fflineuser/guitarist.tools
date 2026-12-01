@@ -3,6 +3,8 @@
 <plist version="1.0">
 <dict>
   <key>NSMicrophoneUsageDescription</key>
-  <string>Guitarist Tools reads low-latency CoreAudio input from your guitar interface (e.g. Fractal AM4) for rhythm sync and tuning.</string>
+  <string>Guitarist Tools reads low-latency audio input from your guitar interface (e.g. Fractal AM4) for rhythm sync, tuning, and recording guitar play-along videos.</string>
+  <key>NSCameraUsageDescription</key>
+  <string>Guitarist Tools uses your camera so you can preview and record videos of yourself playing guitar along with extracted tracks.</string>
 </dict>
 </plist>
