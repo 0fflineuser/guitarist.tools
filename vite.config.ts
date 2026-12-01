@@ -4,6 +4,12 @@ import react from '@vitejs/plugin-react';
 export default defineConfig({
   base: './',
   plugins: [react()],
+  worker: {
+    // AudioWorklets load via `audioWorklet.addModule()` as ES modules; using 'es'
+    // prevents Vite from rewriting `import.meta.url` to `self.location.href`
+    // (which does not exist in AudioWorkletGlobalScope).
+    format: 'es',
+  },
   optimizeDeps: {
     // Pre-bundle dependencies imported behind React.lazy() routes upfront so
     // first-time navigation to Exercises, Tabs, Tools, Tab Builder, or Rig

@@ -3,8 +3,20 @@ import namWasmUrl from '@opendaw/nam-wasm/nam.wasm?url';
 import type { NamConfig } from '../domain/pedalboard';
 import { loadNamModelJson } from './namLibraryDb';
 
-const registeredContexts = new WeakSet<AudioContext>();
+const moduleLoadPromises = new WeakMap<AudioContext, Promise<void>>();
 let cachedWasmBytesPromise: Promise<ArrayBuffer> | null = null;
+
+function ensureNamWorkletModule(ctx: AudioContext): Promise<void> {
+  const existing = moduleLoadPromises.get(ctx);
+  if (existing) return existing;
+
+  const loadPromise = ctx.audioWorklet.addModule(namWorkletUrl).catch((err) => {
+    moduleLoadPromises.delete(ctx);
+    throw err;
+  });
+  moduleLoadPromises.set(ctx, loadPromise);
+  return loadPromise;
+}
 
 function fetchNamWasmBinary(): Promise<ArrayBuffer> {
   if (!cachedWasmBytesPromise) {
@@ -115,10 +127,7 @@ export class NamNodeController {
       try {
         this.onStatusChange?.({ state: 'loading', message: 'Initializing Neural Amp Modeler WASM…' });
         const wasmBytes = await fetchNamWasmBinary();
-        if (!registeredContexts.has(this.ctx)) {
-          await this.ctx.audioWorklet.addModule(namWorkletUrl);
-          registeredContexts.add(this.ctx);
-        }
+        await ensureNamWorkletModule(this.ctx);
         if (this.isDisposed) return;
 
         const node = new AudioWorkletNode(this.ctx, 'nam-audio-processor', {

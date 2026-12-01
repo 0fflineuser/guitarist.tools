@@ -1,3 +1,4 @@
+import './namWorkletPolyfill';
 import { createNamModule, NamWasmModule } from '@opendaw/nam-wasm';
 
 // Minimal ambient declarations for the AudioWorkletGlobalScope
@@ -70,21 +71,8 @@ class NamAudioWorkletProcessor extends AudioWorkletProcessor {
 
   private async initWasm(wasmBinary?: ArrayBuffer): Promise<void> {
     try {
-      // AudioWorkletGlobalScope omits URL and may omit TextDecoder on some engines;
-      // passing `locateFile` bypasses Emscripten's `new URL('nam.wasm', import.meta.url)`
+      // Passing `locateFile` bypasses Emscripten's `new URL('nam.wasm', import.meta.url)`
       // so our pre-fetched `wasmBinary` instantiates directly with zero network/URL calls.
-      const g = globalThis as Record<string, unknown>;
-      if (typeof g.TextDecoder === 'undefined') {
-        g.TextDecoder = class MinimalUtf8Decoder {
-          decode(bytes?: Uint8Array): string {
-            if (!bytes) return '';
-            let out = '';
-            for (let i = 0; i < bytes.length; i++) out += String.fromCharCode(bytes[i]!);
-            return out;
-          }
-        };
-      }
-
       const emModule = await createNamModule({
         ...(wasmBinary ? { wasmBinary } : {}),
         locateFile: (file: string) => file,

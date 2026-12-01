@@ -1,4 +1,4 @@
-name: Release Desktop Binaries & Deploy Pages
+name: Release Desktop Binaries
 
 on:
   push:
@@ -13,8 +13,6 @@ on:
 
 permissions:
   contents: write
-  pages: write
-  id-token: write
 
 concurrency:
   group: "release-${{ github.ref }}"
@@ -54,32 +52,6 @@ jobs:
 
       - name: Lint, typecheck, test, and build web app
         run: npm run lint && npm run test && npm run build
-
-  deploy-pages:
-    name: Deploy GitHub Pages
-    needs: verify
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: 'npm'
-
-      - run: npm ci
-      - run: npm run build
-
-      - uses: actions/configure-pages@v5
-      - uses: actions/upload-pages-artifact@v3
-        with:
-          path: './dist'
-
-      - id: deployment
-        uses: actions/deploy-pages@v4
 
   build-desktop:
     name: Build Desktop (${{ matrix.label }})
