@@ -1,0 +1,54 @@
+import { useEffect, useState, type RefObject } from 'react';
+
+function getScrollParent(node: Element | null): Element | null {
+  if (!node || node === document.body || node === document.documentElement) {
+    return null;
+  }
+  if (node.scrollHeight > node.clientHeight || node.scrollWidth > node.clientWidth) {
+    const overflow = getComputedStyle(node).overflowY;
+    if (overflow !== 'visible' && overflow !== 'clip') {
+      return node;
+    }
+  }
+  return getScrollParent(node.parentElement);
+}
+
+/**
+ * Progressive fallback for CSS `@container scroll-state(stuck: top)` on engines
+ * without scroll-state container queries (e.g. Safari / macOS WKWebView & Firefox).
+ */
+export function useStickyStuckState(stickyHostRef: RefObject<HTMLElement | null>): boolean {
+  const [isStuck, setIsStuck] = useState(false);
+
+  useEffect(() => {
+    const host = stickyHostRef.current;
+    if (!host || typeof IntersectionObserver === 'undefined') return;
+
+    const supportsScrollState =
+      typeof CSS !== 'undefined' &&
+      typeof CSS.supports === 'function' &&
+      CSS.supports('container-type: scroll-state');
+    if (supportsScrollState) return;
+
+    const root = getScrollParent(host.parentElement);
+    const topOffset = parseFloat(getComputedStyle(host).top) || 0;
+
+    const observer = new IntersectionObserver(
+      ([entry]) => {
+        if (!entry) return;
+        const rootTop = entry.rootBounds?.top ?? 0;
+        setIsStuck(entry.intersectionRatio < 1 && entry.boundingClientRect.top <= rootTop + topOffset + 1);
+      },
+      {
+        root,
+        threshold: [1],
+        rootMargin: `-${topOffset + 1}px 0px 0px 0px`,
+      },
+    );
+
+    observer.observe(host);
+    return () => observer.disconnect();
+  }, [stickyHostRef]);
+
+  return isStuck;
+}

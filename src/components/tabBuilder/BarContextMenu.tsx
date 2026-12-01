@@ -14,6 +14,7 @@ interface BarContextMenuProps {
   canPaste: boolean;
   canDelete: boolean;
   onClose: () => void;
+  onInsertAfter: (barIndex: number) => void;
   onDuplicate: (barIndex: number) => void;
   onCopy: (barIndex: number) => void;
   onPasteAfter: (barIndex: number) => void;
@@ -32,6 +33,7 @@ export function BarContextMenu({
   canPaste,
   canDelete,
   onClose,
+  onInsertAfter,
   onDuplicate,
   onCopy,
   onPasteAfter,
@@ -175,6 +177,18 @@ export function BarContextMenu({
           {...({ focusgroup: 'menu nomemory' } as Record<string, string>)}
         >
           <div className={`${styles.barContextHeader} mono-tabular`}>Bar {barNumber}</div>
+
+          <button
+            type="button"
+            className={styles.barContextItem}
+            onPointerMove={(e) => e.currentTarget.focus({ preventScroll: true })}
+            onClick={() => runAction(onInsertAfter)}
+          >
+            <span className="material-symbols-outlined" aria-hidden="true">
+              add
+            </span>
+            <span>Insert Bar After</span>
+          </button>
 
           <button
             type="button"

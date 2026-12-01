@@ -1,15 +1,13 @@
 import type { TabBar } from './tabModel';
 
-export const COMPACT_CLEF_FIRST_WIDTH_PX = 44;
-export const COMPACT_CLEF_REST_WIDTH_PX = 26;
+export const COMPACT_CLEF_WIDTH_PX = 36;
 export const DEFAULT_SHEET_WIDTH_PX = 1040;
 
-const COMPACT_BAR_PADDING_PX = 10;
-const COMPACT_EMPTY_BAR_WIDTH_PX = 96;
-const COMPACT_SPARSE_BAR_WIDTH_PX = 116;
-const COMPACT_EIGHTH_STEP_PX = 18;
-const COMPACT_SIXTEENTH_STEP_PX = 14.5;
-const COMPACT_DOUBLE_DIGIT_SIXTEENTH_STEP_PX = 16;
+const COMPACT_BAR_PADDING_PX = 8;
+const COMPACT_EIGHTH_STEP_PX = 17.5;
+const COMPACT_DOUBLE_DIGIT_EIGHTH_STEP_PX = 19;
+const COMPACT_SIXTEENTH_STEP_PX = 11.5;
+const COMPACT_DOUBLE_DIGIT_SIXTEENTH_STEP_PX = 13.5;
 
 export interface PackedTabSystem {
   readonly bars: readonly TabBar[];
@@ -20,50 +18,60 @@ export interface PackedTabSystem {
 }
 
 /**
- * Computes a tight, fixed pixel width for one measure based strictly on its own step grid
- * and note density — never stretching to fill remaining horizontal space.
+ * Computes one uniform fixed pixel width shared by every measure in a tab sheet
+ * so all barlines align vertically with zero gaps or uneven widths.
  */
-export function computeCompactMeasureWidthPx(bar: TabBar, zoom = 1): number {
+export function computeUniformMeasureWidthPx(
+  bars: readonly TabBar[],
+  zoom = 1,
+): number {
   const safeZoom = Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
-  const steps = Math.max(1, bar.columns.length || bar.stepsPerBar || 8);
-  const beats = bar.beats ?? 4;
+  if (bars.length === 0) {
+    return Math.round(148 * safeZoom);
+  }
 
-  let activeColumns = 0;
+  let maxSteps = 8;
+  let hasSixteenthGrid = false;
+  let hasWideFretOnSixteenth = false;
   let hasWideFret = false;
-  for (let i = 0; i < bar.columns.length; i += 1) {
-    const col = bar.columns[i]!;
-    if (col.notes.length === 0) continue;
-    activeColumns += 1;
-    for (let j = 0; j < col.notes.length; j += 1) {
-      const note = col.notes[j]!;
-      if (note.fret >= 10 || note.tied) {
-        hasWideFret = true;
+
+  for (let i = 0; i < bars.length; i += 1) {
+    const bar = bars[i]!;
+    const steps = Math.max(1, bar.columns.length || bar.stepsPerBar || 8);
+    const beats = bar.beats ?? 4;
+    if (steps > maxSteps) maxSteps = steps;
+    const isSixteenthBar = steps > Math.max(8, beats * 2);
+    if (isSixteenthBar) hasSixteenthGrid = true;
+
+    for (let c = 0; c < bar.columns.length; c += 1) {
+      const notes = bar.columns[c]!.notes;
+      for (let n = 0; n < notes.length; n += 1) {
+        const note = notes[n]!;
+        if (note.fret >= 10 || note.tied) {
+          hasWideFret = true;
+          if (isSixteenthBar) hasWideFretOnSixteenth = true;
+        }
       }
     }
   }
 
   let baseWidth: number;
-  if (activeColumns === 0) {
-    baseWidth = Math.max(76, Math.round((COMPACT_EMPTY_BAR_WIDTH_PX * beats) / 4));
-  } else if (activeColumns <= 2 && steps <= 8) {
-    baseWidth = Math.max(88, Math.round((COMPACT_SPARSE_BAR_WIDTH_PX * beats) / 4));
-  } else if (steps > Math.max(8, beats * 2)) {
-    const stepPx = hasWideFret
+  if (hasSixteenthGrid) {
+    const stepPx = hasWideFretOnSixteenth
       ? COMPACT_DOUBLE_DIGIT_SIXTEENTH_STEP_PX
       : COMPACT_SIXTEENTH_STEP_PX;
-    baseWidth = Math.round(steps * stepPx + COMPACT_BAR_PADDING_PX);
+    baseWidth = Math.round(Math.min(maxSteps, 16) * stepPx + COMPACT_BAR_PADDING_PX);
+    if (maxSteps > 16) {
+      baseWidth = Math.round(maxSteps * stepPx + COMPACT_BAR_PADDING_PX);
+    }
   } else {
-    const stepPx = hasWideFret ? COMPACT_EIGHTH_STEP_PX + 1.5 : COMPACT_EIGHTH_STEP_PX;
-    baseWidth = Math.round(steps * stepPx + COMPACT_BAR_PADDING_PX);
+    const stepPx = hasWideFret
+      ? COMPACT_DOUBLE_DIGIT_EIGHTH_STEP_PX
+      : COMPACT_EIGHTH_STEP_PX;
+    baseWidth = Math.round(maxSteps * stepPx + COMPACT_BAR_PADDING_PX);
   }
 
-  // Reserve enough width when a bar has a printed section header (e.g. "Chorus", "Solo")
-  if (bar.section && bar.section.trim().length > 0) {
-    const labelMin = Math.min(180, 44 + bar.section.trim().length * 7);
-    baseWidth = Math.max(baseWidth, labelMin);
-  }
-
-  return Math.max(72, Math.round(baseWidth * safeZoom));
+  return Math.max(132, Math.round(baseWidth * safeZoom));
 }
 
 function systemHasArticulations(bars: readonly TabBar[]): boolean {
@@ -83,8 +91,8 @@ function systemHasArticulations(bars: readonly TabBar[]): boolean {
 }
 
 /**
- * Greedily packs fixed-size measures left-to-right into system lines that fit `containerWidthPx`.
- * Wider viewports naturally fit more bars per line without stretching any individual bar or note.
+ * Packs uniform fixed-size measures into aligned system lines that fit `containerWidthPx`.
+ * Wider viewports add more measures per line without stretching any individual measure or note.
  */
 export function packBarsIntoFixedSystems(
   bars: readonly TabBar[],
@@ -94,47 +102,26 @@ export function packBarsIntoFixedSystems(
   if (bars.length === 0) return [];
 
   const safeZoom = Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
-  const clefFirst = Math.round(COMPACT_CLEF_FIRST_WIDTH_PX * safeZoom);
-  const clefRest = Math.round(COMPACT_CLEF_REST_WIDTH_PX * safeZoom);
-  const maxRowWidth = Math.max(
-    clefFirst + 120,
+  const clefWidth = Math.round(COMPACT_CLEF_WIDTH_PX * safeZoom);
+  const measureWidth = computeUniformMeasureWidthPx(bars, safeZoom);
+  const availableWidth =
     Number.isFinite(containerWidthPx) && containerWidthPx > 0
       ? containerWidthPx
-      : DEFAULT_SHEET_WIDTH_PX,
-  );
+      : DEFAULT_SHEET_WIDTH_PX;
+  const barsPerSystem = Math.max(1, Math.floor((availableWidth - clefWidth) / measureWidth));
 
   const systems: PackedTabSystem[] = [];
-  let currentBars: TabBar[] = [];
-  let currentWidths: number[] = [];
-  let currentStartOffset = 0;
-  let usedWidth = clefFirst;
-
-  const flush = () => {
-    if (currentBars.length === 0) return;
+  for (let start = 0; start < bars.length; start += barsPerSystem) {
+    const slice = bars.slice(start, start + barsPerSystem);
+    const barWidths = slice.map(() => measureWidth);
     systems.push({
-      bars: currentBars,
-      barWidths: currentWidths,
-      startOffset: currentStartOffset,
-      hasArticulations: systemHasArticulations(currentBars),
-      gridTemplateColumns: currentWidths.map((w) => `${w}px`).join(' '),
+      bars: slice,
+      barWidths,
+      startOffset: start,
+      hasArticulations: systemHasArticulations(slice),
+      gridTemplateColumns: barWidths.map((w) => `${w}px`).join(' '),
     });
-  };
-
-  for (let i = 0; i < bars.length; i += 1) {
-    const bar = bars[i]!;
-    const barWidth = computeCompactMeasureWidthPx(bar, safeZoom);
-    if (currentBars.length > 0 && usedWidth + barWidth > maxRowWidth) {
-      flush();
-      currentBars = [];
-      currentWidths = [];
-      currentStartOffset = i;
-      usedWidth = clefRest;
-    }
-    currentBars.push(bar);
-    currentWidths.push(barWidth);
-    usedWidth += barWidth;
   }
 
-  flush();
   return systems;
 }

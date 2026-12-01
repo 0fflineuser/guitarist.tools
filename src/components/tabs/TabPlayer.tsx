@@ -26,6 +26,7 @@ import {
 import { getRuntimeCapabilities } from '../../audio/runtimeCapabilities';
 import { useLivePitch } from '../../state/useLivePitch';
 import { usePractice } from '../../state/store';
+import { useStickyStuckState } from '../../utils/useStickyStuckState';
 import { Badge, Button, Card, ModalDialog } from '../ui/Primitives';
 import { RigPresetPicker } from '../rig/RigPresetPicker';
 import { MetronomePopoverControl } from './MetronomePopoverControl';
@@ -57,6 +58,8 @@ export function TabPlayer({
   const { data, setPedalboard, setCountInEnabled } = usePractice();
   const { inputShortLabel } = getRuntimeCapabilities();
   const engineRef = useRef<TabPlaybackEngine | null>(null);
+  const stickyHostRef = useRef<HTMLDivElement | null>(null);
+  const isControlsStuck = useStickyStuckState(stickyHostRef);
 
   const [isPlaying, setIsPlaying] = useState(false);
   const [speedRatio, setSpeedRatio] = useState(1.0);
@@ -303,7 +306,10 @@ export function TabPlayer({
 
   return (
     <div className={styles.player}>
-      <div className={styles.stickyControlsHost}>
+      <div
+        ref={stickyHostRef}
+        className={`${styles.stickyControlsHost} ${isControlsStuck ? styles.stickyControlsHostStuck : ''}`}
+      >
         <Card className={styles.controlsCard}>
           <div className={styles.transportRow}>
             <div className={styles.leftTransport}>

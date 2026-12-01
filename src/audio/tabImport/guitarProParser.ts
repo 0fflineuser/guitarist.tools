@@ -144,13 +144,19 @@ export function parseGpifXml(gpifXml: string): NativeTabParseResult {
     }
   }
 
-  // Build lookup tables for Rhythms, Notes, Beats, Voices, Bars (matching top-level id="..." definitions directly)
+  // Build lookup tables for Rhythms (including tuplets), Notes, Beats, Voices, Bars
   const rhythmMap = new Map<string, number>();
   for (const r of allTagMatches(gpifXml, 'Rhythm')) {
     const id = getAttr(r.attrs, 'id');
     const noteVal = firstTag(r.body, 'NoteValue') ?? 'Eighth';
     let sixteenths = RHYTHM_SIXTEENTHS[noteVal] ?? 2;
     if (/<AugmentationDot\b/i.test(r.body)) sixteenths *= 1.5;
+    const tupletM = /<PrimaryTuplet\b([^>]*)/i.exec(r.body);
+    if (tupletM) {
+      const num = Number(getAttr(tupletM[1]!, 'num') ?? '0');
+      const den = Number(getAttr(tupletM[1]!, 'den') ?? '0');
+      if (num > 0 && den > 0) sixteenths *= den / num;
+    }
     if (id) rhythmMap.set(id, sixteenths);
   }
 
@@ -244,14 +250,26 @@ export function parseGpifXml(gpifXml: string): NativeTabParseResult {
     }
 
     const total16 = Math.max(4, curBeats * 4);
-    const stepsPerBeat = needs32 ? 8 : needs16 ? 4 : 2;
-    const steps = Math.min(48, curBeats * stepsPerBeat);
+    const hasTuplets = events.some((ev) => Math.abs(ev.dur16 * 4 - Math.round(ev.dur16 * 4)) > 1e-3);
+    const stepsPerBeat = hasTuplets ? 12 : needs32 ? 8 : needs16 ? 4 : 2;
+    const steps = Math.min(64, curBeats * stepsPerBeat);
     const notesOut: StructuredBarNoteInput[] = [];
-    for (const ev of events) {
+    const seenKeys = new Set<string>();
+    for (let ei = 0; ei < events.length; ei++) {
+      const ev = events[ei]!;
       const t = Math.max(0, Math.min(steps - 1, Math.round((ev.pos16 / total16) * steps)));
       const d = Math.max(1, Math.min(steps - t, Math.round((ev.dur16 / total16) * steps)));
       for (const nt of ev.notes) {
-        const k = nt.k ?? (ev.isPm && !nt.tied ? 'pm' : undefined);
+        const dedupKey = `${t}:${nt.s}:${nt.f}`;
+        if (seenKeys.has(dedupKey)) continue;
+        seenKeys.add(dedupKey);
+        let k = nt.k ?? (ev.isPm && !nt.tied ? 'pm' : undefined);
+        // Distinguish pull-off vs hammer-on by comparing against next note on the same string
+        if (k === 'h') {
+          const nextEv = events.slice(ei + 1).find((e2) => e2.notes.some((n2) => n2.s === nt.s));
+          const nextNote = nextEv?.notes.find((n2) => n2.s === nt.s);
+          if (nextNote && nextNote.f < nt.f) k = 'p';
+        }
         notesOut.push({
           s: nt.s,
           f: nt.f,

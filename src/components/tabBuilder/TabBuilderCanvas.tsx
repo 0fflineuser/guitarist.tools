@@ -20,7 +20,6 @@ import {
   DEFAULT_SHEET_WIDTH_PX,
   packBarsIntoFixedSystems,
 } from '../../domain/tabSheetLayout';
-import type { TabLoopRange } from '../../audio/guitarSynth';
 import {
   isStepInSelection,
   normalizeSelectionRange,
@@ -204,18 +203,74 @@ const BuilderRhythmSvg = memo(function BuilderRhythmSvg({
   );
 });
 
+interface InlineBarLabelInputProps {
+  barNumber: number;
+  initialValue: string;
+  onCommit: (nextLabel: string) => void;
+  onCancel: () => void;
+}
+
+function InlineBarLabelInput({
+  barNumber,
+  initialValue,
+  onCommit,
+  onCancel,
+}: InlineBarLabelInputProps) {
+  const [draft, setDraft] = useState(initialValue);
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  const cancelledRef = useRef(false);
+
+  useEffect(() => {
+    const input = inputRef.current;
+    if (!input) return;
+    input.focus();
+    input.select();
+  }, []);
+
+  return (
+    <input
+      ref={inputRef}
+      type="text"
+      className={styles.inlineLabelInput}
+      value={draft}
+      placeholder="Section label…"
+      aria-label={`Bar ${barNumber} label`}
+      onChange={(e) => setDraft(e.target.value)}
+      onPointerDown={(e) => e.stopPropagation()}
+      onClick={(e) => e.stopPropagation()}
+      onKeyDown={(e) => {
+        e.stopPropagation();
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          onCommit(draft.trim());
+        } else if (e.key === 'Escape') {
+          e.preventDefault();
+          cancelledRef.current = true;
+          onCancel();
+        }
+      }}
+      onBlur={() => {
+        if (!cancelledRef.current) {
+          onCommit(draft.trim());
+        }
+      }}
+    />
+  );
+}
+
 interface TabBuilderCanvasProps {
   id: string;
   bars: readonly TabBar[];
   tuning?: GuitarTuningConfig;
   cursor: TabCursor;
   selection: TabSelectionRange | null;
-  loopEnabled: boolean;
-  loopRange: TabLoopRange | null;
   playCursor: { bar: number; step: number } | null;
+  editingLabelBarIndex: number | null;
   onSelectCell: (next: TabCursor, extendSelection: boolean) => void;
   onSelectionChange: (range: TabSelectionRange | null) => void;
   onEditBarLabel: (barIndex: number) => void;
+  onCommitBarLabel: (barIndex: number, section: string) => void;
+  onCancelBarLabel: () => void;
   onBarContextMenu: (barIndex: number, x: number, y: number) => void;
   onKeyDown: (e: KeyboardEvent<HTMLDivElement>) => void;
 }
@@ -231,12 +286,13 @@ export function TabBuilderCanvas({
   tuning = DEFAULT_GUITAR_TUNING_CONFIG,
   cursor,
   selection,
-  loopEnabled,
-  loopRange,
   playCursor,
+  editingLabelBarIndex,
   onSelectCell,
   onSelectionChange,
   onEditBarLabel,
+  onCommitBarLabel,
+  onCancelBarLabel,
   onBarContextMenu,
   onKeyDown,
 }: TabBuilderCanvasProps) {
@@ -514,7 +570,21 @@ export function TabBuilderCanvas({
                         {bar.barNumber ?? bar.index + 1}
                       </span>
 
-                      {bar.section ? (
+                      {editingLabelBarIndex === bar.index ? (
+                        <InlineBarLabelInput
+                          key={`label-edit-${bar.index}`}
+                          barNumber={bar.barNumber ?? bar.index + 1}
+                          initialValue={bar.section ?? ''}
+                          onCommit={(nextSection) => {
+                            onCommitBarLabel(bar.index, nextSection);
+                            surfaceRef.current?.focus({ preventScroll: true });
+                          }}
+                          onCancel={() => {
+                            onCancelBarLabel();
+                            surfaceRef.current?.focus({ preventScroll: true });
+                          }}
+                        />
+                      ) : bar.section ? (
                         <button
                           type="button"
                           tabIndex={-1}
@@ -587,15 +657,12 @@ export function TabBuilderCanvas({
                             playCursor?.bar === bar.index && playCursor?.step === col.stepInBar;
                           const isBeatStart = col.stepInBar > 0 && col.stepInBar % beatSteps === 0;
                           const isInRange = isStepInSelection(bar.index, col.stepInBar, selection);
-                          const isInLoop =
-                            loopEnabled && isStepInSelection(bar.index, col.stepInBar, loopRange);
                           return (
                             <div
                               key={col.id}
                               className={[
                                 styles.colLane,
                                 isBeatStart ? styles.colBeatGuide : '',
-                                isInLoop ? styles.colLoopRegion : '',
                                 isInRange ? styles.colSelected : '',
                                 isPlayingCol ? styles.colPlaying : '',
                               ]
