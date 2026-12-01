@@ -1,6 +1,10 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import type { AvailableSongOption } from '../../audio/geminiRoutinePlanner';
+import {
+  summarizeRoutineBlocks,
+  type AvailableSongOption,
+  type RoutineChatTurn,
+} from '../../audio/geminiRoutinePlanner';
 import { installLocalWhisperRuntime } from '../../audio/localWhisperStt';
 import {
   DEFAULT_OLLAMA_BASE_URL,
@@ -98,6 +102,7 @@ export function InlineVoiceBuilderBar({
   const [ollamaStatus, setOllamaStatus] = useState<OllamaStatus | null>(null);
   const [setupBusyLabel, setSetupBusyLabel] = useState<string | null>(null);
   const [manualText, setManualText] = useState('');
+  const [conversationHistory, setConversationHistory] = useState<RoutineChatTurn[]>([]);
   const [isSyncing, setIsSyncing] = useState(false);
   const [syncElapsedSec, setSyncElapsedSec] = useState(0);
   const [syncError, setSyncError] = useState<string | null>(null);
@@ -106,6 +111,8 @@ export function InlineVoiceBuilderBar({
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 
   const snapshotRef = useRef<Pick<Workout, 'name' | 'blocks'> | null>(null);
+  const conversationHistoryRef = useRef<readonly RoutineChatTurn[]>([]);
+  const prevWorkoutIdRef = useRef(activeWorkout.id);
   const lastPlannedTextRef = useRef('');
   const inFlightRef = useRef(false);
   const syncAbortRef = useRef<AbortController | null>(null);
@@ -132,7 +139,19 @@ export function InlineVoiceBuilderBar({
     liveTextRef.current = voice.liveTranscript;
     isRecordingRef.current = voice.isRecording;
     ollamaStatusRef.current = ollamaStatus;
+    conversationHistoryRef.current = conversationHistory;
   });
+
+  // Reset conversational context cleanly when the user switches to a different routine
+  useEffect(() => {
+    if (prevWorkoutIdRef.current === activeWorkout.id) return;
+    prevWorkoutIdRef.current = activeWorkout.id;
+    conversationHistoryRef.current = [];
+    setConversationHistory([]);
+    setManualText('');
+    setLastSyncedLabel('');
+    setSyncError(null);
+  }, [activeWorkout.id]);
 
   useEffect(() => {
     let active = true;
@@ -228,6 +247,7 @@ export function InlineVoiceBuilderBar({
           availableSongs: songs,
           transcriptText: cleanText,
           existingWorkout: snapshotRef.current ?? { name: current.name, blocks: current.blocks },
+          conversationHistory: conversationHistoryRef.current,
           allowEmpty: !isFinal,
           signal: controller.signal,
         });
@@ -244,8 +264,21 @@ export function InlineVoiceBuilderBar({
           setLastSyncedLabel(
             `Updated ${result.workout.blocks.length} ${result.workout.blocks.length === 1 ? 'exercise' : 'exercises'} in ${secStr}s via ${result.model}.`,
           );
+          if (isFinal) {
+            const nextTurn: RoutineChatTurn = {
+              user: result.transcript || cleanText,
+              assistantSummary: summarizeRoutineBlocks(result.workout.blocks),
+            };
+            setConversationHistory((prev) => {
+              const next = [...prev.slice(-7), nextTurn];
+              conversationHistoryRef.current = next;
+              return next;
+            });
+          }
         }
-        if (!isRecordingRef.current) {
+        if (isFinal && !isRecordingRef.current) {
+          setManualText('');
+        } else if (!isRecordingRef.current) {
           setManualText(cleanText);
         }
       } catch (err) {
@@ -293,9 +326,21 @@ export function InlineVoiceBuilderBar({
     const { transcript } = await voice.stopRecording();
     const finalTranscript = transcript.trim();
     if (finalTranscript) {
-      setManualText(finalTranscript);
-      if (finalTranscript !== lastPlannedTextRef.current || activeWorkout.blocks.length === 0) {
+      const latestBlocks = latestPropsRef.current.activeWorkout.blocks;
+      if (finalTranscript !== lastPlannedTextRef.current || latestBlocks.length === 0) {
+        setManualText(finalTranscript);
         await runOllamaSync(finalTranscript, true);
+      } else {
+        const completedTurn: RoutineChatTurn = {
+          user: finalTranscript,
+          assistantSummary: summarizeRoutineBlocks(latestBlocks),
+        };
+        setConversationHistory((prev) => {
+          const next = [...prev.slice(-7), completedTurn];
+          conversationHistoryRef.current = next;
+          return next;
+        });
+        setManualText('');
       }
     }
     snapshotRef.current = null;
@@ -349,7 +394,7 @@ export function InlineVoiceBuilderBar({
     : needsPullModel
       ? `Click Pull ${preferredModel} above (one-time download) to translate speech into routines offline.`
       : hasExistingBlocks
-        ? 'Tip: Say or type edits like “make galloping 145 BPM”, “add 15m of The Trooper”, or “remove bending”.'
+        ? 'Tip: Follow up naturally — e.g. “instead of bending, do unison bend”, “make #1 20m”, or “play the solo of The Trooper”.'
         : 'Tip: Mention durations, CAGED heatmap/shapes, galloping, legato, bending, or a song from Songs.';
 
   return (

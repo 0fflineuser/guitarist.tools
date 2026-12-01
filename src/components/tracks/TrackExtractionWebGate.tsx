@@ -75,11 +75,11 @@ export function TrackExtractionWebGate() {
             </span>
             <span>Download Desktop App (macOS / Windows / Linux)</span>
           </a>
-          <Link to="/tab-builder" className={styles.browseLabel} style={{ marginBlockStart: 0 }}>
+          <Link to="/tabs" className={styles.browseLabel} style={{ marginBlockStart: 0 }}>
             <span className="material-symbols-outlined" aria-hidden="true">
               queue_music
             </span>
-            <span>Open Tab Builder (Available on Web)</span>
+            <span>Open Tabs (Available on Web)</span>
           </Link>
         </div>
       </Card>

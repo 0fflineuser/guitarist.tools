@@ -1,8 +1,6 @@
 import type { PracticeData, SongProgressState } from '../domain/types';
 import { SONG_LADDER } from '../data/songs';
 import { createDefaultCustomWorkouts } from '../data/presets';
-import { createStarterTabSongs, type UploadedTabSong } from '../domain/tabModel';
-import { getVerifiedTabUpgradeForTitle, VERIFIED_TAB_REVISION } from '../data/verifiedTabs';
 import {
   createDefaultNamConfig,
   createDefaultPedalboard,
@@ -21,41 +19,6 @@ export const DEFAULT_LOCAL_AI_PREFS = {
   ollamaBaseUrl: 'http://127.0.0.1:11434',
   ollamaModel: 'qwen3:4b',
 } as const;
-
-export function repairExistingTabSongs(songs: UploadedTabSong[]): {
-  songs: UploadedTabSong[];
-  changed: boolean;
-} {
-  let anyChanged = false;
-  const nextSongs = songs.map((song) => {
-    const songUpgrade = getVerifiedTabUpgradeForTitle(song.title);
-    let songChanged = false;
-    const nextTracks = song.tracks.map((track) => {
-      if (track.verifiedRevision === VERIFIED_TAB_REVISION) return track;
-      const upgrade =
-        songUpgrade ??
-        getVerifiedTabUpgradeForTitle(`${song.title} ${track.name} ${track.sourceFileName ?? ''}`);
-      if (!upgrade) return track;
-      songChanged = true;
-      anyChanged = true;
-      return {
-        ...track,
-        bpm: upgrade.bpm,
-        bars: upgrade.bars,
-        rawAscii: upgrade.rawAscii,
-        verifiedRevision: VERIFIED_TAB_REVISION,
-      };
-    });
-    if (!songChanged) return song;
-    return {
-      ...song,
-      bpm: songUpgrade?.bpm ?? song.bpm,
-      tracks: nextTracks,
-      updatedAt: new Date().toISOString(),
-    };
-  });
-  return { songs: anyChanged ? nextSongs : songs, changed: anyChanged };
-}
 
 export function createInitialPracticeData(): PracticeData {
   const songProgress: Record<string, SongProgressState> = {};
@@ -79,7 +42,7 @@ export function createInitialPracticeData(): PracticeData {
     bpmLogs: [],
     sessions: [],
     customWorkouts: createDefaultCustomWorkouts(),
-    tabSongs: createStarterTabSongs(),
+    tabSongs: [],
     pedalboard: createDefaultPedalboard(),
     savedRigs: createDefaultSavedRigs(),
     activeRigId: 'metal-5153',
@@ -105,9 +68,7 @@ export function normalizePracticeData(parsed: Partial<PracticeData> | null | und
     customWorkouts: Array.isArray(parsed.customWorkouts) ? parsed.customWorkouts : defaults.customWorkouts,
     activeTodayWorkoutId:
       typeof parsed.activeTodayWorkoutId === 'string' ? parsed.activeTodayWorkoutId : undefined,
-    tabSongs: Array.isArray(parsed.tabSongs)
-      ? repairExistingTabSongs(parsed.tabSongs).songs
-      : defaults.tabSongs,
+    tabSongs: Array.isArray(parsed.tabSongs) ? parsed.tabSongs : defaults.tabSongs,
     savedRigs: (() => {
       if (!Array.isArray(parsed.savedRigs) || parsed.savedRigs.length === 0) {
         return defaults.savedRigs;

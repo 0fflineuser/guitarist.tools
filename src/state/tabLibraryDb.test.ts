@@ -1,0 +1,97 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createDefaultTabLibrary, setFretAtCursor } from '../domain/tabBuilder';
+import {
+  __resetTabLibraryCacheForTests,
+  loadTabLibrary,
+  saveTabLibrary,
+} from './tabLibraryDb';
+
+const writeCalls: Array<{ payload: string; resolve: () => void }> = [];
+
+vi.mock('../audio/nativeRhythmBridge', () => ({
+  isTauriRuntime: () => true,
+}));
+
+vi.mock('./desktopStorage', () => ({
+  readDesktopDocument: vi.fn(async () => null),
+  writeDesktopDocument: vi.fn(
+    (_key: string, jsonContent: string) =>
+      new Promise<void>((resolve) => {
+        writeCalls.push({ payload: jsonContent, resolve });
+      }),
+  ),
+}));
+
+describe('tabLibraryDb async sync ordering', () => {
+  beforeEach(() => {
+    writeCalls.length = 0;
+    const fakeWindow = new EventTarget() as unknown as Window & typeof globalThis;
+    vi.stubGlobal('window', fakeWindow);
+    __resetTabLibraryCacheForTests();
+  });
+
+  afterEach(() => {
+    while (writeCalls.length > 0) {
+      writeCalls.shift()?.resolve();
+    }
+    __resetTabLibraryCacheForTests();
+    vi.unstubAllGlobals();
+  });
+
+  it('never reverts UI state to a stale fret (1 -> 15 -> 1 -> 15) when rapid saves overlap', async () => {
+    const base = createDefaultTabLibrary();
+    const target = base.tabs[0]!;
+    const cursor = { barIndex: 0, stepInBar: 0, stringIndex: 1 };
+
+    const stateAfter1 = {
+      ...base,
+      tabs: base.tabs.map((t) =>
+        t.id === target.id ? { ...t, bars: setFretAtCursor(t.bars, cursor, 1, '1/8') } : t,
+      ),
+    };
+    const stateAfter15 = {
+      ...base,
+      tabs: base.tabs.map((t) =>
+        t.id === target.id ? { ...t, bars: setFretAtCursor(t.bars, cursor, 15, '1/8') } : t,
+      ),
+    };
+
+    const observedFrets: number[] = [];
+    const listener = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ state: typeof base; revision: number }>).detail;
+      const fret = detail.state.tabs[0]?.bars[0]?.columns[0]?.notes.find(
+        (n) => n.stringIndex === 1,
+      )?.fret;
+      if (typeof fret === 'number') observedFrets.push(fret);
+    };
+    window.addEventListener('gt:tab-library-updated', listener);
+
+    // Fire first save ("1") and second save ("15") before the first disk write finishes
+    const p1 = saveTabLibrary(stateAfter1);
+    const p2 = saveTabLibrary(stateAfter15);
+
+    // Only one disk write should be in flight at a time (serialized queue)
+    expect(writeCalls).toHaveLength(1);
+    // Complete first disk write ("1") — must NOT re-broadcast stale fret 1!
+    writeCalls.shift()!.resolve();
+    await new Promise((r) => setTimeout(r, 0));
+
+    // Queue should now flush the latest state ("15")
+    expect(writeCalls).toHaveLength(1);
+    const persistedLatest = JSON.parse(writeCalls[0]!.payload) as typeof base;
+    expect(
+      persistedLatest.tabs[0]?.bars[0]?.columns[0]?.notes.find((n) => n.stringIndex === 1)?.fret,
+    ).toBe(15);
+    writeCalls.shift()!.resolve();
+    await Promise.all([p1, p2]);
+
+    window.removeEventListener('gt:tab-library-updated', listener);
+
+    // Strict monotonic sequence: 1 -> 15, NEVER 1 -> 15 -> 1 -> 15!
+    expect(observedFrets).toEqual([1, 15]);
+    const loaded = await loadTabLibrary();
+    expect(
+      loaded.tabs[0]?.bars[0]?.columns[0]?.notes.find((n) => n.stringIndex === 1)?.fret,
+    ).toBe(15);
+  });
+});

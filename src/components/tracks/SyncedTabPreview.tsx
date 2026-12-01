@@ -1,6 +1,7 @@
 import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties } from 'react';
 import type { TabPos } from '../../audio/guitarSynth';
 import {
+  clampSyncedTabZoom,
   DEFAULT_SYNCED_TAB_ZOOM,
   MAX_SYNCED_TAB_ZOOM,
   MIN_SYNCED_TAB_ZOOM,
@@ -106,14 +107,16 @@ const SyncedTabSheetContent = memo(function SyncedTabSheetContent({
     [cursor.bar, cursor.step],
   );
 
+  const safeZoom = clampSyncedTabZoom(tabZoom);
+
   const viewportStyle = useMemo(
     () =>
       ({
         blockSize: expanded
           ? undefined
-          : `min(38rem, calc(26rem * ${Math.max(0.85, Math.min(1.45, tabZoom))}))`,
+          : `min(44rem, calc(29.5rem * ${Math.max(0.8, Math.min(1.5, safeZoom))}))`,
       }) as CSSProperties,
-    [expanded, tabZoom],
+    [expanded, safeZoom],
   );
 
   return (
@@ -133,7 +136,7 @@ const SyncedTabSheetContent = memo(function SyncedTabSheetContent({
           loopEnabled={false}
           loopRange={null}
           isPlaying={isPlaying}
-          zoom={tabZoom}
+          zoom={safeZoom}
           showTopMeta={false}
           autoScrollMode="container-top"
           onLoopRangeChange={NOOP_LOOP_CHANGE}
@@ -263,6 +266,7 @@ export const SyncedTabPreview = memo(function SyncedTabPreview({
     [selectedTab, activeSync, userOffsetSec, onSeekSong],
   );
 
+  const safeTabZoom = clampSyncedTabZoom(tabZoom);
   const confidencePct = activeSync ? Math.round(activeSync.confidence * 100) : null;
 
   return (
@@ -361,10 +365,10 @@ export const SyncedTabPreview = memo(function SyncedTabPreview({
               <button
                 type="button"
                 className={styles.nudgeBtn}
-                disabled={tabZoom <= MIN_SYNCED_TAB_ZOOM + 0.001}
+                disabled={safeTabZoom <= MIN_SYNCED_TAB_ZOOM + 0.001}
                 aria-label="Zoom out tabs"
                 title="Zoom out tabs (saved globally across all songs)"
-                onClick={() => onTabZoomChange(tabZoom - SYNCED_TAB_ZOOM_STEP)}
+                onClick={() => onTabZoomChange(safeTabZoom - SYNCED_TAB_ZOOM_STEP)}
               >
                 −
               </button>
@@ -374,15 +378,15 @@ export const SyncedTabPreview = memo(function SyncedTabPreview({
                 title="Reset tab zoom to 100%"
                 onClick={() => onTabZoomChange(DEFAULT_SYNCED_TAB_ZOOM)}
               >
-                <span className={styles.offsetReadout}>{Math.round(tabZoom * 100)}%</span>
+                <span className={styles.offsetReadout}>{Math.round(safeTabZoom * 100)}%</span>
               </button>
               <button
                 type="button"
                 className={styles.nudgeBtn}
-                disabled={tabZoom >= MAX_SYNCED_TAB_ZOOM - 0.001}
+                disabled={safeTabZoom >= MAX_SYNCED_TAB_ZOOM - 0.001}
                 aria-label="Zoom in tabs"
                 title="Zoom in tabs (saved globally across all songs)"
-                onClick={() => onTabZoomChange(tabZoom + SYNCED_TAB_ZOOM_STEP)}
+                onClick={() => onTabZoomChange(safeTabZoom + SYNCED_TAB_ZOOM_STEP)}
               >
                 +
               </button>
@@ -437,7 +441,7 @@ export const SyncedTabPreview = memo(function SyncedTabPreview({
           subscribeTime={subscribeTime}
           isPlaying={isPlaying}
           expanded={expanded}
-          tabZoom={tabZoom}
+          tabZoom={safeTabZoom}
           onJumpToPos={handleJumpToPos}
         />
       ) : (

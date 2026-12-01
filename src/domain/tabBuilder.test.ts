@@ -98,7 +98,7 @@ describe('tabBuilder domain operations & nested folder tree', () => {
     expect(isFolderDescendant(lib.folders, 'folder-leads', 'folder-riffs')).toBe(false);
 
     const afterDelete = deleteFolderCascade(lib, 'folder-riffs');
-    expect(afterDelete.folders.map((f) => f.id)).toEqual(['folder-leads']);
+    expect(afterDelete.folders.map((f) => f.id)).toEqual(['folder-songs', 'folder-leads']);
     expect(afterDelete.tabs.map((t) => t.id)).toEqual(['starter-tab-blues']);
   });
 

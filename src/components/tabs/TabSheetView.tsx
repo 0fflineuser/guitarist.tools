@@ -14,21 +14,22 @@ import {
 import styles from './TabPlayer.module.css';
 
 const LOOP_DRAG_THRESHOLD_PX = 6;
-const FIXED_CLEF_WIDTH_PX = 46;
-const FIXED_PX_PER_BEAT = 36;
-const FIXED_MIN_MEASURE_PX = 140;
-const FIXED_PX_PER_STEP = 12;
+const FIXED_CLEF_WIDTH_PX = 52;
+const FIXED_PX_PER_BEAT = 44;
+const FIXED_MIN_MEASURE_PX = 172;
+const FIXED_PX_PER_STEP = 14;
 const DEFAULT_CONTAINER_WIDTH_PX = 960;
 
 /** Exact fixed measure width in px — never stretches responsively to fill leftover space. */
 function getFixedMeasureWidthPx(bar: TabBar, zoom = 1): number {
+  const safeZoom = Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
   const beats = bar.beats ?? 4;
   const base = Math.max(
     FIXED_MIN_MEASURE_PX,
     Math.round(beats * FIXED_PX_PER_BEAT),
     bar.columns.length * FIXED_PX_PER_STEP,
   );
-  return Math.round(base * zoom);
+  return Math.round(base * safeZoom);
 }
 
 interface TabSheetViewProps {
@@ -809,6 +810,7 @@ export const TabSheetView = memo(function TabSheetView({
   const visibleLoop = loopEnabled ? (isDraggingLoop ? draftLoop : loopRange) : null;
   const activeBarIdx = activeCursor?.bar ?? -1;
 
+  const safeZoom = Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
   const activeStep = activeCursor?.step ?? -1;
 
   const setActiveSystemNode = useCallback((el: HTMLDivElement | null) => {
@@ -816,8 +818,8 @@ export const TabSheetView = memo(function TabSheetView({
   }, []);
 
   const systems = useMemo<readonly TabSystemGroup[]>(() => {
-    const clefWidth = Math.round(FIXED_CLEF_WIDTH_PX * zoom);
-    const minBarWidth = Math.round(FIXED_MIN_MEASURE_PX * zoom);
+    const clefWidth = Math.round(FIXED_CLEF_WIDTH_PX * safeZoom);
+    const minBarWidth = Math.round(FIXED_MIN_MEASURE_PX * safeZoom);
     const maxRowWidth = Math.max(clefWidth + minBarWidth, containerWidthPx);
     const grouped: TabSystemGroup[] = [];
     let currentBars: TabBar[] = [];
@@ -838,7 +840,7 @@ export const TabSheetView = memo(function TabSheetView({
         ),
       );
       const gridTemplateColumns = currentBars
-        .map((b) => `${getFixedMeasureWidthPx(b, zoom)}px`)
+        .map((b) => `${getFixedMeasureWidthPx(b, safeZoom)}px`)
         .join(' ');
       grouped.push({
         bars: currentBars,
@@ -850,7 +852,7 @@ export const TabSheetView = memo(function TabSheetView({
 
     for (let i = 0; i < bars.length; i += 1) {
       const bar = bars[i]!;
-      const barWidth = getFixedMeasureWidthPx(bar, zoom);
+      const barWidth = getFixedMeasureWidthPx(bar, safeZoom);
       if (currentBars.length > 0 && usedWidth + barWidth > maxRowWidth) {
         flushRow();
         currentBars = [];
@@ -862,7 +864,7 @@ export const TabSheetView = memo(function TabSheetView({
     }
     flushRow();
     return grouped;
-  }, [bars, containerWidthPx, zoom]);
+  }, [bars, containerWidthPx, safeZoom]);
 
   const activeSystemIdx = useMemo(
     () =>
@@ -1059,7 +1061,7 @@ export const TabSheetView = memo(function TabSheetView({
       ]
         .filter(Boolean)
         .join(' ')}
-      style={{ '--string-count': tuning.stringCount, '--tab-zoom': zoom } as CSSProperties}
+      style={{ '--string-count': tuning.stringCount, '--tab-zoom': safeZoom } as CSSProperties}
       role="region"
       aria-label={`Continuous ${tuning.stringCount}-string guitar tablature`}
     >

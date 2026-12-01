@@ -42,6 +42,11 @@ export interface PlannedRoutineResult {
   readonly elapsedMs: number;
 }
 
+export interface RoutineChatTurn {
+  readonly user: string;
+  readonly assistantSummary: string;
+}
+
 interface RawGeminiExercise {
   title?: unknown;
   durationMin?: unknown;
@@ -318,7 +323,12 @@ function buildWidgetFromRaw(
   }
 
   if (type === 'bending') {
-    const mode: BendMode = raw.bending?.mode === 'unison' ? 'unison' : 'regular';
+    const titleLower = String(raw.title ?? '').toLowerCase();
+    const mode: BendMode =
+      raw.bending?.mode === 'unison' ||
+      (raw.bending?.mode !== 'regular' && titleLower.includes('unison'))
+        ? 'unison'
+        : 'regular';
     const rawInterval = String(raw.bending?.intervalId ?? 'full');
     const intervalId: BendIntervalId | 'mix' = (
       VALID_BEND_INTERVALS as readonly string[]
@@ -493,11 +503,33 @@ export function parseRoutinePlannerResponse(
   };
 }
 
-/** Builds a concise, low-latency prompt with available extracted songs and optional current canvas routine. */
+/** Summarizes a routine's exercise list into a compact turn record for conversational context. */
+export function summarizeRoutineBlocks(blocks: readonly WorkoutBlock[]): string {
+  if (blocks.length === 0) return '(empty routine)';
+  return blocks
+    .map((b, i) => {
+      const widget = b.widget ?? { type: 'timer' };
+      const detail =
+        widget.type === 'bending'
+          ? `bending:${widget.mode}/${widget.intervalId}`
+          : widget.type === 'caged'
+            ? `caged:${widget.drillMode}`
+            : widget.type === 'gallop'
+              ? `gallop:${widget.patternId}@${widget.bpm}bpm`
+              : widget.type === 'song'
+                ? `song:${widget.songTitle ?? b.title}${widget.sectionQuery ? ` [${widget.sectionQuery}]` : ''}`
+                : widget.type;
+      return `${i + 1}. "${b.title}" (${b.durationMin}m, ${detail})`;
+    })
+    .join('; ');
+}
+
+/** Builds a concise, low-latency prompt with available songs, current canvas routine, and recent conversation turns. */
 export function buildRoutinePlannerPrompt(
   availableSongs: readonly AvailableSongOption[],
   transcriptText?: string,
   existingWorkout?: Pick<Workout, 'name' | 'blocks'>,
+  conversationHistory?: readonly RoutineChatTurn[],
 ): string {
   const extractedOnly = availableSongs.filter((s) => s.source === 'extracted').slice(0, 25);
   const songsForPrompt = extractedOnly.length > 0 ? extractedOnly : availableSongs.slice(0, 10);
@@ -511,31 +543,48 @@ export function buildRoutinePlannerPrompt(
           .join('\n')
       : '(none)';
 
+  const recentTurns = (conversationHistory ?? []).slice(-6);
+  const historySection =
+    recentTurns.length > 0
+      ? `\nCONVERSATION HISTORY (previous turns in this routine-building session):\n${recentTurns
+          .map(
+            (turn, idx) =>
+              `Turn ${idx + 1} User: "${turn.user}"\nTurn ${idx + 1} Resulting routine: ${turn.assistantSummary}`,
+          )
+          .join('\n')}\n`
+      : '';
+
   const existingSection =
     existingWorkout && existingWorkout.blocks.length > 0
-      ? `\nCURRENT ROUTINE ON CANVAS (apply the user's edits — add, remove, reorder, rename, or update durations/BPM/widget settings — while preserving untouched exercises verbatim; keep the existing routine name unless asked to rename or it is "New Practice Routine"):\nName: "${existingWorkout.name}"\n${existingWorkout.blocks
+      ? `\nCURRENT ROUTINE ON CANVAS (authoritative current state — keep untouched exercises verbatim in order):\nName: "${existingWorkout.name}"\n${existingWorkout.blocks
           .map(
             (b, i) =>
-              `${i + 1}. "${b.title}" (${b.durationMin}m, bpm=${b.defaultBpm}, widget=${JSON.stringify(b.widget ?? { type: 'timer' })})`,
+              `#${i + 1}: "${b.title}" (${b.durationMin}m, bpm=${b.defaultBpm}, widget=${JSON.stringify(b.widget ?? { type: 'timer' })})`,
           )
           .join('\n')}\n`
       : '';
 
   const inputSection = transcriptText
-    ? `USER LIVE SPEECH / INSTRUCTIONS:\n"${transcriptText.trim()}"`
-    : 'USER REQUEST: Transcribe the attached audio into "transcript" and build the routine.';
+    ? `LATEST USER MESSAGE:\n"${transcriptText.trim()}"`
+    : 'USER REQUEST: Transcribe the attached audio into "transcript" and build/update the routine.';
 
-  return `Map the guitar practice instructions to JSON exercises using these widgets:
+  return `Map the user's guitar practice instructions into the COMPLETE JSON routine using these widgets:
 - "caged": { drillMode: "heatmap"|"shapes", key: ${NOTES.join('|')}, scaleType: ${VALID_SCALE_TYPES.join('|')} }
 - "gallop": { patternId: "gallop"|"reverse-gallop"|"downpicking"|"sixteenths", bpm: 40-260 }
-- "bending": { mode: "regular"|"unison", intervalId: "quarter"|"half"|"full"|"one-half"|"two-step"|"mix", precision: "standard"|"studio" }
+- "bending": { mode: "regular"|"unison", intervalId: "quarter"|"half"|"full"|"one-half"|"two-step"|"mix", precision: "standard"|"studio" } (use mode="unison" whenever the user mentions "unison bend" or "unison bends")
 - "legato": { drillId: ${VALID_LEGATO_IDS.join('|')}, baseFret: 5|7|9|12, stringIndex: 0-5 }
 - "song": { trackJobId (match AVAILABLE SONGS when possible), songQuery, artist, playbackRate: 0.5-1.25, sectionQuery (e.g. "Solo", "Intro", "Chorus", "Verse", "Bridge", "Outro" when user asks to play a specific part of a song), autoLoop: true (set true when sectionQuery is set), autoCountIn: true (set true when sectionQuery is set) }
 - "timer": general drill
 
+CONVERSATIONAL EDITING RULES (STRICT):
+1. Always return the COMPLETE final "exercises" array in order (never return only the single edited exercise and drop the others).
+2. UPDATE / REPLACE IN-PLACE: If the user revises, replaces, or corrects any preceding exercise (e.g. "actually, instead of bending, let's do unison bend", "change the last one to legato", "make the first exercise 20 minutes", "actually make galloping 150 BPM"), MODIFY that existing exercise in-place at its current position and KEEP all other exercises untouched. Do NOT append a duplicate exercise!
+3. SELF-CORRECTION IN ONE MESSAGE: If the user corrects themselves inside the same message (e.g. "A, then B, then bending. Actually instead of bending, unison bend"), apply the correction so only the final intended exercises [A, B, unison bend] appear.
+4. ADD / REMOVE / REORDER: Only add, remove, or reorder what the user asked; preserve every other exercise's duration, BPM, and widget config verbatim. Keep the existing routine name unless asked to rename or it is "New Practice Routine".
+
 AVAILABLE SONGS:
 ${songLines}
-${existingSection}
+${historySection}${existingSection}
 ${inputSection}`;
 }
 
@@ -729,6 +778,7 @@ export async function planRoutineWithGemini(options: {
   readonly transcriptText?: string;
   readonly audioBlob?: Blob | null;
   readonly existingWorkout?: Pick<Workout, 'name' | 'blocks'>;
+  readonly conversationHistory?: readonly RoutineChatTurn[];
   readonly allowEmpty?: boolean;
   readonly signal?: AbortSignal;
 }): Promise<PlannedRoutineResult> {
@@ -737,6 +787,7 @@ export async function planRoutineWithGemini(options: {
     options.availableSongs,
     options.transcriptText,
     options.existingWorkout,
+    options.conversationHistory,
   );
   const parts: Record<string, unknown>[] = [{ text: prompt }];
 

@@ -48,7 +48,6 @@ export interface TabTrack {
   rawAscii: string;
   bars: TabBar[];
   sourceFileName?: string;
-  verifiedRevision?: number;
 }
 
 export interface UploadedTabSong {

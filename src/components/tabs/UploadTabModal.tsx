@@ -3,10 +3,14 @@ import { Link } from 'react-router-dom';
 import {
   parseAsciiTabToBars,
   recomputeBarsMidiForTuning,
-  type TabTrack,
   type TabTrackRole,
-  type UploadedTabSong,
 } from '../../domain/tabModel';
+import {
+  createUid,
+  getFolderBreadcrumbs,
+  type CustomTabDocument,
+  type TabFolder,
+} from '../../domain/tabBuilder';
 import {
   formatTuningShortName,
   normalizeGuitarTuning,
@@ -24,10 +28,6 @@ import { Button, ModalDialog, SegmentedControl } from '../ui/Primitives';
 import { TabTuningControl } from './TabTuningControl';
 import styles from './UploadTabModal.module.css';
 
-function uid(prefix: string): string {
-  return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
-}
-
 interface TrackRoleOption {
   value: TabTrackRole;
   label: string;
@@ -43,21 +43,32 @@ const TRACK_ROLE_OPTIONS: readonly TrackRoleOption[] = [
   { value: 'custom', label: 'Custom', defaultName: 'Custom Track', icon: 'tune' },
 ];
 
-interface UploadTabModalProps {
-  open: boolean;
-  defaultSongId?: string | null;
-  songs: readonly UploadedTabSong[];
-  onClose: () => void;
-  onImported: (song: UploadedTabSong, trackId: string) => void;
+function formatFolderOptionPath(folders: readonly TabFolder[], folderId: string): string {
+  const trail = getFolderBreadcrumbs(folders, folderId);
+  return ['My Tabs', ...trail.map((f) => f.name)].join(' / ');
 }
 
-/** Modal to upload & parse a tab PDF (via Gemini 4 Hydrogen or local PDF text) or paste ASCII into a song track. */
-export function UploadTabModal({ open, defaultSongId, songs, onClose, onImported }: UploadTabModalProps) {
-  const { data, upsertTabSong } = usePractice();
+export interface UploadTabModalProps {
+  open: boolean;
+  defaultFolderId: string | null;
+  folders: readonly TabFolder[];
+  onClose: () => void;
+  onImported: (doc: CustomTabDocument) => void;
+}
+
+/** Modal to upload & parse a tab PDF or paste ASCII into an editable tab inside any library folder. */
+export function UploadTabModal({
+  open,
+  defaultFolderId,
+  folders,
+  onClose,
+  onImported,
+}: UploadTabModalProps) {
+  const { data } = usePractice();
+  const { isTabUploadAvailable } = getRuntimeCapabilities();
   const idPrefix = useId();
 
-  const [targetMode, setTargetMode] = useState<'new' | 'existing'>(defaultSongId ? 'existing' : 'new');
-  const [existingSongId, setExistingSongId] = useState<string>(defaultSongId || songs[0]?.id || '');
+  const [targetFolderId, setTargetFolderId] = useState<string>(defaultFolderId ?? '');
   const [songTitle, setSongTitle] = useState('');
   const [songArtist, setSongArtist] = useState('');
   const [trackName, setTrackName] = useState('Rhythm Guitar');
@@ -67,7 +78,9 @@ export function UploadTabModal({ open, defaultSongId, songs, onClose, onImported
     normalizeGuitarTuning(data.guitarTuning),
   );
 
-  const [sourceMode, setSourceMode] = useState<'pdf' | 'ascii'>('pdf');
+  const [sourceMode, setSourceMode] = useState<'pdf' | 'ascii'>(
+    isTabUploadAvailable ? 'pdf' : 'ascii',
+  );
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
   const [asciiInput, setAsciiInput] = useState('');
@@ -117,8 +130,8 @@ export function UploadTabModal({ open, defaultSongId, songs, onClose, onImported
 
   const handleImport = async () => {
     setError(null);
-    if (!getRuntimeCapabilities().isTabUploadAvailable) {
-      setError('Tab upload is unavailable in the web app because Gemini PDF parsing requires the Desktop app.');
+    if (sourceMode === 'pdf' && !isTabUploadAvailable) {
+      setError('PDF upload requires the Desktop app. Switch to Paste ASCII to import tabs on the web.');
       return;
     }
     const precheckBpm = resolveImportedBpm(bpmInput);
@@ -140,6 +153,7 @@ export function UploadTabModal({ open, defaultSongId, songs, onClose, onImported
       setIsParsing(true);
       setElapsedSec(0);
       setProgress({ phase: 'encoding', message: 'Preparing upload…', logs: ['Preparing upload…'] });
+
       if (sourceMode === 'pdf') {
         if (!selectedFile) {
           setError('Choose a tab PDF file to upload.');
@@ -174,44 +188,25 @@ export function UploadTabModal({ open, defaultSongId, songs, onClose, onImported
         return;
       }
 
-      const newTrack: TabTrack = {
-        id: uid('trk'),
-        name: trackName.trim() || 'Guitar Track',
-        role: trackRole,
+      const now = new Date().toISOString();
+      const finalTitle =
+        songTitle.trim() || detectedTitle || selectedFile?.name.replace(/\.pdf$/i, '') || 'Untitled Tab';
+      const freshDoc: CustomTabDocument = {
+        id: createUid('tabdoc'),
+        title: finalTitle,
+        artist: songArtist.trim() || detectedArtist || formatTuningShortName(tabTuning),
+        folderId: targetFolderId || null,
         bpm: resolvedBpm.bpm,
         tuning: tabTuning,
-        rawAscii: ascii,
+        role: trackRole,
+        trackName: trackName.trim() || 'Guitar Track',
+        ...(sourceFileName ? { sourceFileName } : {}),
         bars,
-        sourceFileName,
+        createdAt: now,
+        updatedAt: now,
       };
 
-      if (targetMode === 'existing') {
-        const target = songs.find((s) => s.id === existingSongId);
-        if (!target) {
-          setError('Select an existing song to add this track to.');
-          return;
-        }
-        const updatedSong: UploadedTabSong = {
-          ...target,
-          tracks: [...target.tracks, newTrack],
-          updatedAt: new Date().toISOString(),
-        };
-        upsertTabSong(updatedSong);
-        onImported(updatedSong, newTrack.id);
-      } else {
-        const finalTitle =
-          songTitle.trim() || detectedTitle || selectedFile?.name.replace(/\.pdf$/i, '') || 'Untitled Song';
-        const freshSong: UploadedTabSong = {
-          id: uid('tabsong'),
-          title: finalTitle,
-          artist: songArtist.trim() || detectedArtist || formatTuningShortName(tabTuning),
-          bpm: resolvedBpm.bpm,
-          tracks: [newTrack],
-          updatedAt: new Date().toISOString(),
-        };
-        upsertTabSong(freshSong);
-        onImported(freshSong, newTrack.id);
-      }
+      onImported(freshDoc);
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -221,12 +216,12 @@ export function UploadTabModal({ open, defaultSongId, songs, onClose, onImported
   };
 
   const bpmHelpId = `${idPrefix}-bpm-help`;
-  const targetSongId = `${idPrefix}-target-song`;
+  const folderSelectId = `${idPrefix}-folder-select`;
 
   return (
     <ModalDialog
       open={open}
-      title="Upload Tab PDF / Add Track"
+      title="Upload Tab (PDF or ASCII)"
       onClose={onClose}
       footer={
         <>
@@ -238,82 +233,68 @@ export function UploadTabModal({ open, defaultSongId, songs, onClose, onImported
               ? progress?.phase === 'streaming'
                 ? 'Receiving Response…'
                 : 'Importing…'
-              : 'Import & Open Player'}
+              : 'Import & Edit Tab'}
           </Button>
         </>
       }
     >
       <div className={styles.row}>
-        <SegmentedControl<'new' | 'existing'>
-          ariaLabel="Song destination"
-          value={targetMode}
-          onChange={setTargetMode}
-          options={[
-            { value: 'new', label: 'New Song' },
-            ...(songs.length > 0 ? [{ value: 'existing' as const, label: 'Add Track to Song' }] : []),
-          ]}
-        />
-
         <SegmentedControl<'pdf' | 'ascii'>
           ariaLabel="Tab input source"
           value={sourceMode}
           onChange={setSourceMode}
           options={[
-            { value: 'pdf', label: 'Upload PDF' },
+            ...(isTabUploadAvailable ? [{ value: 'pdf' as const, label: 'Upload PDF' }] : []),
             { value: 'ascii', label: 'Paste ASCII' },
           ]}
         />
-      </div>
-
-      <div className={styles.row}>
         <TabTuningControl value={tabTuning} onChange={setTabTuning} showLabel />
       </div>
 
-      {targetMode === 'new' ? (
-        <div className={styles.gridTwo}>
-          <label className={styles.field}>
-            <span>
-              Song Title <span className={styles.optionalTag}>(optional)</span>
-            </span>
-            <input
-              type="text"
-              name="songTitle"
-              value={songTitle}
-              onChange={(e) => setSongTitle(e.target.value)}
-              placeholder={sourceMode === 'pdf' ? 'Auto from PDF or filename' : 'e.g. Seek & Destroy'}
-            />
-          </label>
-          <label className={styles.field}>
-            <span>
-              Artist <span className={styles.optionalTag}>(optional)</span>
-            </span>
-            <input
-              type="text"
-              name="songArtist"
-              value={songArtist}
-              onChange={(e) => setSongArtist(e.target.value)}
-              placeholder={sourceMode === 'pdf' ? 'Auto from PDF' : 'e.g. Metallica'}
-            />
-          </label>
-        </div>
-      ) : (
-        <div className={styles.field}>
-          <label htmlFor={targetSongId}>Target Song</label>
-          <select
-            id={targetSongId}
-            name="targetSong"
-            className={styles.brandedSelect}
-            value={existingSongId}
-            onChange={(e) => setExistingSongId(e.target.value)}
-          >
-            {songs.map((s) => (
-              <option key={s.id} value={s.id}>
-                {s.title} ({s.tracks.length} {s.tracks.length === 1 ? 'track' : 'tracks'})
-              </option>
-            ))}
-          </select>
-        </div>
-      )}
+      <div className={styles.field}>
+        <label htmlFor={folderSelectId}>Save to Folder</label>
+        <select
+          id={folderSelectId}
+          name="targetFolder"
+          className={styles.brandedSelect}
+          value={targetFolderId}
+          onChange={(e) => setTargetFolderId(e.target.value)}
+        >
+          <option value="">My Tabs (Root)</option>
+          {folders.map((folder) => (
+            <option key={folder.id} value={folder.id}>
+              {formatFolderOptionPath(folders, folder.id)}
+            </option>
+          ))}
+        </select>
+      </div>
+
+      <div className={styles.gridTwo}>
+        <label className={styles.field}>
+          <span>
+            Tab Title <span className={styles.optionalTag}>(optional)</span>
+          </span>
+          <input
+            type="text"
+            name="songTitle"
+            value={songTitle}
+            onChange={(e) => setSongTitle(e.target.value)}
+            placeholder={sourceMode === 'pdf' ? 'Auto from PDF or filename' : 'e.g. Seek & Destroy'}
+          />
+        </label>
+        <label className={styles.field}>
+          <span>
+            Artist <span className={styles.optionalTag}>(optional)</span>
+          </span>
+          <input
+            type="text"
+            name="songArtist"
+            value={songArtist}
+            onChange={(e) => setSongArtist(e.target.value)}
+            placeholder={sourceMode === 'pdf' ? 'Auto from PDF' : 'e.g. Metallica'}
+          />
+        </label>
+      </div>
 
       <fieldset className={styles.partFieldset}>
         <legend className={styles.partLegend}>Track Part</legend>
@@ -345,7 +326,7 @@ export function UploadTabModal({ open, defaultSongId, songs, onClose, onImported
 
       <div className={styles.gridTwo}>
         <label className={styles.field}>
-          <span>Track Name</span>
+          <span>Track Label</span>
           <input
             type="text"
             name="trackName"
@@ -374,7 +355,7 @@ export function UploadTabModal({ open, defaultSongId, songs, onClose, onImported
           />
           <span id={bpmHelpId} className={styles.fieldHint}>
             {sourceMode === 'pdf'
-              ? 'Leave blank to let Gemini read tempo from the PDF (40–260).'
+              ? 'Leave blank to read tempo from the PDF (40–260).'
               : 'Optional override (40–260, defaults to 120).'}
           </span>
         </label>
@@ -391,7 +372,6 @@ export function UploadTabModal({ open, defaultSongId, songs, onClose, onImported
             tabIndex={-1}
             onChange={(e) => {
               acceptPdfFile(e.target.files?.[0] ?? null);
-              // Reset value so picking the same file again still triggers onChange
               e.target.value = '';
             }}
           />
@@ -440,7 +420,7 @@ export function UploadTabModal({ open, defaultSongId, songs, onClose, onImported
         </>
       ) : (
         <label className={styles.field}>
-          <span>6-String ASCII Guitar Tab</span>
+          <span>{tabTuning.stringCount}-String ASCII Guitar Tab</span>
           <textarea
             rows={8}
             name="asciiTab"

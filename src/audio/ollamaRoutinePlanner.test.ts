@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createBlockFromPresetId } from '../domain/routineWidgets';
+import { createBlockFromPresetId, createWidgetBlock } from '../domain/routineWidgets';
 import type { AvailableSongOption } from './geminiRoutinePlanner';
 import {
   DEFAULT_OLLAMA_BASE_URL,
@@ -173,6 +173,83 @@ describe('ollamaRoutinePlanner', () => {
       autoLoop: true,
       autoCountIn: true,
       playbackRate: 0.85,
+    });
+  });
+
+  it('should send conversation history and infer unison bending when updating preceding exercises in-place', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          message: {
+            role: 'assistant',
+            content: JSON.stringify({
+              name: 'Lead Technique Session',
+              exercises: [
+                {
+                  title: 'CAGED Heatmap',
+                  durationMin: 15,
+                  widgetType: 'caged',
+                  caged: { drillMode: 'heatmap', key: 'E', scaleType: 'minor-pentatonic' },
+                },
+                {
+                  title: 'Galloping',
+                  durationMin: 10,
+                  widgetType: 'gallop',
+                  gallop: { patternId: 'gallop', bpm: 130 },
+                },
+                {
+                  title: 'Unison Bend',
+                  durationMin: 10,
+                  widgetType: 'bending',
+                  bending: { intervalId: 'full' },
+                },
+              ],
+            }),
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      ),
+    );
+
+    const existingBlocks = [
+      createWidgetBlock(
+        { type: 'caged', drillMode: 'heatmap', keyIndex: 4, scaleType: 'minor-pentatonic', showPentatonic: true, showChord: false, showBluesNote: false },
+        { id: 'b-1', title: 'CAGED Heatmap', durationMin: 15 },
+      ),
+      createWidgetBlock(
+        { type: 'gallop', patternId: 'gallop', bpm: 130 },
+        { id: 'b-2', title: 'Galloping', durationMin: 10 },
+      ),
+      createWidgetBlock(
+        { type: 'bending', mode: 'regular', intervalId: 'full', precision: 'standard' },
+        { id: 'b-3', title: 'Bending', durationMin: 10 },
+      ),
+    ];
+
+    const result = await planRoutineWithOllama({
+      baseUrl: DEFAULT_OLLAMA_BASE_URL,
+      model: 'qwen3:4b',
+      availableSongs: SAMPLE_SONGS,
+      transcriptText: "Actually, instead of bending, let's do unison bend",
+      existingWorkout: { name: 'Lead Technique Session', blocks: existingBlocks },
+      conversationHistory: [
+        {
+          user: '15 minutes of caged heatmap, then galloping, then bending',
+          assistantSummary: '1. "CAGED Heatmap" (15m, caged:heatmap); 2. "Galloping" (10m, gallop:gallop@130bpm); 3. "Bending" (10m, bending:regular/full)',
+        },
+      ],
+    });
+
+    const [, init] = fetchMock.mock.calls[0]!;
+    const body = JSON.parse(String(init?.body)) as { messages: Array<{ content: string }> };
+    expect(body.messages[1]?.content).toContain('CONVERSATION HISTORY');
+    expect(body.messages[1]?.content).toContain('UPDATE / REPLACE IN-PLACE');
+    expect(body.messages[1]?.content).toContain('#3:');
+
+    expect(result.workout.blocks).toHaveLength(3);
+    expect(result.workout.blocks[2]?.widget).toMatchObject({
+      type: 'bending',
+      mode: 'unison',
     });
   });
 });

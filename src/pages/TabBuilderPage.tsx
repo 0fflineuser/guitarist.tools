@@ -7,8 +7,11 @@ import {
   getFolderBreadcrumbs,
   moveFolderInLibrary,
   moveTabInLibrary,
+  SONGS_FOLDER_ID,
+  type CustomTabDocument,
   type TabFolder,
 } from '../domain/tabBuilder';
+import { findSongsFolder } from '../domain/tabLibraryMigration';
 import { recomputeBarsMidiForTuning } from '../domain/tabModel';
 import { formatTuningShortName, normalizeGuitarTuning, type GuitarTuningConfig } from '../domain/tuning';
 import { exportTabDocumentToPdf } from '../domain/pdf/exportTabPdf';
@@ -16,7 +19,9 @@ import { customTabToPdfDocument } from '../domain/pdf/types';
 import { usePractice } from '../state/store';
 import { useTabLibrary } from '../state/tabLibraryDb';
 import { Badge, Button, Card } from '../components/ui/Primitives';
+import { showAppToast } from '../components/ui/AppToast';
 import { TabTuningControl } from '../components/tabs/TabTuningControl';
+import { UploadTabModal } from '../components/tabs/UploadTabModal';
 import { FolderTreeSidebar, type DriveViewTarget } from '../components/tabBuilder/FolderTreeSidebar';
 import {
   canAcceptDrop,
@@ -55,12 +60,17 @@ export default function TabBuilderPage() {
   const [draggingItem, setDraggingItem] = useState<DriveDragPayload | null>(null);
   const [dropZoneKey, setDropZoneKey] = useState<string | null>(null);
 
-  // Right-click contextual menu & modal state (rename + delete confirmation)
+  // Right-click contextual menu & modal state (rename + delete confirmation + upload)
   const [contextMenu, setContextMenu] = useState<DriveContextMenuState | null>(null);
   const [nameModal, setNameModal] = useState<DriveNameModalState | null>(null);
   const [nameDraft, setNameDraft] = useState('');
   const [deleteTarget, setDeleteTarget] = useState<DriveContextTarget | null>(null);
+  const [uploadModalOpen, setUploadModalOpen] = useState(false);
 
+  const songsFolderId = useMemo(
+    () => findSongsFolder(library.folders)?.id ?? null,
+    [library.folders],
+  );
   const currentFolderId = activeView.kind === 'folder' ? activeView.folderId : null;
   const breadcrumbs = useMemo(
     () => getFolderBreadcrumbs(library.folders, currentFolderId),
@@ -73,7 +83,15 @@ export default function TabBuilderPage() {
     const list = normalizedQuery
       ? library.folders.filter((f) => f.name.toLowerCase().includes(normalizedQuery))
       : library.folders.filter((f) => f.parentId === currentFolderId);
-    return [...list].sort((a, b) => a.name.localeCompare(b.name));
+    return [...list].sort((a, b) => {
+      if (currentFolderId === null && !normalizedQuery) {
+        const aIsSongs = a.id === SONGS_FOLDER_ID || a.name.trim().toLowerCase() === 'songs';
+        const bIsSongs = b.id === SONGS_FOLDER_ID || b.name.trim().toLowerCase() === 'songs';
+        if (aIsSongs && !bIsSongs) return -1;
+        if (bIsSongs && !aIsSongs) return 1;
+      }
+      return a.name.localeCompare(b.name);
+    });
   }, [activeView.kind, currentFolderId, library.folders, normalizedQuery]);
 
   const visibleTabs = useMemo(() => {
@@ -97,6 +115,13 @@ export default function TabBuilderPage() {
     const fresh = createBlankTabDocument('Untitled Riff', currentFolderId, 120, data.guitarTuning);
     upsertTab(fresh);
     openTabInEditor(fresh.id);
+  };
+
+  const handleImportedTab = (doc: CustomTabDocument) => {
+    upsertTab(doc);
+    setActiveView({ kind: 'folder', folderId: doc.folderId });
+    openTabInEditor(doc.id);
+    showAppToast({ tone: 'info', message: `Imported "${doc.title}" (${doc.bars.length} bars).` });
   };
 
   const openCreateFolderModal = (parentId: string | null) => {
@@ -299,15 +324,18 @@ export default function TabBuilderPage() {
     <div className={styles.page}>
       <header className={styles.header}>
         <div>
-          <span className={styles.kicker}>Studio Composer · Local Tab Library</span>
-          <h1 className={styles.title}>Tab Builder</h1>
+          <span className={styles.kicker}>Local Tab Library · Compose, Upload &amp; Edit</span>
+          <h1 className={styles.title}>Tabs</h1>
           <p className={styles.subtitle}>
-            Compose multi-measure guitar tablature with hammer-ons, pull-offs, bends, palm mutes, and real NAM playback.
-            Drag folders or tabs to nest and organize; right-click any item to rename or delete.
+            Upload PDF or ASCII tabs, compose multi-measure tablature with hammer-ons, pull-offs, bends, palm mutes, and NAM playback.
+            Organize tabs in nested directories—drag to move or right-click to rename and delete.
           </p>
         </div>
 
         <div className={styles.headerActions}>
+          <Button variant="secondary" size="sm" icon="upload_file" onClick={() => setUploadModalOpen(true)}>
+            Upload Tab
+          </Button>
           <Button variant="secondary" size="sm" icon="create_new_folder" onClick={() => openCreateFolderModal(currentFolderId)}>
             New Folder
           </Button>
@@ -437,7 +465,9 @@ export default function TabBuilderPage() {
                         onClick={() => setActiveView({ kind: 'folder', folderId: folder.id })}
                       >
                         <span className={`material-symbols-outlined ${styles.folderIcon}`} aria-hidden="true">
-                          folder
+                          {folder.id === SONGS_FOLDER_ID || (folder.parentId === null && folder.name.trim().toLowerCase() === 'songs')
+                            ? 'library_music'
+                            : 'folder'}
                         </span>
                         <div className={styles.folderMeta}>
                           <span className={styles.folderName}>{folder.name}</span>
@@ -475,6 +505,9 @@ export default function TabBuilderPage() {
                     <Button variant="primary" size="sm" icon="add" onClick={handleCreateTab}>
                       New Tab Here
                     </Button>
+                    <Button variant="secondary" size="sm" icon="upload_file" onClick={() => setUploadModalOpen(true)}>
+                      Upload Tab
+                    </Button>
                     <Button
                       variant="secondary"
                       size="sm"
@@ -505,6 +538,9 @@ export default function TabBuilderPage() {
                           <div className={styles.tabCardBadges}>
                             <Badge tone="neutral">{doc.bars.length} bars</Badge>
                             <Badge tone="neutral">{doc.bpm} BPM</Badge>
+                            {doc.role && doc.role !== 'custom' && (
+                              <Badge tone="accent">{doc.role}</Badge>
+                            )}
                             {doc.tuning && (doc.tuning.stringCount !== 6 || doc.tuning.presetId !== '6-standard') && (
                               <Badge tone="accent">{formatTuningShortName(normalizeGuitarTuning(doc.tuning))}</Badge>
                             )}
@@ -534,7 +570,7 @@ export default function TabBuilderPage() {
                         <div className={styles.tabCardFooter}>
                           <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-2)' }}>
                             <Button variant="primary" size="sm" icon="edit_note" onClick={() => openTabInEditor(doc.id)}>
-                              Open Builder
+                              Open &amp; Edit
                             </Button>
                             <Button
                               variant="secondary"
@@ -576,6 +612,15 @@ export default function TabBuilderPage() {
         deleteTarget={deleteTarget}
         onCancelDelete={() => setDeleteTarget(null)}
         onConfirmDelete={handleConfirmDelete}
+      />
+
+      <UploadTabModal
+        key={`${uploadModalOpen}-${currentFolderId ?? songsFolderId ?? 'root'}`}
+        open={uploadModalOpen}
+        defaultFolderId={currentFolderId ?? songsFolderId}
+        folders={library.folders}
+        onClose={() => setUploadModalOpen(false)}
+        onImported={handleImportedTab}
       />
     </div>
   );

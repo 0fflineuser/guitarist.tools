@@ -63,6 +63,8 @@ describe('trackLoopMath', () => {
     });
     expect(resolveTrackPlayStart(9.0, true, range)).toBe(4);
     expect(resolveTrackPlayStart(3.0, true, range)).toBe(3.0);
+    // Starting from 0:00 when a later section loop (e.g. Solo 2:12-2:30) is active jumps directly to loop start
+    expect(resolveTrackPlayStart(0, true, { startTime: 132, endTime: 150 })).toBe(132);
   });
 
   it('maps monotonic elapsed time cleanly across multiple loop passes including lead-in', () => {

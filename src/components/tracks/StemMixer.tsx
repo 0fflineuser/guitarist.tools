@@ -149,6 +149,7 @@ export function StemMixer({
   const [selectedTabKeyOverride, setSelectedTabKeyOverride] = useState<string | null>(null);
   const [resolvedSection, setResolvedSection] = useState<ResolvedSongSection | null>(null);
   const sectionAppliedSourceRef = useRef<'none' | 'fallback' | 'tab'>('none');
+  const sectionZoomKeyRef = useRef<string | null>(null);
   const lastNonZeroMasterVolRef = useRef(savedMixPreset?.masterVolume || 1.0);
 
   // Resizable right-panel video split state (default 70% song / 30% video)
@@ -583,6 +584,8 @@ export function StemMixer({
         seekAudio(section.range.startTime);
       }
       if (audio.duration > 0) {
+        const key = `${section.label}:${section.range.startTime.toFixed(2)}:${section.range.endTime.toFixed(2)}`;
+        sectionZoomKeyRef.current = key;
         const viewport = scrollViewportRef.current;
         const vw = viewport?.clientWidth || 960;
         const target = computeSectionZoomTarget(
@@ -596,6 +599,26 @@ export function StemMixer({
     },
     [audio.isPlaying, audio.duration, seekAudio],
   );
+
+  // If the section resolved while stems were still decoding (duration === 0), zoom & seek once decoded
+  useEffect(() => {
+    if (!resolvedSection || audio.duration <= 0) return;
+    const key = `${resolvedSection.label}:${resolvedSection.range.startTime.toFixed(2)}:${resolvedSection.range.endTime.toFixed(2)}`;
+    if (sectionZoomKeyRef.current === key) return;
+    sectionZoomKeyRef.current = key;
+    if (!audio.isPlaying && getAudioCurrentTime() <= 0.05) {
+      seekAudio(resolvedSection.range.startTime);
+    }
+    const viewport = scrollViewportRef.current;
+    const vw = viewport?.clientWidth || 960;
+    const target = computeSectionZoomTarget(
+      resolvedSection.range.startTime / audio.duration,
+      resolvedSection.range.endTime / audio.duration,
+      vw,
+    );
+    pendingScrollLeftRef.current = target.scrollLeft;
+    setZoom(target.zoom);
+  }, [resolvedSection, audio.duration, audio.isPlaying, getAudioCurrentTime, seekAudio]);
 
   const handleSyncedTabReady = useCallback(
     (sync: TabSyncResult, tab: SyncedTabCandidate, userOffsetSec: number) => {
@@ -874,7 +897,7 @@ export function StemMixer({
           getCurrentTime={getAudioCurrentTime}
           subscribeTime={subscribeAudioTime}
           isPlaying={audio.isPlaying}
-          tabZoom={trackPrefs.syncedTabZoom}
+          tabZoom={clampSyncedTabZoom(trackPrefs.syncedTabZoom)}
           onTabZoomChange={handleSyncedTabZoomChange}
           onSelectKey={handleSelectSyncedTabKey}
           onSeekSong={handleSongSeek}

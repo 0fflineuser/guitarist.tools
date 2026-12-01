@@ -50,13 +50,16 @@ export function normalizeTrackLoopRange(
   return { startTime: start, endTime: end };
 }
 
-/** Resolves where Play starts: inside/before an active loop keeps position, otherwise jumps to loop start. */
+/** Resolves where Play starts: from 0:00 or past loop end jumps to loop start; explicit lead-in/inside loop is kept. */
 export function resolveTrackPlayStart(
   currentTime: number,
   loopEnabled: boolean,
   loopRange: TrackLoopRange | null,
 ): number {
   if (!loopEnabled || !loopRange) return Math.max(0, currentTime);
+  if (currentTime <= 0.01 && loopRange.startTime > 0.05) {
+    return loopRange.startTime;
+  }
   if (currentTime <= loopRange.endTime - 0.02) {
     return Math.max(0, currentTime);
   }

@@ -72,14 +72,13 @@ const NAV_GROUPS: readonly NavGroup[] = [
     items: [
       { to: '/', label: 'Today', icon: 'play_circle', end: true },
       { to: '/workouts', label: 'Builder', icon: 'tune' },
-      { to: '/tabs', label: 'Tabs', icon: 'library_music' },
+      { to: '/tabs', label: 'Tabs', icon: 'queue_music' },
       { to: '/statistics', label: 'Statistics', icon: 'bar_chart' },
     ],
   },
   {
     label: 'Studio',
     items: [
-      { to: '/tab-builder', label: 'Tab Builder', icon: 'queue_music' },
       { to: '/rig-builder', label: 'Rig Builder', icon: 'settings_input_component' },
       { to: '/track-extraction', label: 'Songs', icon: 'album', desktopOnly: true },
       { to: '/tools', label: 'Tools', icon: 'straighten' },
@@ -170,17 +169,6 @@ export function AppShell({ children }: { children: ReactNode }) {
             <span className={styles.brandName}>guitarist.tools</span>
           </div>
           <div style={{ display: 'flex', gap: 'var(--space-1)' }}>
-            <NavLink
-              to="/tab-builder"
-              className={({ isActive }) =>
-                `${styles.mobileSettingsBtn} ${isActive ? styles.mobileLinkActive : ''}`
-              }
-              aria-label="Tab Builder"
-            >
-              <span className="material-symbols-outlined" aria-hidden="true">
-                queue_music
-              </span>
-            </NavLink>
             <NavLink
               to="/rig-builder"
               className={({ isActive }) =>

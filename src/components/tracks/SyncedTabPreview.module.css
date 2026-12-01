@@ -126,7 +126,7 @@
   /* Fixed-size compact 3-row viewport (measures never stretch; shows 3 full rows at once) */
   .viewportCompact {
     position: relative;
-    block-size: 26rem;
+    block-size: 29.5rem;
     overflow-y: auto;
     overflow-x: auto;
     scrollbar-gutter: stable;
@@ -140,7 +140,7 @@
   /* Expanded taller sheet viewport */
   .viewportExpanded {
     position: relative;
-    block-size: 38rem;
+    block-size: 44rem;
     overflow-y: auto;
     overflow-x: auto;
     scrollbar-gutter: stable;

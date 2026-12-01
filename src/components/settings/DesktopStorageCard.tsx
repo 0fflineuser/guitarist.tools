@@ -93,7 +93,7 @@ export function DesktopStorageCard() {
         <div>
           <h2 className={styles.sectionTitle}>Desktop Data Folder &amp; Portable Storage</h2>
           <p className={styles.sectionSub}>
-            Practice progress (<code>practice.json</code>), Tab Builder folders (<code>tab-library.json</code>), audio
+            Practice progress (<code>practice.json</code>), Tabs &amp; folders (<code>tab-library.json</code>), audio
             preferences, and extracted stems (<code>tracks/</code>) are stored directly on disk in one folder so you can
             back up, sync via iCloud/Dropbox, or drag stems straight into your DAW.
           </p>

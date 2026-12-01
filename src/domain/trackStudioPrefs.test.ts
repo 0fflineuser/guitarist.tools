@@ -1,10 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import {
   clampRecorderSplitRatio,
+  clampSyncedTabZoom,
   DEFAULT_RECORDER_SPLIT_RATIO,
+  DEFAULT_SYNCED_TAB_ZOOM,
   DEFAULT_TRACK_STUDIO_PREFS,
   MAX_RECORDER_SPLIT_RATIO,
+  MAX_SYNCED_TAB_ZOOM,
   MIN_RECORDER_SPLIT_RATIO,
+  MIN_SYNCED_TAB_ZOOM,
   normalizeTrackStudioPreferences,
 } from './trackStudioPrefs';
 
@@ -54,10 +58,12 @@ describe('trackStudioPrefs', () => {
     expect(clampRecorderSplitRatio(0.35)).toBe(0.35);
   });
 
-  it('defaults and clamps global syncedTabZoom cleanly', () => {
-    expect(normalizeTrackStudioPreferences(undefined).syncedTabZoom).toBe(1);
+  it('defaults and clamps global syncedTabZoom cleanly (never NaN)', () => {
+    expect(normalizeTrackStudioPreferences(undefined).syncedTabZoom).toBe(DEFAULT_SYNCED_TAB_ZOOM);
     expect(normalizeTrackStudioPreferences({ syncedTabZoom: 1.3 }).syncedTabZoom).toBe(1.3);
-    expect(normalizeTrackStudioPreferences({ syncedTabZoom: 5 }).syncedTabZoom).toBe(1.8);
-    expect(normalizeTrackStudioPreferences({ syncedTabZoom: 0.2 }).syncedTabZoom).toBe(0.75);
+    expect(normalizeTrackStudioPreferences({ syncedTabZoom: 5 }).syncedTabZoom).toBe(MAX_SYNCED_TAB_ZOOM);
+    expect(normalizeTrackStudioPreferences({ syncedTabZoom: 0.2 }).syncedTabZoom).toBe(MIN_SYNCED_TAB_ZOOM);
+    expect(clampSyncedTabZoom(Number.NaN)).toBe(DEFAULT_SYNCED_TAB_ZOOM);
+    expect(clampSyncedTabZoom(undefined as unknown as number)).toBe(DEFAULT_SYNCED_TAB_ZOOM);
   });
 });

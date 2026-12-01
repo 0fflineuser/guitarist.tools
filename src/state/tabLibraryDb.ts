@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { isTauriRuntime } from '../audio/nativeRhythmBridge';
 import {
   createDefaultTabLibrary,
@@ -6,6 +6,11 @@ import {
   type TabFolder,
   type TabLibraryState,
 } from '../domain/tabBuilder';
+import {
+  ensureSongsFolder,
+  migrateUploadedTabSongsToLibrary,
+} from '../domain/tabLibraryMigration';
+import type { UploadedTabSong } from '../domain/tabModel';
 import { readDesktopDocument, writeDesktopDocument } from './desktopStorage';
 
 const DB_NAME = 'guitarist_tools_tab_library_v1';
@@ -13,8 +18,26 @@ const STORE_NAME = 'library';
 const RECORD_KEY = 'root';
 const FALLBACK_STORAGE_KEY = 'guitarist_tools_tab_library_fallback_v1';
 const SYNC_EVENT = 'gt:tab-library-updated';
+const PERSIST_DEBOUNCE_MS = 240;
+const MAX_LOCAL_FALLBACK_BYTES = 1_500_000;
+
+interface TabLibrarySyncDetail {
+  state: TabLibraryState;
+  revision: number;
+}
 
 let memoryCache: TabLibraryState | null = null;
+let latestRevision = 0;
+let persistTimer: number | null = null;
+let persistInFlight: Promise<void> | null = null;
+let lastPersistedRevision = 0;
+let unloadListenerBound = false;
+
+function isValidLibraryState(val: unknown): val is TabLibraryState {
+  if (!val || typeof val !== 'object') return false;
+  const parsed = val as Partial<TabLibraryState>;
+  return parsed.version === 1 && Array.isArray(parsed.folders) && Array.isArray(parsed.tabs);
+}
 
 function openLibraryDb(): Promise<IDBDatabase | null> {
   if (typeof indexedDB === 'undefined') return Promise.resolve(null);
@@ -39,35 +62,155 @@ function readLocalFallback(): TabLibraryState | null {
   try {
     const raw = window.localStorage.getItem(FALLBACK_STORAGE_KEY);
     if (!raw) return null;
-    const parsed = JSON.parse(raw) as Partial<TabLibraryState>;
-    if (parsed && parsed.version === 1 && Array.isArray(parsed.folders) && Array.isArray(parsed.tabs)) {
-      return parsed as TabLibraryState;
-    }
+    const parsed: unknown = JSON.parse(raw);
+    return isValidLibraryState(parsed) ? parsed : null;
   } catch {
-    // Ignore storage read errors
+    return null;
   }
-  return null;
 }
 
-function writeLocalFallback(state: TabLibraryState): void {
+function writeLocalFallback(serialized: string): void {
+  if (serialized.length > MAX_LOCAL_FALLBACK_BYTES) return;
   try {
-    window.localStorage.setItem(FALLBACK_STORAGE_KEY, JSON.stringify(state));
+    window.localStorage.setItem(FALLBACK_STORAGE_KEY, serialized);
   } catch {
     // Ignore quota/private-mode errors
   }
 }
 
-/** Loads the nested folder & custom tabs collection from Desktop disk (or IndexedDB + localStorage on web). */
+function broadcastSync(state: TabLibraryState, revision: number): void {
+  if (typeof window === 'undefined') return;
+  window.dispatchEvent(
+    new CustomEvent<TabLibrarySyncDetail>(SYNC_EVENT, { detail: { state, revision } }),
+  );
+}
+
+async function persistSnapshotToStorage(state: TabLibraryState): Promise<void> {
+  const serialized = JSON.stringify(state);
+  writeLocalFallback(serialized);
+
+  if (isTauriRuntime()) {
+    await writeDesktopDocument('tab-library', serialized).catch(() => {});
+  }
+
+  const db = await openLibraryDb();
+  if (!db) return;
+  await new Promise<void>((resolve) => {
+    try {
+      const tx = db.transaction(STORE_NAME, 'readwrite');
+      tx.objectStore(STORE_NAME).put(state, RECORD_KEY);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+  db.close();
+}
+
+/**
+ * Serializes all async disk/IndexedDB writes so older keystrokes can never overwrite newer
+ * edits, and always flushes the latest `memoryCache` if mutations arrived mid-write.
+ */
+async function flushPersistQueue(): Promise<void> {
+  if (persistTimer !== null && typeof window !== 'undefined') {
+    window.clearTimeout(persistTimer);
+    persistTimer = null;
+  }
+  if (persistInFlight) {
+    await persistInFlight;
+    return;
+  }
+
+  persistInFlight = (async () => {
+    while (memoryCache && lastPersistedRevision < latestRevision) {
+      const targetRev = latestRevision;
+      const targetState = memoryCache;
+      await persistSnapshotToStorage(targetState);
+      lastPersistedRevision = Math.max(lastPersistedRevision, targetRev);
+    }
+  })();
+
+  try {
+    await persistInFlight;
+  } finally {
+    persistInFlight = null;
+  }
+}
+
+function ensureUnloadFlushBound(): void {
+  if (unloadListenerBound || typeof window === 'undefined') return;
+  unloadListenerBound = true;
+  window.addEventListener('pagehide', () => {
+    if (memoryCache && lastPersistedRevision < latestRevision) {
+      void flushPersistQueue();
+    }
+  });
+}
+
+function scheduleDebouncedPersist(): void {
+  ensureUnloadFlushBound();
+  if (typeof window === 'undefined') {
+    void flushPersistQueue();
+    return;
+  }
+  if (persistTimer !== null) {
+    window.clearTimeout(persistTimer);
+  }
+  persistTimer = window.setTimeout(() => {
+    persistTimer = null;
+    void flushPersistQueue();
+  }, PERSIST_DEBOUNCE_MS);
+}
+
+/** Synchronously applies a library state transition and schedules serialized async persistence. */
+function applyLibraryTransition(
+  updater: (prev: TabLibraryState) => TabLibraryState,
+  immediatePersist: boolean,
+): TabLibraryState {
+  const base = memoryCache ?? createDefaultTabLibrary();
+  const next = updater(base);
+  latestRevision += 1;
+  memoryCache = next;
+  broadcastSync(next, latestRevision);
+  if (immediatePersist) {
+    void flushPersistQueue();
+  } else {
+    scheduleDebouncedPersist();
+  }
+  return next;
+}
+
+/** Resets module cache & revision state (for unit tests only). */
+export function __resetTabLibraryCacheForTests(): void {
+  if (persistTimer !== null && typeof window !== 'undefined') {
+    window.clearTimeout(persistTimer);
+    persistTimer = null;
+  }
+  memoryCache = null;
+  latestRevision = 0;
+  lastPersistedRevision = 0;
+  persistInFlight = null;
+}
+
+/** Loads the nested folder & tabs collection from Desktop disk (or IndexedDB + localStorage on web). */
 export async function loadTabLibrary(): Promise<TabLibraryState> {
   if (memoryCache) return memoryCache;
+
+  const revAtStart = latestRevision;
 
   if (isTauriRuntime()) {
     try {
       const rawDisk = await readDesktopDocument('tab-library');
       if (rawDisk) {
-        const parsed = JSON.parse(rawDisk) as Partial<TabLibraryState>;
-        if (parsed && parsed.version === 1 && Array.isArray(parsed.folders) && Array.isArray(parsed.tabs)) {
-          memoryCache = parsed as TabLibraryState;
+        const parsed: unknown = JSON.parse(rawDisk);
+        if (isValidLibraryState(parsed)) {
+          if (latestRevision !== revAtStart && memoryCache) return memoryCache;
+          const ensured = ensureSongsFolder(parsed);
+          memoryCache = ensured.library;
+          if (ensured.changed) {
+            await saveTabLibrary(ensured.library);
+          }
           return memoryCache;
         }
       }
@@ -82,14 +225,7 @@ export async function loadTabLibrary(): Promise<TabLibraryState> {
       try {
         const tx = db.transaction(STORE_NAME, 'readonly');
         const req = tx.objectStore(STORE_NAME).get(RECORD_KEY);
-        req.onsuccess = () => {
-          const val = req.result as Partial<TabLibraryState> | undefined;
-          if (val && val.version === 1 && Array.isArray(val.folders) && Array.isArray(val.tabs)) {
-            resolve(val as TabLibraryState);
-          } else {
-            resolve(null);
-          }
-        };
+        req.onsuccess = () => resolve(isValidLibraryState(req.result) ? req.result : null);
         req.onerror = () => resolve(null);
       } catch {
         resolve(null);
@@ -97,66 +233,68 @@ export async function loadTabLibrary(): Promise<TabLibraryState> {
     });
     db.close();
     if (fromIdb) {
-      memoryCache = fromIdb;
-      if (isTauriRuntime()) {
-        void writeDesktopDocument('tab-library', JSON.stringify(fromIdb)).catch(() => {});
+      if (latestRevision !== revAtStart && memoryCache) return memoryCache;
+      const ensured = ensureSongsFolder(fromIdb);
+      memoryCache = ensured.library;
+      if (ensured.changed || isTauriRuntime()) {
+        await saveTabLibrary(ensured.library);
       }
-      return fromIdb;
+      return ensured.library;
     }
   }
 
+  if (latestRevision !== revAtStart && memoryCache) return memoryCache;
   const fromLocal = readLocalFallback();
-  const resolved = fromLocal ?? createDefaultTabLibrary();
-  memoryCache = resolved;
+  const base = fromLocal ?? createDefaultTabLibrary();
+  const resolved = ensureSongsFolder(base).library;
   await saveTabLibrary(resolved);
   return resolved;
 }
 
-/** Persists the tab library to Desktop disk (when native), IndexedDB, and localStorage fallback. */
+/** Immediately updates in-memory state, broadcasts synchronously, and flushes serialized storage. */
 export async function saveTabLibrary(state: TabLibraryState): Promise<void> {
+  latestRevision += 1;
   memoryCache = state;
-  writeLocalFallback(state);
-
-  if (isTauriRuntime()) {
-    await writeDesktopDocument('tab-library', JSON.stringify(state)).catch(() => {});
-  }
-
-  const db = await openLibraryDb();
-  if (db) {
-    await new Promise<void>((resolve) => {
-      try {
-        const tx = db.transaction(STORE_NAME, 'readwrite');
-        tx.objectStore(STORE_NAME).put(state, RECORD_KEY);
-        tx.oncomplete = () => resolve();
-        tx.onerror = () => resolve();
-      } catch {
-        resolve();
-      }
-    });
-    db.close();
-  }
-
-  if (typeof window !== 'undefined') {
-    window.dispatchEvent(new CustomEvent(SYNC_EVENT, { detail: state }));
-  }
+  broadcastSync(state, latestRevision);
+  await flushPersistQueue();
 }
 
-/** React hook providing reactive IndexedDB-backed CRUD for folders and custom tabs across views. */
+/** Migrates any legacy `practice.json` `tabSongs` into the unified `Songs` directory on disk & IDB. */
+export async function migrateLegacyTabSongsIntoLibrary(
+  legacySongs: readonly UploadedTabSong[],
+): Promise<number> {
+  if (legacySongs.length === 0) return 0;
+  const current = await loadTabLibrary();
+  const { library: next, migratedCount } = migrateUploadedTabSongsToLibrary(current, legacySongs);
+  if (migratedCount > 0 || next !== current) {
+    await saveTabLibrary(next);
+  }
+  return migratedCount;
+}
+
+/** React hook providing zero-flicker, serialized persistence CRUD for folders and tabs across views. */
 export function useTabLibrary() {
   const [library, setLibrary] = useState<TabLibraryState>(() => memoryCache ?? createDefaultTabLibrary());
   const [isLoaded, setIsLoaded] = useState<boolean>(memoryCache !== null);
+  const appliedRevRef = useRef<number>(latestRevision);
 
   useEffect(() => {
     let active = true;
     void loadTabLibrary().then((loaded) => {
       if (!active) return;
-      setLibrary(loaded);
+      if (latestRevision >= appliedRevRef.current) {
+        appliedRevRef.current = latestRevision;
+        setLibrary(loaded);
+      }
       setIsLoaded(true);
     });
 
     const onSync = (ev: Event) => {
-      const next = (ev as CustomEvent<TabLibraryState>).detail;
-      if (next && active) setLibrary(next);
+      const detail = (ev as CustomEvent<TabLibrarySyncDetail>).detail;
+      if (!active || !detail?.state) return;
+      if (detail.revision < appliedRevRef.current) return;
+      appliedRevRef.current = detail.revision;
+      setLibrary(detail.state);
     };
     window.addEventListener(SYNC_EVENT, onSync);
     return () => {
@@ -166,11 +304,9 @@ export function useTabLibrary() {
   }, []);
 
   const commit = useCallback((updater: (prev: TabLibraryState) => TabLibraryState) => {
-    setLibrary((prev) => {
-      const next = updater(prev);
-      void saveTabLibrary(next);
-      return next;
-    });
+    const next = applyLibraryTransition(updater, false);
+    appliedRevRef.current = latestRevision;
+    setLibrary(next);
   }, []);
 
   const upsertTab = useCallback(

@@ -4,6 +4,7 @@ import {
   type TabBar,
   type TabColumn,
   type TabNote,
+  type TabTrackRole,
 } from './tabModel';
 import {
   DEFAULT_GUITAR_TUNING_CONFIG,
@@ -11,6 +12,7 @@ import {
   type GuitarTuningConfig,
 } from './tuning';
 
+export const SONGS_FOLDER_ID = 'folder-songs';
 export type NoteDurationId = '1/16' | '1/8' | '1/4' | '1/2' | '1/1';
 export type TabTechniqueId = NonNullable<TabNote['technique']>;
 
@@ -29,6 +31,9 @@ export interface CustomTabDocument {
   folderId: string | null;
   bpm: number;
   tuning?: GuitarTuningConfig;
+  role?: TabTrackRole;
+  trackName?: string;
+  sourceFileName?: string;
   bars: TabBar[];
   starred?: boolean;
   createdAt: string;
@@ -962,6 +967,7 @@ export function createDefaultTabLibrary(): TabLibraryState {
   return {
     version: 1,
     folders: [
+      { id: SONGS_FOLDER_ID, name: 'Songs', parentId: null, createdAt: now, updatedAt: now },
       { id: fRiffs, name: 'Riffs & Drills', parentId: null, createdAt: now, updatedAt: now },
       { id: fMetal, name: 'Metal Gallops', parentId: fRiffs, createdAt: now, updatedAt: now },
       { id: fLeads, name: 'Blues & Leads', parentId: null, createdAt: now, updatedAt: now },

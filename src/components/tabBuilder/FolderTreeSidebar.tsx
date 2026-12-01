@@ -1,5 +1,5 @@
 import { useState, type DragEvent, type MouseEvent, type PointerEvent as ReactPointerEvent } from 'react';
-import type { CustomTabDocument, TabFolder } from '../../domain/tabBuilder';
+import { SONGS_FOLDER_ID, type CustomTabDocument, type TabFolder } from '../../domain/tabBuilder';
 import { canAcceptDrop, type DriveDragPayload } from './driveDrag';
 import styles from '../../pages/TabBuilderPage.module.css';
 
@@ -82,7 +82,15 @@ function FolderBranch({
 }: FolderBranchProps) {
   const children = folders
     .filter((f) => f.parentId === parentId)
-    .sort((a, b) => a.name.localeCompare(b.name));
+    .sort((a, b) => {
+      if (parentId === null) {
+        const aIsSongs = a.id === SONGS_FOLDER_ID || a.name.trim().toLowerCase() === 'songs';
+        const bIsSongs = b.id === SONGS_FOLDER_ID || b.name.trim().toLowerCase() === 'songs';
+        if (aIsSongs && !bIsSongs) return -1;
+        if (bIsSongs && !aIsSongs) return 1;
+      }
+      return a.name.localeCompare(b.name);
+    });
 
   if (children.length === 0) return null;
 
@@ -140,7 +148,11 @@ function FolderBranch({
                 onClick={() => onSelectView({ kind: 'folder', folderId: folder.id })}
               >
                 <span className="material-symbols-outlined" aria-hidden="true">
-                  {isActive ? 'folder_open' : 'folder'}
+                  {isActive
+                    ? 'folder_open'
+                    : folder.id === SONGS_FOLDER_ID || (folder.parentId === null && folder.name.trim().toLowerCase() === 'songs')
+                      ? 'library_music'
+                      : 'folder'}
                 </span>
                 <span className={styles.treeLabel}>{folder.name}</span>
                 {directTabCount > 0 && (

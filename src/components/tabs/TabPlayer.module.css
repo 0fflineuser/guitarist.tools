@@ -295,14 +295,14 @@
     color: var(--text-secondary);
   }
 
-  /* Fixed-size compact 6-line Engraved TAB Sheet (measures never stretch; scales cleanly with --tab-zoom) */
+  /* Fixed-size engraved TAB Sheet (measures never stretch; scales cleanly with --tab-zoom) */
   .sheetContainer {
-    --staff-row: calc(0.94rem * var(--tab-zoom, 1));
+    --staff-row: calc(1.12rem * var(--tab-zoom, 1));
     --staff-inset: calc(var(--staff-row) / 2);
     display: flex;
     flex-direction: column;
-    gap: calc(0.6rem * var(--tab-zoom, 1));
-    padding-block: 0.25rem;
+    gap: calc(0.75rem * var(--tab-zoom, 1));
+    padding-block: 0.3rem;
     inline-size: 100%;
   }
 
@@ -336,7 +336,7 @@
   /* Below-the-fold systems defer off-screen layout/paint and enforce containment during drags */
   .tabSystemDeferred {
     content-visibility: auto;
-    contain-intrinsic-size: auto none auto 128px;
+    contain-intrinsic-size: auto none auto 152px;
   }
 
   @supports not (content-visibility: auto) {
@@ -348,22 +348,22 @@
   .systemClef {
     display: flex;
     flex-direction: column;
-    inline-size: calc(2.85rem * var(--tab-zoom, 1));
+    inline-size: calc(3.25rem * var(--tab-zoom, 1));
     flex-shrink: 0;
   }
 
   .systemClefFirst {
-    inline-size: calc(2.85rem * var(--tab-zoom, 1));
+    inline-size: calc(3.25rem * var(--tab-zoom, 1));
   }
 
   .clefHeaderSpacer {
     box-sizing: border-box;
     flex-shrink: 0;
-    block-size: calc(1.05rem * var(--tab-zoom, 1));
+    block-size: calc(1.22rem * var(--tab-zoom, 1));
   }
 
   .clefHeaderTall {
-    block-size: calc(1.75rem * var(--tab-zoom, 1));
+    block-size: calc(1.95rem * var(--tab-zoom, 1));
   }
 
   .clefStaff {
@@ -470,7 +470,7 @@
   }
 
   .clefFooterSpacer {
-    block-size: calc(1.2rem * var(--tab-zoom, 1));
+    block-size: calc(1.38rem * var(--tab-zoom, 1));
   }
 
   .systemMeasures {
@@ -491,17 +491,17 @@
     flex-shrink: 0;
     display: flex;
     align-items: flex-end;
-    block-size: calc(1.05rem * var(--tab-zoom, 1));
+    block-size: calc(1.22rem * var(--tab-zoom, 1));
     padding-inline-start: 0.15rem;
-    padding-block-end: 0.1rem;
+    padding-block-end: 0.12rem;
   }
 
   .measureMetaTall {
-    block-size: calc(1.75rem * var(--tab-zoom, 1));
+    block-size: calc(1.95rem * var(--tab-zoom, 1));
   }
 
   .measureNumBtn {
-    font-size: calc(0.64rem * var(--tab-zoom, 1));
+    font-size: calc(0.72rem * var(--tab-zoom, 1));
     font-style: italic;
     font-weight: var(--weight-semibold);
     color: var(--text-muted);
@@ -516,7 +516,7 @@
   }
 
   .measureSectionTag {
-    font-size: calc(0.64rem * var(--tab-zoom, 1));
+    font-size: calc(0.72rem * var(--tab-zoom, 1));
     font-weight: var(--weight-bold);
     color: var(--accent-primary);
     line-height: 1;
@@ -746,10 +746,10 @@
   /* Engraved print-style fret numeral sitting directly on the string line */
   .engravedFret {
     min-block-size: auto;
-    padding: 0 0.14rem;
+    padding: 0 0.16rem;
     border-radius: 2px;
     background: var(--surface-panel);
-    font-size: calc(0.72rem * var(--tab-zoom, 1));
+    font-size: calc(0.88rem * var(--tab-zoom, 1));
     font-weight: var(--weight-bold);
     color: var(--text-primary);
     line-height: 1;
@@ -778,7 +778,7 @@
   .fretTied {
     color: var(--text-muted);
     font-weight: var(--weight-medium);
-    font-size: 0.72rem;
+    font-size: calc(0.84rem * var(--tab-zoom, 1));
   }
 
   .measureFooter {
@@ -786,12 +786,12 @@
     flex-direction: column;
     gap: 0.1rem;
     padding-inline: 0.35rem;
-    min-block-size: calc(1.2rem * var(--tab-zoom, 1));
+    min-block-size: calc(1.38rem * var(--tab-zoom, 1));
   }
 
   .rhythmSvg {
     inline-size: 100%;
-    block-size: calc(1.02rem * var(--tab-zoom, 1));
+    block-size: calc(1.15rem * var(--tab-zoom, 1));
     color: var(--text-secondary);
     opacity: 0.82;
     display: block;

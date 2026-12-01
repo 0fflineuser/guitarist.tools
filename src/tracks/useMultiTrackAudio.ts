@@ -330,6 +330,8 @@ export function useMultiTrackAudio(
   const metronomeSettingsRef = useRef<SmartMetronomeSettings>(metronomeSettings);
   const startedAtContextTimeRef = useRef(0);
   const offsetSecondsRef = useRef(0);
+  const durationRef = useRef(0);
+  const pendingSeekRef = useRef<number | null>(null);
   const currentTimeRef = useRef(0);
   const lastReportedSecKeyRef = useRef('0:0');
   const timeListenersRef = useRef<Set<PlaybackTimeListener>>(new Set());
@@ -534,10 +536,26 @@ export function useMultiTrackAudio(
       .then((decoded) => {
         if (isCancelled) return;
         buffersRef.current = decoded.buffers;
+        durationRef.current = decoded.duration;
         setWaveforms(decoded.waveforms);
         setDuration(decoded.duration);
         setLoadError(null);
         setIsLoading(false);
+
+        const targetInitialPos =
+          pendingSeekRef.current !== null
+            ? pendingSeekRef.current
+            : offsetSecondsRef.current <= 0.01 &&
+                activeLoopRef.current &&
+                activeLoopRef.current.startTime > 0.05
+              ? activeLoopRef.current.startTime
+              : null;
+        pendingSeekRef.current = null;
+        if (targetInitialPos !== null && decoded.duration > 0) {
+          const clamped = Math.max(0, Math.min(targetInitialPos, decoded.duration));
+          offsetSecondsRef.current = clamped;
+          emitPlaybackTime(clamped, true);
+        }
       })
       .catch((error: unknown) => {
         if (isCancelled) return;
@@ -586,7 +604,7 @@ export function useMultiTrackAudio(
         closeContext();
       }
     };
-  }, [apiBaseUrl, jobId, stems, stopActiveSources, ensureAudioOutputBus]);
+  }, [apiBaseUrl, jobId, stems, stopActiveSources, ensureAudioOutputBus, emitPlaybackTime]);
 
   const startPlaybackFrom = useCallback(
     (startOffset: number, loopOverride?: TrackLoopRange | null, withCountIn = false) => {
@@ -990,12 +1008,22 @@ export function useMultiTrackAudio(
 
   const seek = useCallback(
     (timeSeconds: number) => {
-      const clamped = Math.max(0, Math.min(timeSeconds, duration));
+      const safeTarget = Math.max(0, timeSeconds);
+      const knownDuration = durationRef.current;
+      if (knownDuration <= 0) {
+        // Stems are still decoding; queue the seek so it applies cleanly once duration is known
+        pendingSeekRef.current = safeTarget;
+        offsetSecondsRef.current = safeTarget;
+        emitPlaybackTime(safeTarget, true);
+        return;
+      }
+      pendingSeekRef.current = null;
+      const clamped = Math.min(safeTarget, knownDuration);
       offsetSecondsRef.current = clamped;
       emitPlaybackTime(clamped, true);
       if (isPlayingRef.current) startPlaybackFrom(clamped, undefined, false);
     },
-    [duration, startPlaybackFrom, emitPlaybackTime],
+    [startPlaybackFrom, emitPlaybackTime],
   );
 
   const setPlaybackRate = useCallback(

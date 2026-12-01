@@ -1,8 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs';
-import { buildVerifiedRunToTheHillsBars, buildVerifiedSeekAndDestroyBars } from '../../data/verifiedTabs';
 import { createDefaultTabLibrary } from '../tabBuilder';
-import { createStarterTabSongs, structuredBarsToTabBars } from '../tabModel';
+import { createStarterTabSongs, structuredBarsToTabBars, type StructuredBarInput } from '../tabModel';
 import { getTuningConfigByPresetId } from '../tuning';
 import { generateTabPdf } from './tabPdfGenerator';
 import {
@@ -11,6 +10,96 @@ import {
   DEFAULT_GUITAR_TUNING,
   uploadedSongToPdfDocument,
 } from './types';
+
+function buildMultiPageMetalFixtureBars(totalBars = 96) {
+  const raw: StructuredBarInput[] = [];
+  for (let i = 0; i < totalBars; i++) {
+    const isTempoSwitch = i === 48;
+    const section = i === 0 ? 'Intro 1' : isTempoSwitch ? 'Pre-Solo' : undefined;
+    const bpm = i === 0 ? 140 : isTempoSwitch ? 208 : undefined;
+    if (i % 2 === 0) {
+      raw.push({
+        barNumber: i + 1,
+        section,
+        bpm,
+        steps: 16,
+        notes: [
+          { s: 5, f: 0, t: 0, d: 2, k: 'pm' },
+          { s: 5, f: 0, t: 2, d: 2, k: 'pm' },
+          { s: 3, f: 7, t: 4, d: 1, k: 'h' },
+          { s: 3, f: 8, t: 5, d: 1, k: 'p' },
+          { s: 3, f: 7, t: 6, d: 2 },
+          { s: 3, f: 7, t: 8, d: 2, tie: true },
+          { s: 5, f: 0, t: 10, d: 2, k: 'pm' },
+          { s: 4, f: 7, t: 12, d: 4 },
+        ],
+      });
+    } else {
+      raw.push({
+        barNumber: i + 1,
+        section,
+        bpm,
+        steps: 8,
+        notes: [
+          { s: 4, f: 7, t: 0, d: 1, tie: true },
+          { s: 5, f: 0, t: 1, d: 1, k: 'pm' },
+          { s: 5, f: 8, t: 2, d: 1, k: 'pm' },
+          { s: 5, f: 7, t: 3, d: 1, k: 'pm' },
+          { s: 4, f: 5, t: 4, d: 4 },
+        ],
+      });
+    }
+  }
+  return structuredBarsToTabBars(raw);
+}
+
+function buildMeterAndBendFixtureBars() {
+  const raw: StructuredBarInput[] = [
+    {
+      barNumber: 5,
+      section: 'Intro',
+      bpm: 120,
+      steps: 16,
+      notes: [
+        { s: 1, f: 12, t: 0, d: 2 },
+        { s: 2, f: 15, t: 0, d: 2, k: 'b' },
+        { s: 1, f: 10, t: 6, d: 2 },
+        { s: 2, f: 13, t: 6, d: 2, k: 'b' },
+      ],
+    },
+    {
+      barNumber: 6,
+      beats: 5,
+      steps: 20,
+      notes: [
+        { s: 2, f: 8, t: 0, d: 4 },
+        { s: 3, f: 10, t: 0, d: 4, k: 'b' },
+        { s: 1, f: 10, t: 8, d: 12, tie: true },
+      ],
+    },
+    {
+      barNumber: 7,
+      section: 'Interlude',
+      bpm: 180,
+      steps: 8,
+      notes: [
+        { s: 4, f: 7, t: 0, d: 2 },
+        { s: 5, f: 0, t: 2, d: 2, k: 'pm' },
+        { s: 4, f: 9, t: 4, d: 4 },
+      ],
+    },
+    {
+      barNumber: 8,
+      section: 'Outro',
+      steps: 8,
+      notes: [
+        { s: 6, f: 3, t: 0, d: 8 },
+        { s: 5, f: 5, t: 0, d: 8 },
+      ],
+    },
+  ];
+  return structuredBarsToTabBars(raw);
+}
 
 async function extractPdfPagesText(bytes: Uint8Array): Promise<string[]> {
   const loadingTask = getDocument({ data: new Uint8Array(bytes), useSystemFonts: true });
@@ -40,11 +129,11 @@ describe('tabPdfGenerator', () => {
     expect(buildPdfFilename('Motörhead: Ace / Spades?')).toBe('Motorhead-Ace-Spades.pdf');
   });
 
-  it('should render full 259-bar Ultimate Guitar verified tab with metadata, sections, techniques, and guitarist.tools footers', async () => {
-    const bars = buildVerifiedSeekAndDestroyBars();
+  it('should render multi-page metal tab with metadata, sections, techniques, tempo changes, and guitarist.tools footers', async () => {
+    const bars = buildMultiPageMetalFixtureBars(96);
     const { bytes, pageCount } = generateTabPdf({
-      title: 'Seek And Destroy',
-      artist: 'Metallica',
+      title: 'Thrash Study',
+      artist: 'Test Artist',
       tuning: DEFAULT_GUITAR_TUNING,
       bpm: 140,
       tracks: [
@@ -59,14 +148,14 @@ describe('tabPdfGenerator', () => {
 
     const asciiHead = new TextDecoder('latin1').decode(bytes.subarray(0, 8));
     expect(asciiHead).toBe('%PDF-1.4');
-    expect(pageCount).toBeGreaterThanOrEqual(4);
+    expect(pageCount).toBeGreaterThanOrEqual(2);
 
     const pageTexts = await extractPdfPagesText(bytes);
     expect(pageTexts).toHaveLength(pageCount);
 
     const firstPage = pageTexts[0]!;
-    expect(firstPage).toContain('Seek And Destroy');
-    expect(firstPage).toContain('Metallica');
+    expect(firstPage).toContain('Thrash Study');
+    expect(firstPage).toContain('Test Artist');
     expect(firstPage).toContain(`Rhythm Guitar · ${bars.length} bars · 140 BPM`);
     expect(firstPage).toContain('Tuning: Standard E (E A D G B E)');
     expect(firstPage).toContain('Intro 1');
@@ -92,10 +181,10 @@ describe('tabPdfGenerator', () => {
   });
 
   it('should render mid-song time signature changes (5/4), unison bends, and tempo changes cleanly', async () => {
-    const bars = buildVerifiedRunToTheHillsBars();
+    const bars = buildMeterAndBendFixtureBars();
     const { bytes, pageCount } = generateTabPdf({
-      title: 'Run To The Hills',
-      artist: 'Iron Maiden',
+      title: 'Gallop Study',
+      artist: 'Test Artist',
       bpm: 120,
       tracks: [{ name: 'Lead Guitar', role: 'lead', bpm: 120, bars }],
     });
@@ -103,8 +192,8 @@ describe('tabPdfGenerator', () => {
     const pageTexts = await extractPdfPagesText(bytes);
     expect(pageTexts).toHaveLength(pageCount);
     const fullText = pageTexts.join('\n');
-    expect(fullText).toContain('Run To The Hills');
-    expect(fullText).toContain('Iron Maiden');
+    expect(fullText).toContain('Gallop Study');
+    expect(fullText).toContain('Test Artist');
     expect(fullText).toContain('= 180');
     expect(fullText).toContain('full');
     expect(fullText).toContain('Interlude');

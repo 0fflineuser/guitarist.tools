@@ -22,7 +22,7 @@ export const MAX_RECORDER_SPLIT_RATIO = 0.55;
 export const DEFAULT_RECORDER_SPLIT_RATIO = 0.3;
 
 export const MIN_SYNCED_TAB_ZOOM = 0.75;
-export const MAX_SYNCED_TAB_ZOOM = 1.8;
+export const MAX_SYNCED_TAB_ZOOM = 2.0;
 export const DEFAULT_SYNCED_TAB_ZOOM = 1.0;
 export const SYNCED_TAB_ZOOM_STEP = 0.1;
 

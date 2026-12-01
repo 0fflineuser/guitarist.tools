@@ -86,14 +86,15 @@ export function collectAvailableTabCandidates(
 
   for (const doc of customTabs) {
     if (doc.bars.length === 0) continue;
+    const role = doc.role ?? 'custom';
     candidates.push({
       key: `builder:${doc.id}`,
       songId: doc.id,
       trackId: doc.id,
       title: doc.title,
       artist: doc.artist,
-      trackName: 'Custom Tab',
-      role: 'custom',
+      trackName: doc.trackName?.trim() || (role === 'rhythm' ? 'Rhythm Guitar' : role === 'lead' ? 'Lead Guitar' : role === 'solo' ? 'Solo Section' : 'Tab'),
+      role,
       bpm: doc.bpm || 120,
       tuning: doc.tuning,
       bars: doc.bars,

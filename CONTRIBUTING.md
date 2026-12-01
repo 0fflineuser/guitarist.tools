@@ -37,7 +37,7 @@ guitarist.tools/
 ├── src/                        # React 19 + TypeScript + Vite 8 frontend
 │   ├── audio/                  # Web Audio synths, AudioWorklets, pitch/onset DSP, local Whisper & Ollama clients
 │   ├── components/             # Reusable UI organized by feature (builder/, session/, settings/, tabs/, tracks/, ui/)
-│   ├── data/                   # Built-in song ladder, presets, verified starter tabs
+│   ├── data/                   # Built-in song ladder, exercises, and presets
 │   ├── domain/                 # Pure domain models & logic (music, CAGED, bending, legato, rhythm, tabs, widgets, backup)
 │   ├── pages/                  # Route-level pages (Today, Builder, Session, Songs, Tabs, Rig, Tools, Statistics, Settings)
 │   ├── state/                  # React context store, localStorage/Desktop JSON persistence, IndexedDB tab library

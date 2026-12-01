@@ -26,11 +26,11 @@ import { normalizeGuitarTuning, type GuitarTuningConfig } from '../domain/tuning
 import { MASTERY_STAGES } from '../data/stages';
 import { isTauriRuntime } from '../audio/nativeRhythmBridge';
 import { readDesktopDocument, writeDesktopDocument } from './desktopStorage';
+import { migrateLegacyTabSongsIntoLibrary } from './tabLibraryDb';
 import {
   createInitialPracticeData,
   loadPracticeData,
   normalizePracticeData,
-  repairExistingTabSongs,
   savePracticeData,
 } from './storage';
 import {
@@ -50,10 +50,15 @@ export function PracticeProvider({ children }: { children: ReactNode }) {
   const [rawData, setData] = useState<PracticeData>(() => loadPracticeData());
   const desktopHydratedRef = useRef(!isTauriRuntime());
 
-  // Automatically upgrade legacy saved Seek And Destroy / Run To The Hills tabs (including across live HMR)
+  // Guard trackStudio preferences across live HMR or partial snapshots
   const data = useMemo(() => {
-    const { songs, changed } = repairExistingTabSongs(rawData.tabSongs);
-    return changed ? { ...rawData, tabSongs: songs } : rawData;
+    const needsTrackStudioNorm =
+      !rawData.trackStudio || !Number.isFinite(rawData.trackStudio.syncedTabZoom);
+    if (!needsTrackStudioNorm) return rawData;
+    return {
+      ...rawData,
+      trackStudio: normalizeTrackStudioPreferences(rawData.trackStudio),
+    };
   }, [rawData]);
 
   // On Desktop, hydrate from portable practice.json (or migrate existing WebView storage to disk on first launch)
@@ -91,6 +96,20 @@ export function PracticeProvider({ children }: { children: ReactNode }) {
     }, 220);
     return () => window.clearTimeout(timer);
   }, [data]);
+
+  // Automatically migrate any legacy practice.json tabSongs into the unified Tabs → Songs folder
+  useEffect(() => {
+    if (!desktopHydratedRef.current || rawData.tabSongs.length === 0) return;
+    let active = true;
+    const pendingSongs = rawData.tabSongs;
+    void migrateLegacyTabSongsIntoLibrary(pendingSongs).then(() => {
+      if (!active) return;
+      setData((prev) => (prev.tabSongs.length > 0 ? { ...prev, tabSongs: [] } : prev));
+    });
+    return () => {
+      active = false;
+    };
+  }, [rawData.tabSongs]);
 
   const setActiveStage = useCallback((stageId: string) => {
     setData((prev) => ({ ...prev, activeStageId: stageId }));

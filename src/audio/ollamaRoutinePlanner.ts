@@ -6,6 +6,7 @@ import {
   parseRoutinePlannerResponse,
   type AvailableSongOption,
   type PlannedRoutineResult,
+  type RoutineChatTurn,
 } from './geminiRoutinePlanner';
 import { isTauriRuntime } from './nativeRhythmBridge';
 
@@ -133,7 +134,7 @@ export const OLLAMA_ROUTINE_JSON_SCHEMA = {
 } as const;
 
 const OLLAMA_SYSTEM_PROMPT =
-  'You are a precision guitar practice routine builder. Convert the user instructions into a JSON routine using the exact schema. When CURRENT ROUTINE ON CANVAS is provided, apply the user edits (add, remove, reorder, rename, or update durations/BPM/widget settings) while keeping untouched exercises intact. Output ONLY JSON.';
+  'You are a conversational guitar practice routine builder. Always output the COMPLETE final JSON routine matching the schema. When CURRENT ROUTINE ON CANVAS or CONVERSATION HISTORY is provided, apply the user\'s latest message as a conversational edit: if the user corrects or replaces an existing exercise ("actually, instead of bending, let\'s do unison bend", "change the last one", "make #1 20 minutes"), UPDATE that exercise in-place at its position without duplicating it and keep all untouched exercises verbatim. Output ONLY JSON.';
 
 function normalizeModelMatches(installedModels: readonly string[], preferredModel: string): string | null {
   const target = preferredModel.trim().toLowerCase();
@@ -231,6 +232,7 @@ export async function planRoutineWithOllama(options: {
   readonly availableSongs: readonly AvailableSongOption[];
   readonly transcriptText: string;
   readonly existingWorkout?: Pick<Workout, 'name' | 'blocks'>;
+  readonly conversationHistory?: readonly RoutineChatTurn[];
   readonly allowEmpty?: boolean;
   readonly signal?: AbortSignal;
 }): Promise<PlannedRoutineResult> {
@@ -244,6 +246,7 @@ export async function planRoutineWithOllama(options: {
     options.availableSongs,
     cleanText,
     options.existingWorkout,
+    options.conversationHistory,
   );
   const cleanUrl = options.baseUrl.trim().replace(/\/+$/, '') || DEFAULT_OLLAMA_BASE_URL;
   let rawJson: string;
