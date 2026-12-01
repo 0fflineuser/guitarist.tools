@@ -9,9 +9,12 @@ from typing import AsyncIterator
 
 from fastapi import APIRouter, Form, Request, UploadFile, status
 from fastapi.responses import FileResponse, StreamingResponse
+from pydantic import BaseModel, ConfigDict
 
 from app.config import AppSettings
 from app.engines.beat_tracker import BeatTracker
+from app.engines.tab_extractor import ExtractionConfig, extract_tab_from_track_dir
+from app.engines.tab_extractor.types import ExtractionStrategy
 from app.errors import FileTooLargeError
 from app.models import (
     BeatMap,
@@ -165,7 +168,35 @@ def build_jobs_router(
         """Persist user feel, downbeat phase, and timing offset overrides for a track."""
         return store.update_beat_map_overrides(job_id, patch)
 
+    @router.post("/jobs/{job_id}/extract-tab")
+    def extract_job_tab(
+        job_id: str, body: TabExtractionRequest | None = None
+    ) -> dict[str, object]:
+        """Experimental: extract playable guitar tablature from an extracted track's guitar stem."""
+        req = body or TabExtractionRequest()
+        store.get_job(job_id)  # Ensure job exists
+        track_dir = settings.storage_dir / job_id
+        cfg = ExtractionConfig(
+            strategy=req.strategy,
+            stem_name=req.stem_name,
+            start_sec=req.start_sec,
+            end_sec=req.end_sec,
+        )
+        result = extract_tab_from_track_dir(track_dir, settings.models_cache_dir, config=cfg)
+        return result.to_frontend_dict()
+
     return router
+
+
+class TabExtractionRequest(BaseModel):
+    """Optional parameters for experimental audio-to-tab extraction."""
+
+    model_config = ConfigDict(frozen=True)
+
+    strategy: ExtractionStrategy = "h4_hybrid_cleaned_onset"
+    stem_name: str = "guitar"
+    start_sec: float | None = None
+    end_sec: float | None = None
 
 
 async def _save_upload_with_limit(
