@@ -14,7 +14,7 @@ Everything runs locally in your browser: practice routines, live guitar drills (
 Download the latest installer for your OS from **[GitHub Releases](https://github.com/Guitarist-Tools/guitarist.tools/releases/latest)**:
 
 - **macOS (Apple Silicon & Intel):** Download the `.dmg`, open it, and drag **Guitarist Tools** into **Applications**.
-  *(First launch on macOS: right-click the app → **Open** if Gatekeeper prompts for an unsigned app.)*
+  *(First launch on macOS Sequoia 15+ if not Apple-notarized: open Terminal and run `xattr -cr "/Applications/Guitarist Tools.app"`, or allow it in **System Settings → Privacy & Security → Open Anyway**.)*
 - **Windows (x64):** Download and run the `.exe` (NSIS) or `.msi` installer.
   *(First launch on Windows: click **More info → Run anyway** if SmartScreen prompts for an unsigned installer.)*
 - **Linux (x64):** Download the `.AppImage`, `.deb`, or `.rpm` package.

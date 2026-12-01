@@ -7,7 +7,7 @@ export interface RuntimeCapabilities {
   readonly isDesktopApp: boolean;
   /** Audio capture backend: cross-platform Rust native audio on desktop (CoreAudio/WASAPI/ALSA), `getUserMedia` on web. */
   readonly audioBackend: AudioBackendKind;
-  /** PDF/Gemini tab upload is only available in the desktop app; web mode disables tab upload. */
+  /** Zero-Python local tab upload (PDF, Guitar Pro .gp, MusicXML, ASCII) works on both Desktop and Web. */
   readonly isTabUploadAvailable: boolean;
   /** Local AI stem separation & filesystem track storage require the Desktop app. */
   readonly isTrackExtractionAvailable: boolean;
@@ -26,7 +26,7 @@ export function getRuntimeCapabilities(isDesktopOverride?: boolean): RuntimeCapa
   return {
     isDesktopApp,
     audioBackend: isDesktopApp ? 'native' : 'web-audio',
-    isTabUploadAvailable: isDesktopApp,
+    isTabUploadAvailable: true,
     isTrackExtractionAvailable: isDesktopApp,
     inputShortLabel: isDesktopApp ? 'Interface' : 'Mic',
     engineBadgeLabel: isDesktopApp ? 'Native Audio · 48 kHz' : 'Web Audio · 48 kHz DI',

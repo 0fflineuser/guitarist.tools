@@ -30,6 +30,8 @@ export interface TabSyncResult {
   readonly confidence: number;
   readonly offset_sec: number;
   readonly audio_duration_sec: number;
+  readonly tuning_cents?: number;
+  readonly semitone_shift?: number;
   readonly bars: readonly SyncedBarTiming[];
 }
 

@@ -122,6 +122,18 @@ jobs:
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Full Apple Developer ID signing & notarization when secrets are configured;
+          # falls back to ad-hoc bundle signing ("-") so macOS Apple Silicon builds never
+          # ship with a broken bare linker-signed executable ("code has no resources").
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY || '-' }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_PATH: ${{ secrets.APPLE_API_KEY_PATH }}
         with:
           tagName: ${{ needs.verify.outputs.tag }}
           releaseName: "Guitarist Tools ${{ needs.verify.outputs.tag }}"
@@ -129,15 +141,30 @@ jobs:
             ## Guitarist Tools ${{ needs.verify.outputs.tag }}
 
             ### Desktop Installers (Native Rust Low-Latency Audio)
-            Includes the full native Rust audio backend (**CoreAudio** on macOS, **WASAPI** on Windows, **ALSA** on Linux) supporting any guitar amp modeler or USB audio interface (Fractal, Line 6 Helix, Neural DSP Quad Cortex, Kemper, Boss Katana, Focusrite Scarlett, Universal Audio, Audient, MOTU, Behringer, etc.), plus offline PDF tab parsing and local IndexedDB Tab Builder storage.
+            Includes the full native Rust audio backend (**CoreAudio** on macOS, **WASAPI** on Windows, **ALSA** on Linux) supporting any guitar amp modeler or USB audio interface (Fractal, Line 6 Helix, Neural DSP Quad Cortex, Kemper, Boss Katana, Focusrite Scarlett, Universal Audio, Audient, MOTU, Behringer, etc.), plus local Songs Studio stem separation, synchronized tabs, and offline Tab Builder storage.
 
             - **macOS (Apple Silicon)**: `*_aarch64.dmg`
             - **macOS (Intel)**: `*_x64.dmg`
             - **Windows (64-bit)**: `*_x64-setup.exe` or `*_x64_en-US.msi`
             - **Linux (64-bit)**: `*.AppImage`, `*.deb`, or `*.rpm`
 
+            > **macOS Gatekeeper note:** If macOS blocks launching an unnotarized build downloaded from the browser, drag **Guitarist Tools.app** into **Applications** and run once in Terminal:
+            > ```bash
+            > xattr -cr "/Applications/Guitarist Tools.app"
+            > ```
+            > (Or open **System Settings → Privacy & Security** and click **Open Anyway**.)
+
             ### Web App (GitHub Pages)
             Live browser version (real 48 kHz DI + NAM WASM playback, Tab Builder, and `getUserMedia` pitch/onset drills): https://guitarist.tools
           releaseDraft: false
           prerelease: false
           args: ${{ matrix.args }}
+
+      - name: Verify macOS app bundle signature
+        if: matrix.platform == 'macos-latest'
+        shell: bash
+        run: |
+          APP_PATH="src-tauri/target/${{ matrix.target }}/release/bundle/macos/Guitarist Tools.app"
+          test -d "$APP_PATH"
+          codesign --verify --deep --strict --verbose=2 "$APP_PATH"
+          codesign -dv --verbose=2 "$APP_PATH" 2>&1

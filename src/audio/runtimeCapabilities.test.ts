@@ -16,7 +16,7 @@ describe('runtimeCapabilities (Desktop Tauri+Rust vs Web fallback)', () => {
     const caps = getRuntimeCapabilities(false);
     expect(caps.isDesktopApp).toBe(false);
     expect(caps.audioBackend).toBe('web-audio');
-    expect(caps.isTabUploadAvailable).toBe(false);
+    expect(caps.isTabUploadAvailable).toBe(true);
     expect(caps.isTrackExtractionAvailable).toBe(false);
     expect(caps.inputShortLabel).toBe('Mic');
     expect(caps.engineBadgeLabel).toContain('Web Audio');
@@ -25,7 +25,7 @@ describe('runtimeCapabilities (Desktop Tauri+Rust vs Web fallback)', () => {
   it('defaults to Web mode when __TAURI_INTERNALS__ is absent', () => {
     const caps = getRuntimeCapabilities();
     expect(caps.isDesktopApp).toBe(false);
-    expect(caps.isTabUploadAvailable).toBe(false);
+    expect(caps.isTabUploadAvailable).toBe(true);
     expect(caps.isTrackExtractionAvailable).toBe(false);
     expect(caps.audioBackend).toBe('web-audio');
   });

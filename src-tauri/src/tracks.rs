@@ -9,6 +9,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::storage::DesktopStorage;
+use crate::uv_bootstrap;
 
 const STARTUP_TIMEOUT_SECS: u64 = 30;
 const STARTUP_POLL_MS: u64 = 150;
@@ -32,6 +33,8 @@ pub struct TracksEngineStatus {
     pub beat_tracker_ready: bool,
     pub stt_ready: bool,
     pub ffmpeg_ready: bool,
+    pub native_decoder_ready: bool,
+    pub uv_ready: bool,
     pub python_path: Option<String>,
     pub engine_dir: Option<String>,
     pub storage_dir: String,
@@ -71,6 +74,8 @@ impl TracksEngineManager {
         let storage_dir = storage.tracks_dir();
         let models_dir = storage.models_cache_dir();
         let ffmpeg_ready = has_ffmpeg();
+        let path_env = augmented_path_env();
+        let uv_ready = uv_bootstrap::find_existing_uv(storage, &path_env).is_some();
 
         let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
         prune_exited_process(&mut guard);
@@ -86,6 +91,8 @@ impl TracksEngineManager {
                 beat_tracker_ready,
                 stt_ready,
                 ffmpeg_ready,
+                native_decoder_ready: true,
+                uv_ready,
                 python_path: Some(proc.python_path.to_string_lossy().to_string()),
                 engine_dir: engine_dir.map(|p| p.to_string_lossy().to_string()),
                 storage_dir: storage_dir.to_string_lossy().to_string(),
@@ -114,6 +121,8 @@ impl TracksEngineManager {
             beat_tracker_ready,
             stt_ready,
             ffmpeg_ready,
+            native_decoder_ready: true,
+            uv_ready,
             python_path: detected_stt.map(|p| p.to_string_lossy().to_string()),
             engine_dir: engine_dir.map(|p| p.to_string_lossy().to_string()),
             storage_dir: storage_dir.to_string_lossy().to_string(),
@@ -234,15 +243,28 @@ impl TracksEngineManager {
         };
 
         if !is_python_with_stt_server(&python_path) {
-            let mut args = vec!["-m", "pip", "install", "--quiet"];
-            args.extend_from_slice(LIGHTWEIGHT_STT_DEPS);
             let venv_dir = storage.tracks_venv_dir();
-            run_checked_step(
-                &python_path,
-                &args,
-                &venv_dir,
-                "Installing local Whisper runtime failed",
-            )?;
+            let path_env = augmented_path_env();
+            if let Some(uv_bin) = uv_bootstrap::find_existing_uv(storage, &path_env) {
+                uv_bootstrap::uv_pip_install(
+                    &uv_bin,
+                    &python_path,
+                    storage,
+                    LIGHTWEIGHT_STT_DEPS,
+                    &venv_dir,
+                    &path_env,
+                    "Installing local Whisper runtime failed",
+                )?;
+            } else {
+                let mut args = vec!["-m", "pip", "install", "--quiet"];
+                args.extend_from_slice(LIGHTWEIGHT_STT_DEPS);
+                run_checked_step(
+                    &python_path,
+                    &args,
+                    &venv_dir,
+                    "Installing local Whisper runtime failed",
+                )?;
+            }
         }
 
         self.stop();
@@ -675,25 +697,41 @@ fn ensure_venv_created(app: &AppHandle, storage: &DesktopStorage) -> Result<Path
     let venv_python = venv_python_path(&venv_dir);
 
     if !venv_python.is_file() {
-        let base_python = find_base_python().ok_or_else(|| python_install_hint().to_string())?;
-        let _ = app.emit(
-            "tracks:setup-log",
-            format!("Creating local Python environment in {}...", venv_dir.display()),
-        );
-        let parent_dir = venv_dir.parent().unwrap_or(venv_dir.as_path());
-        if let Err(err) = run_checked_step(
-            &base_python,
-            &["-m", "venv", &venv_dir.to_string_lossy()],
-            parent_dir,
-            "Creating virtual environment failed",
-        ) {
-            #[cfg(all(unix, not(target_os = "macos")))]
-            if err.contains("ensurepip") || err.contains("venv") {
-                return Err(format!(
-                    "{err}. On Debian/Ubuntu, install `python3-venv` (e.g. `sudo apt install python3-venv`) and try again."
-                ));
+        let path_env = augmented_path_env();
+        // Self-contained first: auto-provision Astral `uv` + relocatable Python 3.12 (zero prerequisites!)
+        let uv_attempt = uv_bootstrap::ensure_uv_binary(app, storage, &path_env)
+            .and_then(|uv_bin| uv_bootstrap::create_managed_venv(app, &uv_bin, storage, &path_env));
+
+        if let Err(uv_err) = uv_attempt {
+            // Clean offline fallback: reuse system Python 3.11–3.13 if available
+            let base_python = find_base_python().ok_or_else(|| {
+                format!(
+                    "Automatic self-contained Python setup failed ({uv_err}). Offline fallback: {}",
+                    python_install_hint()
+                )
+            })?;
+            let _ = app.emit(
+                "tracks:setup-log",
+                format!(
+                    "Creating local Python environment using system Python in {}...",
+                    venv_dir.display()
+                ),
+            );
+            let parent_dir = venv_dir.parent().unwrap_or(venv_dir.as_path());
+            if let Err(err) = run_checked_step(
+                &base_python,
+                &["-m", "venv", &venv_dir.to_string_lossy()],
+                parent_dir,
+                "Creating virtual environment failed",
+            ) {
+                #[cfg(all(unix, not(target_os = "macos")))]
+                if err.contains("ensurepip") || err.contains("venv") {
+                    return Err(format!(
+                        "{err}. On Debian/Ubuntu, install `python3-venv` (e.g. `sudo apt install python3-venv`) and try again."
+                    ));
+                }
+                return Err(err);
             }
-            return Err(err);
         }
     }
 
@@ -707,35 +745,62 @@ fn run_venv_setup(
 ) -> Result<(), String> {
     let venv_dir = storage.tracks_venv_dir();
     let venv_python = ensure_venv_created(app, storage)?;
+    let path_env = augmented_path_env();
+    let uv_bin = uv_bootstrap::find_existing_uv(storage, &path_env);
 
     let _ = app.emit(
         "tracks:setup-log",
         "Installing FastAPI, HT-Demucs, BS-RoFormer, Beat This!, Whisper, and DSP dependencies...",
     );
-    run_checked_step(
-        &venv_python,
-        &["-m", "pip", "install", "--upgrade", "pip"],
-        &venv_dir,
-        "Upgrading pip failed",
-    )?;
 
     // Prefer installing from requirements.txt so read-only app bundles never receive *.egg-info writes
     let req_file = engine_dir.join("requirements.txt");
-    if req_file.is_file() {
-        let req_str = req_file.to_string_lossy().to_string();
-        run_checked_step(
-            &venv_python,
-            &["-m", "pip", "install", "-r", &req_str],
-            &venv_dir,
-            "Installing Track Extraction dependencies failed",
-        )?;
+    if let Some(uv) = uv_bin {
+        if req_file.is_file() {
+            let req_str = req_file.to_string_lossy().to_string();
+            uv_bootstrap::uv_pip_install(
+                &uv,
+                &venv_python,
+                storage,
+                &["-r", &req_str],
+                &venv_dir,
+                &path_env,
+                "Installing Track Extraction dependencies failed",
+            )?;
+        } else {
+            uv_bootstrap::uv_pip_install(
+                &uv,
+                &venv_python,
+                storage,
+                &["."],
+                engine_dir,
+                &path_env,
+                "Installing Track Extraction dependencies failed",
+            )?;
+        }
     } else {
         run_checked_step(
             &venv_python,
-            &["-m", "pip", "install", "."],
-            engine_dir,
-            "Installing Track Extraction dependencies failed",
+            &["-m", "pip", "install", "--upgrade", "pip"],
+            &venv_dir,
+            "Upgrading pip failed",
         )?;
+        if req_file.is_file() {
+            let req_str = req_file.to_string_lossy().to_string();
+            run_checked_step(
+                &venv_python,
+                &["-m", "pip", "install", "-r", &req_str],
+                &venv_dir,
+                "Installing Track Extraction dependencies failed",
+            )?;
+        } else {
+            run_checked_step(
+                &venv_python,
+                &["-m", "pip", "install", "."],
+                engine_dir,
+                "Installing Track Extraction dependencies failed",
+            )?;
+        }
     }
 
     let _ = app.emit("tracks:setup-log", "Extraction engine ready — starting service...");

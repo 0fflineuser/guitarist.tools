@@ -1,0 +1,318 @@
+"""Distortion-proof multi-stem feature extraction & beat-grid sanitization for tab-to-song sync."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import librosa
+import numpy as np
+from scipy.signal import butter, sosfilt
+
+HSMM_SR = 22050
+HSMM_HOP = 512  # ~23.2 ms high-resolution frame hop (~43.07 fps)
+HSMM_FPS = HSMM_SR / HSMM_HOP
+MAX_QUARTER_NOTE_DT_FOLD_SEC = 0.255  # > ~235 BPM indicates double-time beat-tracker glitch
+
+
+def split_mix_into_virtual_stems(
+    y_mix: np.ndarray,
+    sr: int = HSMM_SR,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Splits an unseparated full-mix track into virtual (guitar, bass, rhythm) bands via 4th-order IIR filters."""
+    if len(y_mix) < 64:
+        empty = y_mix.astype(np.float32)
+        return empty, empty, empty
+    sos_low = butter(4, 240.0, btype="lowpass", fs=sr, output="sos")
+    sos_mid = butter(4, [240.0, 4500.0], btype="bandpass", fs=sr, output="sos")
+    y_bass = sosfilt(sos_low, y_mix).astype(np.float32)
+    y_guitar = sosfilt(sos_mid, y_mix).astype(np.float32)
+    return y_guitar, y_bass, y_guitar
+
+
+def _fold_double_time_runs(
+    times: list[float],
+    dbs: list[bool],
+) -> tuple[list[float], list[bool]]:
+    """Folds ultra-fast phantom 2x beat runs (>235 BPM) while preserving genuine tempo changes."""
+    folded_t: list[float] = [times[0]]
+    folded_db: list[bool] = [dbs[0]]
+    i = 1
+    while i < len(times):
+        dt = times[i] - folded_t[-1]
+        if dt < MAX_QUARTER_NOTE_DT_FOLD_SEC and i + 1 < len(times):
+            i += 1
+            folded_t.append(times[i])
+            folded_db.append(dbs[i] or dbs[i - 1])
+        else:
+            folded_t.append(times[i])
+            folded_db.append(dbs[i])
+        i += 1
+    return folded_t, folded_db
+
+
+def _fill_dead_beat_gaps(
+    times: list[float],
+    dbs: list[bool],
+) -> tuple[list[float], list[bool], float]:
+    """Interpolates moderate interior dead gaps (2–12 beats) without fabricating beats across long intros."""
+    bt = np.asarray(times, dtype=np.float64)
+    med_dt = float(np.median(np.diff(bt))) if len(bt) > 1 else 0.5
+    clean_t: list[float] = [times[0]]
+    clean_db: list[bool] = [dbs[0]]
+    for k in range(1, len(times)):
+        gap = times[k] - clean_t[-1]
+        if gap > max(1.8 * med_dt, 1.25):
+            n_fill = int(round(gap / max(med_dt, 0.1)))
+            if 2 <= n_fill <= 12:
+                for m in range(1, n_fill):
+                    clean_t.append(clean_t[-1] + gap / n_fill)
+                    clean_db.append(False)
+        clean_t.append(times[k])
+        clean_db.append(dbs[k])
+    return clean_t, clean_db, med_dt
+
+
+def sanitize_beat_grid(
+    beats_raw: list[dict[str, Any]],
+    audio_duration_sec: float,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Returns sanitized `(beat_times, is_downbeat)` with folded 2x glitches and boundary pickup/outro padding."""
+    valid = [b for b in beats_raw if "time" in b and 0.0 <= float(b["time"]) <= audio_duration_sec]
+    valid.sort(key=lambda b: float(b["time"]))
+    if len(valid) < 4:
+        return np.array([], dtype=np.float64), np.array([], dtype=bool)
+
+    raw_t = [float(b["time"]) for b in valid]
+    raw_db = [bool(b.get("is_downbeat")) for b in valid]
+    folded_t, folded_db = _fold_double_time_runs(raw_t, raw_db)
+    clean_t, clean_db, med_dt = _fill_dead_beat_gaps(folded_t, folded_db)
+
+    first_dt = (
+        float(np.median(np.diff(clean_t[: min(12, len(clean_t))]))) if len(clean_t) > 2 else med_dt
+    )
+    last_dt = (
+        float(np.median(np.diff(clean_t[max(0, len(clean_t) - 12) :])))
+        if len(clean_t) > 2
+        else med_dt
+    )
+
+    pre_t: list[float] = []
+    pre_db: list[bool] = []
+    cur = clean_t[0] - first_dt
+    while cur >= -0.02 and len(pre_t) < 4:
+        pre_t.append(max(0.0, cur))
+        pre_db.append(False)
+        cur -= first_dt
+    pre_t.reverse()
+    pre_db.reverse()
+    if (not pre_t or pre_t[0] > 0.15) and clean_t[0] > 0.15:
+        pre_t.insert(0, 0.0)
+        pre_db.insert(0, False)
+
+    post_t: list[float] = []
+    post_db: list[bool] = []
+    cur = clean_t[-1] + last_dt
+    while cur <= audio_duration_sec + 0.05 and len(post_t) < 8:
+        post_t.append(min(audio_duration_sec, cur))
+        post_db.append(False)
+        cur += last_dt
+    if not post_t or audio_duration_sec - post_t[-1] > 0.15:
+        post_t.append(audio_duration_sec)
+        post_db.append(False)
+
+    all_t = np.asarray(pre_t + clean_t + post_t, dtype=np.float64)
+    all_db = np.asarray(pre_db + clean_db + post_db, dtype=bool)
+    keep = np.concatenate([[True], np.diff(all_t) > 0.08])
+    return all_t[keep], all_db[keep]
+
+
+def _extract_log_cqt_chroma(
+    y: np.ndarray,
+    sr: int,
+    hop: int,
+    fmin_note: str,
+    n_bins: int,
+    tuning: float,
+    log_scale: float,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Computes log-compressed CQT folded to 12 pitch classes alongside normalized RMS activity."""
+    cqt = np.abs(
+        librosa.cqt(
+            y=y.astype(np.float32),
+            sr=sr,
+            hop_length=hop,
+            fmin=librosa.note_to_hz(fmin_note),
+            n_bins=n_bins,
+            bins_per_octave=12,
+            tuning=tuning,
+        )
+    )
+    log_cqt = np.log1p(log_scale * cqt)
+    chroma = np.zeros((12, log_cqt.shape[1]), dtype=np.float32)
+    base_pc = int(round(librosa.note_to_midi(fmin_note))) % 12
+    for b in range(log_cqt.shape[0]):
+        chroma[(b + base_pc) % 12] += log_cqt[b]
+    rms = librosa.feature.rms(y=y.astype(np.float32), frame_length=hop * 2, hop_length=hop)[0]
+    p85 = float(np.percentile(rms, 85)) if len(rms) else 1e-5
+    act = np.clip(rms / max(p85, 1e-5), 0.0, 1.0).astype(np.float32)
+    return chroma, act
+
+
+def extract_multistem_sync_features(
+    y_guitar: np.ndarray,
+    y_bass: np.ndarray | None = None,
+    y_rhythm: np.ndarray | None = None,
+    sr: int = HSMM_SR,
+    hop: int = HSMM_HOP,
+) -> dict[str, Any]:
+    """Extracts 4 complementary distortion-proof feature streams (~43 Hz) with auto fine-tuning."""
+    if len(y_guitar) < hop:
+        return {
+            "guitar_chroma": np.zeros((12, 1), dtype=np.float32),
+            "bass_chroma": np.zeros((12, 1), dtype=np.float32),
+            "onset_env": np.zeros(1, dtype=np.float32),
+            "guitar_act": np.zeros(1, dtype=np.float32),
+            "bass_act": np.zeros(1, dtype=np.float32),
+            "tuning_cents": 0.0,
+            "fps": sr / hop,
+            "duration_sec": len(y_guitar) / sr,
+        }
+
+    # Estimate fine fractional tuning on bass (cleanest fundamental) falling back to guitar
+    y_tune_src = y_bass if (y_bass is not None and len(y_bass) > sr * 2) else y_guitar
+    try:
+        tuning = float(librosa.estimate_tuning(y=y_tune_src[: min(len(y_tune_src), sr * 120)], sr=sr))
+    except Exception:
+        tuning = 0.0
+
+    g_chr, g_act = _extract_log_cqt_chroma(y_guitar, sr, hop, "E2", 60, tuning, 12.0)
+
+    if y_bass is not None and len(y_bass) >= hop:
+        b_chr, b_act = _extract_log_cqt_chroma(y_bass, sr, hop, "E1", 48, tuning, 15.0)
+    else:
+        b_chr, b_act = g_chr.copy(), g_act.copy()
+
+    y_on_src = y_rhythm if (y_rhythm is not None and len(y_rhythm) >= hop) else y_guitar
+    mel = librosa.feature.melspectrogram(
+        y=y_on_src.astype(np.float32), sr=sr, n_fft=1024, hop_length=hop, n_mels=64, fmin=80, fmax=6000
+    )
+    mel_db = librosa.power_to_db(mel, ref=np.max)
+    on_env = librosa.onset.onset_strength(S=mel_db, sr=sr, hop_length=hop, lag=2, max_size=3).astype(
+        np.float32
+    )
+    on_p95 = float(np.percentile(on_env, 95)) if len(on_env) else 1e-5
+    on_env = np.clip(on_env / max(on_p95, 1e-5), 0.0, 1.0)
+
+    n_frames = min(g_chr.shape[1], b_chr.shape[1], len(g_act), len(b_act), len(on_env))
+    g_chr, b_chr = g_chr[:, :n_frames], b_chr[:, :n_frames]
+    g_act, b_act, on_env = g_act[:n_frames], b_act[:n_frames], on_env[:n_frames]
+
+    g_n = np.linalg.norm(g_chr, axis=0, keepdims=True)
+    g_chr = np.where((g_n > 1e-6) & (g_act[None, :] > 0.10), g_chr / np.maximum(g_n, 1e-6), 0.0)
+    b_n = np.linalg.norm(b_chr, axis=0, keepdims=True)
+    b_chr = np.where((b_n > 1e-6) & (b_act[None, :] > 0.10), b_chr / np.maximum(b_n, 1e-6), 0.0)
+
+    return {
+        "guitar_chroma": g_chr.astype(np.float32),
+        "bass_chroma": b_chr.astype(np.float32),
+        "onset_env": on_env.astype(np.float32),
+        "guitar_act": g_act.astype(np.float32),
+        "bass_act": b_act.astype(np.float32),
+        "tuning_cents": round(tuning * 100.0, 1),
+        "fps": sr / hop,
+        "duration_sec": len(y_guitar) / sr,
+    }
+
+
+def build_tab_bar_templates(
+    bars: list[dict[str, Any]],
+    sub_per_beat: int = 2,
+) -> list[dict[str, Any]]:
+    """Pre-renders each tab bar into distortion-aware guitar, bass-root, onset, and activity templates."""
+    templates: list[dict[str, Any]] = []
+    for bar in bars:
+        beats = max(1, int(round(float(bar.get("beats") or 4.0))))
+        n_sub = beats * sub_per_beat
+        steps = max(1, int(bar.get("stepsPerBar") or 8))
+
+        gc = np.zeros((12, n_sub), dtype=np.float32)
+        bc = np.zeros((12, n_sub), dtype=np.float32)
+        on = np.zeros(n_sub, dtype=np.float32)
+        ac = np.zeros(n_sub, dtype=np.float32)
+
+        for col in bar.get("columns", []):
+            notes = col.get("notes") or []
+            if not notes:
+                continue
+            step = max(0, int(col.get("stepInBar", 0)))
+            s0 = min(n_sub - 1, int(round((step / steps) * n_sub)))
+            low_midi = min(int(n.get("midiNote", 40)) for n in notes)
+            if any(not n.get("tied") for n in notes):
+                on[s0] = 1.0
+            for nt in notes:
+                midi = int(nt.get("midiNote", 40))
+                dur_s = max(1.0, float(nt.get("durationSteps") or 1.0))
+                s1 = max(s0 + 1, min(n_sub, int(round(((step + dur_s) / steps) * n_sub))))
+                pc = midi % 12
+                w = 0.75 if nt.get("tied") else 1.0
+                gc[pc, s0:s1] += w
+                gc[(pc + 7) % 12, s0:s1] += 0.32 * w
+                gc[(pc + 4) % 12, s0:s1] += 0.10 * w
+                ac[s0:s1] = 1.0
+                if midi == low_midi:
+                    bc[pc, s0:s1] += w
+                    bc[(pc + 7) % 12, s0:s1] += 0.18 * w
+
+        gn = np.linalg.norm(gc, axis=0, keepdims=True)
+        gc = np.where(gn > 1e-6, gc / np.maximum(gn, 1e-6), 0.0)
+        bn = np.linalg.norm(bc, axis=0, keepdims=True)
+        bc = np.where(bn > 1e-6, bc / np.maximum(bn, 1e-6), 0.0)
+        templates.append({"beats": beats, "S": n_sub, "gc": gc, "bc": bc, "on": on, "ac": ac})
+    return templates
+
+
+def pool_features_to_subbeats(
+    feats: dict[str, Any],
+    beat_times: np.ndarray,
+    sub_per_beat: int = 2,
+) -> dict[str, np.ndarray]:
+    """Pools frame-level multi-stem audio features onto every sub-beat interval."""
+    fps = float(feats["fps"])
+    g_chr, b_chr = feats["guitar_chroma"], feats["bass_chroma"]
+    on_env, g_act, b_act = feats["onset_env"], feats["guitar_act"], feats["bass_act"]
+    n_frames = g_chr.shape[1]
+
+    sub_times: list[float] = []
+    for k in range(len(beat_times) - 1):
+        t0, t1 = float(beat_times[k]), float(beat_times[k + 1])
+        for s in range(sub_per_beat):
+            sub_times.append(t0 + (s / sub_per_beat) * (t1 - t0))
+    sub_times.append(float(beat_times[-1]))
+    sub_t = np.asarray(sub_times, dtype=np.float64)
+    n_slots = len(sub_t) - 1
+
+    pg = np.zeros((12, n_slots), dtype=np.float32)
+    pb = np.zeros((12, n_slots), dtype=np.float32)
+    po = np.zeros(n_slots, dtype=np.float32)
+    pa_g = np.zeros(n_slots, dtype=np.float32)
+    pa_b = np.zeros(n_slots, dtype=np.float32)
+
+    for j in range(n_slots):
+        f0 = max(0, min(n_frames - 1, int(round(sub_t[j] * fps))))
+        f1 = max(f0 + 1, min(n_frames, int(round(sub_t[j + 1] * fps))))
+        f_on_end = max(f0 + 1, min(n_frames, f0 + max(2, int(round((f1 - f0) * 0.65)))))
+        po[j] = float(np.max(on_env[f0:f_on_end]))
+        pa_g[j] = float(np.mean(g_act[f0:f1]))
+        pa_b[j] = float(np.mean(b_act[f0:f1]))
+
+        sg = np.mean(g_chr[:, f0:f1], axis=1)
+        gn = float(np.linalg.norm(sg))
+        if gn > 1e-6 and pa_g[j] > 0.12:
+            pg[:, j] = sg / gn
+
+        sb = np.mean(b_chr[:, f0:f1], axis=1)
+        bn = float(np.linalg.norm(sb))
+        if bn > 1e-6 and pa_b[j] > 0.12:
+            pb[:, j] = sb / bn
+
+    return {"sub_times": sub_t, "gc": pg, "bc": pb, "on": po, "ga": pa_g, "ba": pa_b}

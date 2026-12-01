@@ -18,11 +18,14 @@ import {
 } from '../../domain/tuning';
 import {
   GEMINI_TAB_MODEL,
-  importTabPdf,
   resolveImportedBpm,
   type PdfImportProgress,
 } from '../../audio/pdfTabImporter';
-import { getRuntimeCapabilities } from '../../audio/runtimeCapabilities';
+import {
+  importTabFromFile,
+  isSupportedTabFileName,
+  SUPPORTED_TAB_FILE_ACCEPT,
+} from '../../audio/tabImport';
 import { usePractice } from '../../state/store';
 import { Button, ModalDialog, SegmentedControl } from '../ui/Primitives';
 import { TabTuningControl } from './TabTuningControl';
@@ -65,7 +68,6 @@ export function UploadTabModal({
   onImported,
 }: UploadTabModalProps) {
   const { data } = usePractice();
-  const { isTabUploadAvailable } = getRuntimeCapabilities();
   const idPrefix = useId();
 
   const [targetFolderId, setTargetFolderId] = useState<string>(defaultFolderId ?? '');
@@ -78,9 +80,7 @@ export function UploadTabModal({
     normalizeGuitarTuning(data.guitarTuning),
   );
 
-  const [sourceMode, setSourceMode] = useState<'pdf' | 'ascii'>(
-    isTabUploadAvailable ? 'pdf' : 'ascii',
-  );
+  const [sourceMode, setSourceMode] = useState<'pdf' | 'ascii'>('pdf');
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
   const [asciiInput, setAsciiInput] = useState('');
@@ -100,26 +100,26 @@ export function UploadTabModal({
     return () => window.clearInterval(id);
   }, [isParsing]);
 
-  const acceptPdfFile = (file: File | null) => {
+  const acceptTabFile = (file: File | null) => {
     setError(null);
     if (!file) {
       setSelectedFile(null);
       return;
     }
-    const isPdf = file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
-    if (!isPdf) {
-      setError('Please select a .pdf guitar tab file.');
+    const ok = file.type === 'application/pdf' || isSupportedTabFileName(file.name);
+    if (!ok) {
+      setError('Please select a .pdf, Guitar Pro (.gp), or MusicXML (.musicxml / .xml) file.');
       return;
     }
     setSelectedFile(file);
-    if (!songTitle) setSongTitle(file.name.replace(/\.pdf$/i, ''));
+    if (!songTitle) setSongTitle(file.name.replace(/\.(pdf|gp|musicxml|xml)$/i, ''));
   };
 
   const handleDropPdf = (e: DragEvent<HTMLButtonElement>) => {
     e.preventDefault();
     setIsDraggingFile(false);
     const file = e.dataTransfer.files?.[0] ?? null;
-    acceptPdfFile(file);
+    acceptTabFile(file);
   };
 
   const handleRoleChange = (role: TabTrackRole) => {
@@ -130,10 +130,6 @@ export function UploadTabModal({
 
   const handleImport = async () => {
     setError(null);
-    if (sourceMode === 'pdf' && !isTabUploadAvailable) {
-      setError('PDF upload requires the Desktop app. Switch to Paste ASCII to import tabs on the web.');
-      return;
-    }
     const precheckBpm = resolveImportedBpm(bpmInput);
     if ('error' in precheckBpm) {
       setError(precheckBpm.error);
@@ -147,25 +143,27 @@ export function UploadTabModal({
     let detectedBpm: number | undefined;
     let detectedTitle: string | undefined;
     let detectedArtist: string | undefined;
+    let detectedTuning: GuitarTuningConfig | undefined;
     let sourceFileName: string | undefined;
 
     try {
       setIsParsing(true);
       setElapsedSec(0);
-      setProgress({ phase: 'encoding', message: 'Preparing upload…', logs: ['Preparing upload…'] });
+      setProgress({ phase: 'encoding', message: 'Preparing import…', logs: ['Preparing local zero-Python import…'] });
 
       if (sourceMode === 'pdf') {
         if (!selectedFile) {
-          setError('Choose a tab PDF file to upload.');
+          setError('Choose a tab file (.pdf, .gp, or .musicxml) to upload.');
           return;
         }
         sourceFileName = selectedFile.name;
-        const result = await importTabPdf(selectedFile, geminiApiKey, setProgress);
+        const result = await importTabFromFile(selectedFile, geminiApiKey, setProgress);
         ascii = result.ascii;
         parsedBars = result.bars;
         detectedBpm = result.bpm;
         detectedTitle = result.title;
         detectedArtist = result.artist;
+        detectedTuning = result.tuning;
       } else {
         ascii = asciiInput.trim();
         if (!ascii) {
@@ -180,24 +178,28 @@ export function UploadTabModal({
         return;
       }
 
+      const effectiveTuning = detectedTuning ?? tabTuning;
       const rawBars =
-        parsedBars && parsedBars.length > 0 ? parsedBars : parseAsciiTabToBars(ascii, tabTuning);
-      const bars = recomputeBarsMidiForTuning(rawBars, tabTuning);
+        parsedBars && parsedBars.length > 0 ? parsedBars : parseAsciiTabToBars(ascii, effectiveTuning);
+      const bars = recomputeBarsMidiForTuning(rawBars, effectiveTuning);
       if (bars.length === 0) {
-        setError(`Could not detect any ${tabTuning.stringCount}-string guitar tab bars.`);
+        setError(`Could not detect any ${effectiveTuning.stringCount}-string guitar tab bars.`);
         return;
       }
 
       const now = new Date().toISOString();
       const finalTitle =
-        songTitle.trim() || detectedTitle || selectedFile?.name.replace(/\.pdf$/i, '') || 'Untitled Tab';
+        songTitle.trim() ||
+        detectedTitle ||
+        selectedFile?.name.replace(/\.(pdf|gp|musicxml|xml)$/i, '') ||
+        'Untitled Tab';
       const freshDoc: CustomTabDocument = {
         id: createUid('tabdoc'),
         title: finalTitle,
-        artist: songArtist.trim() || detectedArtist || formatTuningShortName(tabTuning),
+        artist: songArtist.trim() || detectedArtist || formatTuningShortName(effectiveTuning),
         folderId: targetFolderId || null,
         bpm: resolvedBpm.bpm,
-        tuning: tabTuning,
+        tuning: effectiveTuning,
         role: trackRole,
         trackName: trackName.trim() || 'Guitar Track',
         ...(sourceFileName ? { sourceFileName } : {}),
@@ -221,7 +223,7 @@ export function UploadTabModal({
   return (
     <ModalDialog
       open={open}
-      title="Upload Tab (PDF or ASCII)"
+      title="Upload Tab (PDF, Guitar Pro, MusicXML, or ASCII)"
       onClose={onClose}
       footer={
         <>
@@ -244,7 +246,7 @@ export function UploadTabModal({
           value={sourceMode}
           onChange={setSourceMode}
           options={[
-            ...(isTabUploadAvailable ? [{ value: 'pdf' as const, label: 'Upload PDF' }] : []),
+            { value: 'pdf', label: 'Upload File' },
             { value: 'ascii', label: 'Paste ASCII' },
           ]}
         />
@@ -367,11 +369,11 @@ export function UploadTabModal({
             ref={fileInputRef}
             type="file"
             name="tabPdf"
-            accept=".pdf,application/pdf"
+            accept={SUPPORTED_TAB_FILE_ACCEPT}
             className="sr-only"
             tabIndex={-1}
             onChange={(e) => {
-              acceptPdfFile(e.target.files?.[0] ?? null);
+              acceptTabFile(e.target.files?.[0] ?? null);
               e.target.value = '';
             }}
           />
@@ -390,31 +392,31 @@ export function UploadTabModal({
               className={`material-symbols-outlined ${styles.fileDropIcon}`}
               aria-hidden="true"
             >
-              picture_as_pdf
+              upload_file
             </span>
             {selectedFile ? (
               <>
                 <span className={styles.fileDropName}>{selectedFile.name}</span>
                 <span className={styles.fileDropMeta}>
-                  {(selectedFile.size / 1024).toFixed(0)} KB · Click or drop another PDF to replace
+                  {(selectedFile.size / 1024).toFixed(0)} KB · Click or drop another file to replace
                 </span>
               </>
             ) : (
-              <span>Click to choose or drop a Guitar Tab PDF (.pdf)</span>
+              <span>Click to choose or drop a PDF (.pdf), Guitar Pro (.gp), or MusicXML (.musicxml)</span>
             )}
           </button>
 
           <div className={styles.field}>
             <span>
-              Gemini API Key{' '}
+              Offline Zero-Python Importer{' '}
               <span className={styles.optionalTag}>
                 {data.geminiApiKey?.trim()
-                  ? `(configured in Settings · uses ${GEMINI_TAB_MODEL} for visual/scanned PDFs)`
-                  : `(not set · optional for visual/scanned PDFs)`}
+                  ? `(100% free local Vector/OMR + optional ${GEMINI_TAB_MODEL} fallback for blurry scans)`
+                  : `(100% free & local — no API key required)`}
               </span>
             </span>
             <Link to="/settings" onClick={onClose} style={{ fontSize: 'var(--text-xs)', color: 'var(--accent-primary)' }}>
-              {data.geminiApiKey?.trim() ? 'Manage Gemini API key in Settings →' : 'Add Gemini API key in Settings →'}
+              {data.geminiApiKey?.trim() ? 'Manage optional Gemini fallback key in Settings →' : 'Optional: add Gemini key for blurry photo scans →'}
             </Link>
           </div>
         </>

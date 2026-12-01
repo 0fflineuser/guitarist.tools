@@ -267,7 +267,8 @@ function DesktopTrackExtractionStudio() {
     [apiBaseUrl],
   );
 
-  const isEngineReady = Boolean(apiBaseUrl) && Boolean(engineStatus?.ffmpegReady);
+  const hasAudioDecoder = Boolean(engineStatus?.nativeDecoderReady || engineStatus?.ffmpegReady);
+  const isEngineReady = Boolean(apiBaseUrl) && hasAudioDecoder;
 
   return (
     <div className={styles.page}>
@@ -354,7 +355,7 @@ function DesktopTrackExtractionStudio() {
         </div>
       )}
 
-      {(!apiBaseUrl || !engineStatus?.ffmpegReady || engineError) && (
+      {(!apiBaseUrl || !hasAudioDecoder || engineError) && (
         <section className={styles.engineBanner} aria-label="Track extraction engine status">
           <div className={styles.engineBannerInfo}>
             <div className={styles.engineBannerTitle}>
@@ -369,17 +370,17 @@ function DesktopTrackExtractionStudio() {
                   ? 'Starting Local Track Extraction Engine…'
                   : !engineStatus?.pythonReady
                     ? 'Local AI Extraction Runtime Not Installed Yet'
-                    : !engineStatus?.ffmpegReady
-                      ? 'FFmpeg Required for Audio/Video Decoding'
+                    : !hasAudioDecoder
+                      ? 'Audio Decoder Required for Song Imports'
                       : 'Local Track Extraction Engine Offline'}
               </span>
             </div>
             <p className={styles.engineBannerSub}>
               {engineError ??
                 (!engineStatus?.pythonReady
-                  ? 'Install the isolated Python stem-separation environment into your Desktop data folder (one-time setup).'
-                  : !engineStatus?.ffmpegReady
-                    ? 'Install FFmpeg (macOS: `brew install ffmpeg`, Windows: `winget install Gyan.FFmpeg`, Linux: `sudo apt install ffmpeg`) so audio and video files can be decoded.'
+                  ? 'Automatically downloads a self-contained Python 3.12 runtime and open-source stem models into your Desktop data folder (no pre-installed Python or FFmpeg required).'
+                  : !hasAudioDecoder
+                    ? 'Install FFmpeg or restart the Desktop app so audio files can be decoded natively.'
                     : 'Start the local FastAPI + HT-Demucs / BS-RoFormer worker to extract stems.' )}
             </p>
           </div>

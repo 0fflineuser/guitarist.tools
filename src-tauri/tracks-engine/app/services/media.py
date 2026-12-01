@@ -1,10 +1,16 @@
-"""FFmpeg-backed media probing, audio extraction, normalization, and encoding."""
+"""Self-contained audio probing, normalization, and mixing (native soundfile/scipy first, optional FFmpeg fallback)."""
 
 from __future__ import annotations
 
 import json
+import math
+import shutil
 import subprocess
 from pathlib import Path
+
+import numpy as np
+import soundfile as sf
+from scipy.signal import resample_poly
 
 from app.errors import MediaProcessingError, UnsupportedMediaError
 from app.models import MediaProbeResult, OutputFormat
@@ -30,7 +36,19 @@ def validate_filename(filename: str, allowed_extensions: frozenset[str]) -> str:
 
 
 def probe_media(input_path: Path) -> MediaProbeResult:
-    """Inspect a media file with ffprobe and verify it contains a valid audio stream."""
+    """Inspect a media file via native libsndfile first, falling back to ffprobe for video/MP4 containers."""
+    try:
+        info = sf.info(str(input_path))
+        if info.frames > 0 and info.samplerate > 0 and info.channels > 0:
+            return MediaProbeResult(
+                duration_seconds=float(info.frames) / float(info.samplerate),
+                sample_rate=int(info.samplerate),
+                channels=int(info.channels),
+                has_audio=True,
+            )
+    except Exception:
+        pass
+
     command = [
         "ffprobe",
         "-v",
@@ -61,11 +79,37 @@ def probe_media(input_path: Path) -> MediaProbeResult:
     )
 
 
+def _to_stereo_float32(audio: np.ndarray) -> np.ndarray:
+    arr = np.asarray(audio, dtype=np.float32)
+    if arr.ndim == 1:
+        return np.stack([arr, arr], axis=1)
+    if arr.shape[1] == 1:
+        return np.repeat(arr, 2, axis=1)
+    if arr.shape[1] > 2:
+        return arr[:, :2]
+    return arr
+
+
+def _resample_stereo(audio: np.ndarray, src_sr: int, dst_sr: int) -> np.ndarray:
+    if src_sr == dst_sr or len(audio) == 0:
+        return audio
+    g = math.gcd(src_sr, dst_sr)
+    return resample_poly(audio, dst_sr // g, src_sr // g, axis=0).astype(np.float32)
+
+
 def extract_normalized_wav(
     input_path: Path, output_wav_path: Path, sample_rate: int = 44100
 ) -> Path:
-    """Extract audio from MP3/MP4/WAV into canonical stereo PCM WAV for ML inference."""
+    """Convert audio into canonical stereo 16-bit PCM WAV using native soundfile first, FFmpeg fallback."""
     output_wav_path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        data, sr = sf.read(str(input_path), dtype="float32", always_2d=True)
+        stereo = _resample_stereo(_to_stereo_float32(data), int(sr), sample_rate)
+        sf.write(str(output_wav_path), np.clip(stereo, -1.0, 1.0), sample_rate, subtype="PCM_16")
+        return output_wav_path
+    except Exception:
+        pass
+
     command = [
         "ffmpeg",
         "-y",
@@ -87,43 +131,73 @@ def extract_normalized_wav(
 def encode_stem_output(
     source_wav_path: Path, destination_path: Path, output_format: OutputFormat
 ) -> Path:
-    """Convert or copy a separated WAV stem into the requested output format."""
+    """Convert or copy a separated WAV stem into the requested output format (WAV works with zero FFmpeg)."""
     destination_path.parent.mkdir(parents=True, exist_ok=True)
     if output_format is OutputFormat.WAV:
-        command = [
-            "ffmpeg",
-            "-y",
-            "-i",
-            str(source_wav_path),
-            "-acodec",
-            "pcm_s16le",
-            str(destination_path),
-        ]
-    else:
-        command = [
-            "ffmpeg",
-            "-y",
-            "-i",
-            str(source_wav_path),
-            "-codec:a",
-            "libmp3lame",
-            "-b:a",
-            MP3_BITRATE,
-            str(destination_path),
-        ]
-    _run_subprocess(command, FFMPEG_TIMEOUT_SECONDS, "FFmpeg failed to encode stem")
+        try:
+            info = sf.info(str(source_wav_path))
+            if info.format == "WAV" and info.subtype == "PCM_16":
+                shutil.copy2(source_wav_path, destination_path)
+            else:
+                data, sr = sf.read(str(source_wav_path), dtype="float32", always_2d=True)
+                sf.write(str(destination_path), np.clip(data, -1.0, 1.0), sr, subtype="PCM_16")
+            return destination_path
+        except Exception:
+            command = [
+                "ffmpeg",
+                "-y",
+                "-i",
+                str(source_wav_path),
+                "-acodec",
+                "pcm_s16le",
+                str(destination_path),
+            ]
+            _run_subprocess(command, FFMPEG_TIMEOUT_SECONDS, "FFmpeg failed to encode WAV stem")
+            return destination_path
+
+    command = [
+        "ffmpeg",
+        "-y",
+        "-i",
+        str(source_wav_path),
+        "-codec:a",
+        "libmp3lame",
+        "-b:a",
+        MP3_BITRATE,
+        str(destination_path),
+    ]
+    _run_subprocess(command, FFMPEG_TIMEOUT_SECONDS, "FFmpeg failed to encode MP3 stem")
     return destination_path
 
 
 def mix_stems_to_wav(
     stem_paths: list[Path], output_wav_path: Path, sample_rate: int = 44100
 ) -> Path:
-    """Sum multiple stem audio files into a single canonical WAV for retroactive beat analysis."""
+    """Sum multiple stem audio files into a single canonical WAV natively via soundfile/numpy (zero FFmpeg)."""
     if not stem_paths:
         raise MediaProcessingError("No stem audio files available to reconstruct a mix.")
     output_wav_path.parent.mkdir(parents=True, exist_ok=True)
     if len(stem_paths) == 1:
         return extract_normalized_wav(stem_paths[0], output_wav_path, sample_rate)
+
+    try:
+        arrays: list[np.ndarray] = []
+        max_len = 0
+        for path in stem_paths:
+            data, sr = sf.read(str(path), dtype="float32", always_2d=True)
+            stereo = _resample_stereo(_to_stereo_float32(data), int(sr), sample_rate)
+            arrays.append(stereo)
+            max_len = max(max_len, len(stereo))
+        mix = np.zeros((max_len, 2), dtype=np.float32)
+        for arr in arrays:
+            mix[: len(arr)] += arr
+        peak = float(np.max(np.abs(mix))) if max_len > 0 else 0.0
+        if peak > 1.0:
+            mix /= peak
+        sf.write(str(output_wav_path), mix, sample_rate, subtype="PCM_16")
+        return output_wav_path
+    except Exception:
+        pass
 
     command: list[str] = ["ffmpeg", "-y"]
     for path in stem_paths:

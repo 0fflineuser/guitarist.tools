@@ -1,8 +1,10 @@
 mod audio;
+mod audio_decode;
 mod ollama;
 mod recording;
 mod storage;
 mod tracks;
+mod uv_bootstrap;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -424,6 +426,31 @@ async fn install_local_stt(
         .map_err(|e| format!("Failed to install local Whisper STT: {e}"))?
 }
 
+/// Decodes MP3/M4A/MP4/AAC/FLAC/OGG/WAV audio natively in Rust (`symphonia`) to 16-bit PCM WAV,
+/// removing any requirement for external `ffmpeg` binaries during song import.
+#[tauri::command]
+async fn decode_audio_to_wav(
+    request: tauri::ipc::Request<'_>,
+) -> Result<tauri::ipc::Response, String> {
+    let ext_hint = request
+        .headers()
+        .get("x-audio-ext")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
+    let raw_bytes = match request.body() {
+        tauri::ipc::InvokeBody::Raw(raw) => raw.clone(),
+        tauri::ipc::InvokeBody::Json(_) => {
+            return Err("Expected raw binary audio payload.".to_string());
+        }
+    };
+    let wav_bytes = tauri::async_runtime::spawn_blocking(move || {
+        audio_decode::decode_audio_bytes_to_wav(raw_bytes, ext_hint.as_deref())
+    })
+    .await
+    .map_err(|e| format!("Native audio decode task failed: {e}"))??;
+    Ok(tauri::ipc::Response::new(wav_bytes))
+}
+
 // ---------------------------------------------------------------------------
 // Local Ollama LLM Commands (Zero-CORS Native Localhost Bridge)
 // ---------------------------------------------------------------------------
@@ -519,6 +546,7 @@ pub fn run() {
             setup_tracks_engine,
             stop_tracks_engine,
             install_local_stt,
+            decode_audio_to_wav,
             get_ollama_status,
             start_ollama_service,
             pull_ollama_model,

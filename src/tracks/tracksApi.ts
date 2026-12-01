@@ -75,13 +75,36 @@ export async function getTrackJob(apiBaseUrl: string, jobId: string): Promise<Tr
   return (await response.json()) as TrackJobRecord;
 }
 
+const RUST_DECODABLE_EXTS = new Set(['mp3', 'm4a', 'mp4', 'aac', 'flac', 'ogg', 'oga']);
+
+async function maybeDecodeAudioNativelyToWav(file: File): Promise<File> {
+  if (!isTauriRuntime()) return file;
+  const dotIdx = file.name.lastIndexOf('.');
+  const ext = dotIdx >= 0 ? file.name.slice(dotIdx + 1).toLowerCase() : '';
+  if (!ext || ext === 'wav' || !RUST_DECODABLE_EXTS.has(ext)) return file;
+
+  try {
+    const invoke = await getInvoke();
+    const raw = await file.arrayBuffer();
+    const wavBuf = await invoke<ArrayBuffer>('decode_audio_to_wav', raw, {
+      headers: { 'x-audio-ext': ext },
+    });
+    const baseName = dotIdx >= 0 ? file.name.slice(0, dotIdx) : file.name;
+    return new File([wavBuf], `${baseName}.wav`, { type: 'audio/wav' });
+  } catch {
+    // Gracefully fall back to uploading the original container (handled by optional FFmpeg if installed)
+    return file;
+  }
+}
+
 export async function uploadTrackForExtraction(
   apiBaseUrl: string,
   file: File,
   options: TrackUploadOptions,
 ): Promise<TrackJobRecord> {
+  const uploadFile = await maybeDecodeAudioNativelyToWav(file);
   const formData = new FormData();
-  formData.append('file', file);
+  formData.append('file', uploadFile);
   formData.append('mode', options.mode);
   formData.append('output_format', options.outputFormat);
   formData.append('split_guitar', String(options.splitGuitar));

@@ -6,10 +6,12 @@ import {
   type StructuredBarInput,
   type TabBar,
 } from '../domain/tabModel';
+import type { GuitarTuningConfig } from '../domain/tuning';
 import {
   detectTabSystemsInRgba,
   renderAnnotatedSystemsCanvas,
 } from './tabImageAnnotator';
+import { parsePdfTabLocally } from './tabImport/localPdfTabEngine';
 
 /** Primary Gemini model ID for multimodal PDF tab transcription. */
 export const GEMINI_TAB_MODEL = 'gemini-4-hydrogen';
@@ -42,10 +44,19 @@ export interface PdfTabParseResult {
   title?: string;
   artist?: string;
   bpm?: number;
+  tuning?: GuitarTuningConfig;
   ascii: string;
   bars: TabBar[];
-  method: 'gemini-ai' | 'local-pdf-text';
+  method:
+    | 'local-guitarpro'
+    | 'local-musicxml'
+    | 'local-vector-pdf'
+    | 'local-omr-cnn'
+    | 'local-pdf-text'
+    | 'gemini-ai';
   model?: string;
+  meanConfidence?: number;
+  lowConfidenceCount?: number;
 }
 
 const GEMINI_PROMPT = `You are a precision guitar tablature optical music recognition (OMR) engine.
@@ -1023,18 +1034,83 @@ async function parseLocallyFromPdfText(
   };
 }
 
+const MIN_LOCAL_OMR_CONFIDENCE = 0.72;
+
 /**
- * Parses a guitar tab PDF using Gemini 4 Hydrogen (with live SSE streaming & automatic
- * 503/429 failover) when an API key is provided, or offline local PDF text extraction otherwise.
+ * Tiered zero-Python PDF tab importer:
+ *   1. Tier 1 (Native Vector PDF) -> Tier 2 (Deterministic OMR + Bundled 10 KB Zero-Shot CNN)
+ *   2. Offline ASCII PDF text fallback
+ *   3. Optional Tier 3 (Gemini Vision fallback ONLY when local OMR fails / has low confidence AND an API key is configured)
  */
 export async function importTabPdf(
   file: File,
   geminiApiKey?: string,
   onProgress?: (progress: PdfImportProgress) => void,
 ): Promise<PdfTabParseResult> {
-  const key = geminiApiKey?.trim();
-  if (key) {
-    return parseWithGeminiPdf(file, key, onProgress);
+  const logs: string[] = [];
+  const fallbackTitle = file.name.replace(/\.pdf$/i, '');
+
+  try {
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    const local = await parsePdfTabLocally(bytes, fallbackTitle, (_stage, detail, barsDetected) => {
+      logs.push(detail);
+      onProgress?.({
+        phase: _stage === 'done' ? 'done' : 'parsing',
+        message: detail,
+        barsDetected,
+        logs: [...logs],
+      });
+    });
+
+    if (local && local.bars.length > 0 && local.meanConfidence >= MIN_LOCAL_OMR_CONFIDENCE) {
+      return {
+        title: local.title,
+        artist: local.artist,
+        bpm: local.bpm,
+        tuning: local.tuning,
+        ascii: local.ascii,
+        bars: local.bars,
+        method: local.method,
+        meanConfidence: local.meanConfidence,
+        lowConfidenceCount: local.lowConfidenceCount,
+      };
+    }
+
+    // Low-confidence scan: escalate to Tier 3 Gemini only if API key is configured
+    const key = geminiApiKey?.trim();
+    if (key) {
+      logs.push('Low local OMR confidence — escalating to optional Gemini Vision fallback…');
+      onProgress?.({
+        phase: 'fallback',
+        message: 'Escalating blurry/complex scan to Gemini Vision…',
+        logs: [...logs],
+      });
+      return await parseWithGeminiPdf(file, key, onProgress);
+    }
+
+    if (local && local.bars.length > 0) {
+      return {
+        title: local.title,
+        artist: local.artist,
+        bpm: local.bpm,
+        ascii: local.ascii,
+        bars: local.bars,
+        method: local.method,
+        meanConfidence: local.meanConfidence,
+        lowConfidenceCount: local.lowConfidenceCount,
+      };
+    }
+  } catch (err) {
+    logs.push(`Local OMR note: ${err instanceof Error ? err.message : String(err)}`);
   }
-  return parseLocallyFromPdfText(file, onProgress);
+
+  try {
+    return await parseLocallyFromPdfText(file, onProgress, logs);
+  } catch (textErr) {
+    const key = geminiApiKey?.trim();
+    if (key) {
+      return parseWithGeminiPdf(file, key, onProgress);
+    }
+    throw textErr;
+  }
 }

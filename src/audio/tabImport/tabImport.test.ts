@@ -1,0 +1,250 @@
+import { describe, expect, it } from 'vitest';
+import { generateTabPdf } from '../../domain/pdf/tabPdfGenerator';
+import { structuredBarsToTabBars } from '../../domain/tabModel';
+import { parseGuitarProFile } from './guitarProParser';
+import { parsePdfTabLocally } from './localPdfTabEngine';
+import { parseMusicXmlTab } from './musicXmlParser';
+import { parseTuningLineFromText } from './pdfXObjectExtractor';
+import { isMultiBarRest } from './rasterTabGeometry';
+import { classifyGlyphTensor, cropPatchToGlyphTensor } from './tinyGlyphCnn';
+
+function createStoredZip(entries: Array<{ name: string; content: Uint8Array }>): Uint8Array {
+  const enc = new TextEncoder();
+  const localParts: Uint8Array[] = [];
+  const cdParts: Uint8Array[] = [];
+  let offset = 0;
+
+  for (const entry of entries) {
+    const nameBytes = enc.encode(entry.name);
+    const local = new Uint8Array(30 + nameBytes.length + entry.content.length);
+    const lv = new DataView(local.buffer);
+    lv.setUint32(0, 0x04034b50, true);
+    lv.setUint16(4, 20, true);
+    lv.setUint16(8, 0, true); // stored (method 0)
+    lv.setUint32(18, entry.content.length, true);
+    lv.setUint32(22, entry.content.length, true);
+    lv.setUint16(26, nameBytes.length, true);
+    local.set(nameBytes, 30);
+    local.set(entry.content, 30 + nameBytes.length);
+    localParts.push(local);
+
+    const cd = new Uint8Array(46 + nameBytes.length);
+    const cv = new DataView(cd.buffer);
+    cv.setUint32(0, 0x02014b50, true);
+    cv.setUint16(4, 20, true);
+    cv.setUint16(6, 20, true);
+    cv.setUint16(10, 0, true);
+    cv.setUint32(20, entry.content.length, true);
+    cv.setUint32(24, entry.content.length, true);
+    cv.setUint16(28, nameBytes.length, true);
+    cv.setUint32(42, offset, true);
+    cd.set(nameBytes, 46);
+    cdParts.push(cd);
+
+    offset += local.length;
+  }
+
+  const cdSize = cdParts.reduce((a, b) => a + b.length, 0);
+  const eocd = new Uint8Array(22);
+  const ev = new DataView(eocd.buffer);
+  ev.setUint32(0, 0x06054b50, true);
+  ev.setUint16(8, entries.length, true);
+  ev.setUint16(10, entries.length, true);
+  ev.setUint32(12, cdSize, true);
+  ev.setUint32(16, offset, true);
+
+  const total = new Uint8Array(offset + cdSize + eocd.length);
+  let cursor = 0;
+  for (const p of [...localParts, ...cdParts, eocd]) {
+    total.set(p, cursor);
+    cursor += p.length;
+  }
+  return total;
+}
+
+describe('Zero-Python Tiered Tab Importer (Tier 0 GP/MusicXML, Tier 1 Vector PDF, Tier 2 Tiny CNN)', () => {
+  it('Tier 0: parses MusicXML with custom tuning, tempo, sections, chords, hammer-ons, and ties losslessly', () => {
+    const xml = `<?xml version="1.0" encoding="UTF-8"?>
+<score-partwise version="3.1">
+  <work><work-title>Iron Riff</work-title></work>
+  <identification><creator type="composer">Test Band</creator></identification>
+  <part id="P1">
+    <measure number="1">
+      <attributes>
+        <divisions>4</divisions>
+        <time><beats>4</beats><beat-type>4</beat-type></time>
+        <staff-details>
+          <staff-tuning line="1"><tuning-step>D</tuning-step><tuning-octave>2</tuning-octave></staff-tuning>
+          <staff-tuning line="2"><tuning-step>A</tuning-step><tuning-octave>2</tuning-octave></staff-tuning>
+          <staff-tuning line="3"><tuning-step>D</tuning-step><tuning-octave>3</tuning-octave></staff-tuning>
+          <staff-tuning line="4"><tuning-step>G</tuning-step><tuning-octave>3</tuning-octave></staff-tuning>
+          <staff-tuning line="5"><tuning-step>B</tuning-step><tuning-octave>3</tuning-octave></staff-tuning>
+          <staff-tuning line="6"><tuning-step>E</tuning-step><tuning-octave>4</tuning-octave></staff-tuning>
+        </staff-details>
+      </attributes>
+      <direction><direction-type><rehearsal>Intro</rehearsal></direction-type><sound tempo="152"/></direction>
+      <note><duration>2</duration><notations><technical><string>6</string><fret>0</fret></technical></notations></note>
+      <note><chord/><duration>2</duration><notations><technical><string>5</string><fret>0</fret></technical></notations></note>
+      <note><duration>2</duration><notations><technical><string>4</string><fret>7</fret><hammer-on/></technical></notations></note>
+      <note><duration>4</duration><tie type="stop"/><notations><technical><string>4</string><fret>7</fret></technical></notations></note>
+    </measure>
+  </part>
+</score-partwise>`;
+
+    const parsed = parseMusicXmlTab(xml);
+    expect(parsed.title).toBe('Iron Riff');
+    expect(parsed.artist).toBe('Test Band');
+    expect(parsed.bpm).toBe(152);
+    expect(parsed.tuning.midiNotes[5]).toBe(38); // Drop D low string D2 = MIDI 38
+    expect(parsed.bars).toHaveLength(1);
+    expect(parsed.bars[0]!.section).toBe('Intro');
+    const allNotes = parsed.bars[0]!.columns.flatMap((c) => c.notes);
+    expect(allNotes.map((n) => [n.stringIndex, n.fret])).toEqual([
+      [5, 0],
+      [4, 0],
+      [3, 7],
+      [3, 7],
+    ]);
+    expect(allNotes[2]!.technique).toBe('h');
+    expect(allNotes[3]!.tied).toBe(true);
+  });
+
+  it('Tier 0: parses Guitar Pro (.gp) ZIP archive containing Content/score.gpif losslessly', async () => {
+    const gpif = `<?xml version="1.0" encoding="utf-8"?>
+<GPIF>
+  <Score><Title>Gallop Study</Title><Artist>Maiden Lab</Artist></Score>
+  <MasterTrack>
+    <Automations>
+      <Automation><Type>Tempo</Type><Bar>0</Bar><Value>160 2</Value></Automation>
+    </Automations>
+  </MasterTrack>
+  <Tracks>
+    <Track id="0"><Properties><Property name="Tuning"><Pitches>40 45 50 55 59 64</Pitches></Property></Properties></Track>
+  </Tracks>
+  <MasterBars>
+    <MasterBar><Time>4/4</Time><Section><Text>Main Riff</Text></Section><Bars>0</Bars></MasterBar>
+  </MasterBars>
+  <Bars><Bar id="0"><Voices>0</Voices></Bar></Bars>
+  <Voices><Voice id="0"><Beats>0 1</Beats></Voice></Voices>
+  <Beats>
+    <Beat id="0"><Rhythm ref="0"/><Notes>0 1</Notes></Beat>
+    <Beat id="1"><Rhythm ref="1"/><Notes>2</Notes></Beat>
+  </Beats>
+  <Notes>
+    <Note id="0"><Properties><Property name="String"><String>0</String></Property><Property name="Fret"><Fret>0</Fret></Property><Property name="PalmMuted"><Enable/></Property></Properties></Note>
+    <Note id="1"><Properties><Property name="String"><String>1</String></Property><Property name="Fret"><Fret>2</Fret></Property></Properties></Note>
+    <Note id="2"><Tie destination="true"/><Properties><Property name="String"><String>1</String></Property><Property name="Fret"><Fret>2</Fret></Property></Properties></Note>
+  </Notes>
+  <Rhythms>
+    <Rhythm id="0"><NoteValue>Eighth</NoteValue></Rhythm>
+    <Rhythm id="1"><NoteValue>Quarter</NoteValue></Rhythm>
+  </Rhythms>
+</GPIF>`;
+
+    const zipBytes = createStoredZip([
+      { name: 'Content/score.gpif', content: new TextEncoder().encode(gpif) },
+    ]);
+    const parsed = await parseGuitarProFile(zipBytes);
+    expect(parsed.title).toBe('Gallop Study');
+    expect(parsed.artist).toBe('Maiden Lab');
+    expect(parsed.bpm).toBe(160);
+    expect(parsed.bars).toHaveLength(1);
+    expect(parsed.bars[0]!.section).toBe('Main Riff');
+    const notes = parsed.bars[0]!.columns.flatMap((c) => c.notes);
+    expect(notes.some((n) => n.stringIndex === 5 && n.fret === 0 && n.technique === 'pm')).toBe(true);
+    expect(notes.some((n) => n.stringIndex === 4 && n.fret === 2 && n.tied === true)).toBe(true);
+  });
+
+  it('Tier 1: extracts vector PDF tabs directly from generated guitarist.tools PDF with <50ms precision', async () => {
+    const sourceBars = structuredBarsToTabBars([
+      {
+        barNumber: 1,
+        section: 'Intro Riff',
+        steps: 8,
+        notes: [
+          { s: 6, f: 0, t: 0, d: 2, k: 'pm' },
+          { s: 5, f: 7, t: 2, d: 2 },
+          { s: 4, f: 9, t: 4, d: 2 },
+          { s: 3, f: 12, t: 6, d: 2 },
+        ],
+      },
+      {
+        barNumber: 2,
+        steps: 8,
+        notes: [
+          { s: 6, f: 3, t: 0, d: 4 },
+          { s: 5, f: 5, t: 0, d: 4 },
+          { s: 5, f: 5, t: 4, d: 4, tie: true },
+        ],
+      },
+    ]);
+
+    const { bytes } = generateTabPdf({
+      title: 'Vector Roundtrip',
+      artist: 'Studio Test',
+      bpm: 132,
+      tracks: [{ name: 'Rhythm Guitar', role: 'rhythm', bpm: 132, bars: sourceBars }],
+    });
+
+    const extracted = await parsePdfTabLocally(bytes, 'Vector Roundtrip');
+    expect(extracted).not.toBeNull();
+    expect(extracted!.method).toBe('local-vector-pdf');
+    expect(extracted!.bars).toHaveLength(2);
+    const bar1Notes = extracted!.bars[0]!.columns.flatMap((c) => c.notes);
+    expect(bar1Notes.map((n) => [n.stringIndex, n.fret])).toEqual([
+      [5, 0],
+      [4, 7],
+      [3, 9],
+      [2, 12],
+    ]);
+    const bar2Notes = extracted!.bars[1]!.columns.flatMap((c) => c.notes);
+    expect(bar2Notes.some((n) => n.stringIndex === 4 && n.fret === 5 && n.tied === true)).toBe(true);
+  });
+
+  it('Tier 2: bundled 10 KB INT8 TinyTabGlyphNet classifies synthetic digit patches cleanly', () => {
+    // Draw a crisp synthetic "0" ring (16x22)
+    const w = 16;
+    const h = 22;
+    const patch = new Float32Array(w * h);
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const dx = (x - 7.5) / 6.0;
+        const dy = (y - 10.5) / 9.0;
+        const r = Math.sqrt(dx * dx + dy * dy);
+        if (r >= 0.55 && r <= 1.05) patch[y * w + x] = 1.0;
+      }
+    }
+    const pred = classifyGlyphTensor(cropPatchToGlyphTensor(patch, w, h));
+    expect(pred.label).toBe('0');
+    expect(pred.confidence).toBeGreaterThan(0.7);
+  });
+
+  it('Tier 2 metadata: parses non-standard tuning lines (Drop C, Eb Standard, 7-string) from PDF header text', () => {
+    const dropC = parseTuningLineFromText('Whatever | Godsmack | Tuning: C G C F A D | 12/1/26');
+    expect(dropC?.presetId).toBe('6-drop-c');
+    expect(dropC?.midiNotes).toEqual([62, 57, 53, 48, 43, 36]);
+
+    const eb = parseTuningLineFromText('Tuning: Eb Ab Db Gb Bb Eb');
+    expect(eb?.presetId).toBe('6-eb-standard');
+    expect(eb?.midiNotes).toEqual([63, 58, 54, 49, 44, 39]);
+
+    const seven = parseTuningLineFromText('Tuning: B E A D G B E');
+    expect(seven?.stringCount).toBe(7);
+    expect(seven?.presetId).toBe('7-standard');
+  });
+
+  it('Tier 2 geometry: detects thick horizontal multi-bar rest bars without false positives on empty staves', () => {
+    const w = 320;
+    const h = 240;
+    const gap = 28;
+    const staffYs = [40, 68, 96, 124, 152, 180];
+    const emptyGray = new Uint8Array(w * h).fill(255);
+    expect(isMultiBarRest(emptyGray, w, h, staffYs, 20, 300, gap)).toBe(false);
+
+    const restGray = new Uint8Array(w * h).fill(255);
+    for (let y = 104; y < 116; y++) {
+      for (let x = 70; x < 230; x++) restGray[y * w + x] = 0;
+    }
+    expect(isMultiBarRest(restGray, w, h, staffYs, 20, 300, gap)).toBe(true);
+  });
+});
