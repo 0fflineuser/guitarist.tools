@@ -5,7 +5,7 @@ import {
   getTuningStringLabels,
   type GuitarTuningConfig,
 } from '../../domain/tuning';
-import type { FretNoteGetter } from '../../domain/caged';
+import type { FretNote, FretNoteGetter } from '../../domain/caged';
 import styles from './Fretboard.module.css';
 
 const SINGLE_DOTS = new Set([3, 5, 7, 9, 15, 17, 19, 21]);
@@ -16,8 +16,27 @@ export interface FretboardProps {
   tuning?: GuitarTuningConfig;
   numFrets?: number;
   focusFret?: number;
+  activeFretWindow?: readonly [number, number] | null;
   livePosition?: { stringIndex: number; fret: number } | null;
   ariaLabel?: string;
+}
+
+function resolveNoteDotClasses(note: FretNote): string {
+  const classes = [styles.noteDot];
+
+  if (note.heatTone && note.heatLevel !== undefined) {
+    const prefix = note.heatTone === 'outside' ? 'heatOut_' : 'heatIn_';
+    classes.push(styles[`${prefix}${note.heatLevel}`] ?? '');
+    if (note.variant === 'root') classes.push(styles.heatRootRing);
+  } else {
+    classes.push(styles[`var_${note.variant}`] ?? '');
+    if (note.isPentatonic) classes.push(styles.pentatonic);
+    if (note.isChordTone) classes.push(styles.chordTone);
+    if (note.status === 'hit') classes.push(styles.noteHit);
+    if (note.status === 'wrong') classes.push(styles.noteWrong);
+  }
+
+  return classes.filter(Boolean).join(' ');
 }
 
 /** Keyboard-scrollable 22-fret 6-, 7-, or 8-string guitar fretboard synchronized to Studio Precision tokens. */
@@ -26,6 +45,7 @@ export function Fretboard({
   tuning = DEFAULT_GUITAR_TUNING_CONFIG,
   numFrets = NUM_FRETS,
   focusFret,
+  activeFretWindow = null,
   livePosition = null,
   ariaLabel = 'Interactive guitar fretboard',
 }: FretboardProps) {
@@ -55,17 +75,30 @@ export function Fretboard({
           style={{ '--string-count': tuning.stringCount } as CSSProperties}
         >
           <div className={styles.fretsLayer} aria-hidden="true">
-            {frets.map((fret) => (
-              <div key={fret} className={`${styles.fretSlot} ${fret === 0 ? styles.nutSlot : ''}`}>
-                {SINGLE_DOTS.has(fret) && <span className={styles.inlayDot} />}
-                {fret === 12 && (
-                  <span className={styles.doubleDot}>
-                    <span className={styles.inlayDot} />
-                    <span className={styles.inlayDot} />
-                  </span>
-                )}
-              </div>
-            ))}
+            {frets.map((fret) => {
+              const inWindow =
+                activeFretWindow !== null && fret >= activeFretWindow[0] && fret <= activeFretWindow[1];
+              return (
+                <div
+                  key={fret}
+                  className={[
+                    styles.fretSlot,
+                    fret === 0 ? styles.nutSlot : '',
+                    inWindow ? styles.fretInWindow : '',
+                  ]
+                    .filter(Boolean)
+                    .join(' ')}
+                >
+                  {SINGLE_DOTS.has(fret) && <span className={styles.inlayDot} />}
+                  {fret === 12 && (
+                    <span className={styles.doubleDot}>
+                      <span className={styles.inlayDot} />
+                      <span className={styles.inlayDot} />
+                    </span>
+                  )}
+                </div>
+              );
+            })}
           </div>
 
           <div className={styles.stringsLayer}>
@@ -75,7 +108,9 @@ export function Fretboard({
                 {frets.map((fret) => {
                   const midi = (tuning.midiNotes[sIdx] ?? 40) + fret;
                   const note = getNote(sIdx, fret, midi);
-                  const isLive = livePosition !== null && livePosition.stringIndex === sIdx && livePosition.fret === fret;
+                  const isLive =
+                    livePosition !== null && livePosition.stringIndex === sIdx && livePosition.fret === fret;
+                  const tooltipBelow = sIdx === 0;
                   return (
                     <div key={fret} className={`${styles.cell} ${fret === 0 ? styles.openCell : ''}`}>
                       {fret === 0 && !note && (
@@ -85,19 +120,21 @@ export function Fretboard({
                       )}
                       {note && (
                         <span
-                          className={[
-                            styles.noteDot,
-                            styles[`var_${note.variant}`],
-                            note.isPentatonic ? styles.pentatonic : '',
-                            note.isChordTone ? styles.chordTone : '',
-                            note.status === 'hit' ? styles.noteHit : '',
-                            note.status === 'wrong' ? styles.noteWrong : '',
-                          ]
-                            .filter(Boolean)
-                            .join(' ')}
-                          title={note.title}
+                          className={`${styles.noteWrap} ${note.tooltipDetail ? styles.noteInteractive : ''}`}
+                          tabIndex={note.tooltipDetail ? 0 : undefined}
+                          aria-label={note.tooltipDetail ?? note.title}
                         >
-                          {note.label}
+                          <span className={resolveNoteDotClasses(note)} title={note.title}>
+                            {note.label}
+                          </span>
+                          {note.tooltipDetail && (
+                            <span
+                              role="tooltip"
+                              className={`${styles.noteTooltip} ${tooltipBelow ? styles.noteTooltipBelow : styles.noteTooltipAbove}`}
+                            >
+                              {note.tooltipDetail}
+                            </span>
+                          )}
                         </span>
                       )}
                       {isLive && <span className={styles.liveHalo} aria-hidden="true" />}
@@ -110,11 +147,24 @@ export function Fretboard({
         </div>
 
         <div className={`${styles.fretNumbers} mono-tabular`} aria-hidden="true">
-          {frets.map((fret) => (
-            <span key={fret} className={`${styles.fretNum} ${fret === 0 ? styles.openNum : ''}`}>
-              {fret === 0 ? '0' : fret}
-            </span>
-          ))}
+          {frets.map((fret) => {
+            const inWindow =
+              activeFretWindow !== null && fret >= activeFretWindow[0] && fret <= activeFretWindow[1];
+            return (
+              <span
+                key={fret}
+                className={[
+                  styles.fretNum,
+                  fret === 0 ? styles.openNum : '',
+                  inWindow ? styles.fretNumActive : '',
+                ]
+                  .filter(Boolean)
+                  .join(' ')}
+              >
+                {fret === 0 ? '0' : fret}
+              </span>
+            );
+          })}
         </div>
       </div>
     </div>
@@ -153,6 +203,36 @@ export function FretboardLegend({
           <span className={`${styles.swatch} ${styles.var_scale} ${styles.chordTone}`} /> Triad (1-3-5)
         </span>
       )}
+    </div>
+  );
+}
+
+/** Legend for Scale Heatmap density tiers (in-scale cool-to-hot ramp + outside-scale crimson ramp). */
+export function FretboardHeatmapLegend() {
+  return (
+    <div className={styles.legend}>
+      <span className={styles.legendItem}>
+        <span className={`${styles.swatch} ${styles.heatIn_0}`} /> Unplayed Scale
+      </span>
+      <span className={styles.legendItem}>
+        <span className={styles.heatRamp} aria-hidden="true">
+          <span className={`${styles.swatch} ${styles.heatIn_1}`} />
+          <span className={`${styles.swatch} ${styles.heatIn_2}`} />
+          <span className={`${styles.swatch} ${styles.heatIn_3}`} />
+          <span className={`${styles.swatch} ${styles.heatIn_4}`} />
+          <span className={`${styles.swatch} ${styles.heatIn_5}`} />
+        </span>
+        In-Scale Density (Low → High)
+      </span>
+      <span className={styles.legendItem}>
+        <span className={styles.heatRamp} aria-hidden="true">
+          <span className={`${styles.swatch} ${styles.heatOut_1}`} />
+          <span className={`${styles.swatch} ${styles.heatOut_3}`} />
+          <span className={`${styles.swatch} ${styles.heatOut_5}`} />
+        </span>
+        Outside Scale (Low → High)
+      </span>
+      <span className={styles.legendItem}>Hover any note for play count</span>
     </div>
   );
 }

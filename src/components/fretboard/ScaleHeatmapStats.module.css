@@ -1,0 +1,163 @@
+@layer components {
+  .panel {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
+    padding: var(--space-3);
+    border-radius: var(--radius-md);
+    background: var(--surface-elevated);
+    border: 1px solid var(--border-subtle);
+  }
+
+  .kpiRow {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-3);
+  }
+
+  .kpiCard {
+    display: flex;
+    flex-direction: column;
+    gap: 0.1rem;
+    min-inline-size: 6.5rem;
+    padding: var(--space-2) var(--space-3);
+    border-radius: var(--radius-sm);
+    background: var(--surface-sunken);
+    border: 1px solid var(--border-subtle);
+  }
+
+  .kpiLabel {
+    font-size: 0.66rem;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--text-muted);
+  }
+
+  .kpiVal {
+    font-size: var(--text-md);
+    font-weight: var(--weight-bold);
+    color: var(--text-primary);
+  }
+
+  .kpiGood {
+    color: var(--status-success);
+  }
+
+  .kpiDanger {
+    color: var(--status-danger);
+  }
+
+  .kpiSub {
+    font-size: var(--text-xs);
+    font-weight: var(--weight-medium);
+    color: var(--text-secondary);
+  }
+
+  .resetCol {
+    margin-inline-start: auto;
+  }
+
+  .noteGrid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(6.6rem, 1fr));
+    gap: var(--space-2);
+  }
+
+  .noteCard {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+    padding: 0.45rem 0.55rem;
+    border-radius: var(--radius-sm);
+    background: var(--surface-sunken);
+    border: 1px solid var(--border-subtle);
+  }
+
+  .noteCardOutside {
+    border-color: color-mix(in oklab, var(--status-danger) 50%, var(--border-subtle));
+    background: color-mix(in oklab, var(--status-danger) 8%, var(--surface-sunken));
+  }
+
+  .noteHead {
+    display: flex;
+    align-items: center;
+    gap: 0.3rem;
+  }
+
+  .heatDot {
+    inline-size: 0.55rem;
+    block-size: 0.55rem;
+    border-radius: var(--radius-full);
+    flex-shrink: 0;
+  }
+
+  .dotIn_0 { background: var(--border-strong); opacity: 0.55; }
+  .dotIn_1 { background: #0ea5e9; }
+  .dotIn_2 { background: #10b981; }
+  .dotIn_3 { background: #eab308; }
+  .dotIn_4 { background: #f97316; }
+  .dotIn_5 { background: #ea580c; box-shadow: 0 0 6px rgb(249 115 22 / 0.7); }
+
+  .dotOut_1 { background: #fb7185; }
+  .dotOut_2 { background: #e11d48; }
+  .dotOut_3 { background: #dc2626; }
+  .dotOut_4 { background: #b91c1c; }
+  .dotOut_5 { background: #991b1b; }
+
+  .noteName {
+    font-size: var(--text-xs);
+    font-weight: var(--weight-bold);
+    color: var(--text-primary);
+  }
+
+  .noteInterval {
+    font-size: 0.68rem;
+    color: var(--text-muted);
+  }
+
+  .outsideTag {
+    margin-inline-start: auto;
+    padding: 0 0.28rem;
+    border-radius: var(--radius-xs);
+    background: color-mix(in oklab, var(--status-danger) 18%, transparent);
+    color: var(--status-danger);
+    font-size: 0.62rem;
+    font-weight: var(--weight-bold);
+    text-transform: uppercase;
+  }
+
+  .noteCountRow {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    font-size: 0.72rem;
+    color: var(--text-secondary);
+  }
+
+  .noteCountRow strong {
+    color: var(--text-primary);
+  }
+
+  .barTrack {
+    inline-size: 100%;
+    block-size: 0.28rem;
+    border-radius: var(--radius-full);
+    background: var(--surface-panel);
+    overflow: hidden;
+  }
+
+  .barFill {
+    block-size: 100%;
+    border-radius: var(--radius-full);
+    transition: inline-size 140ms ease;
+  }
+
+  .barFillIn {
+    background: linear-gradient(90deg, #10b981, #f97316);
+  }
+
+  .barFillOut {
+    background: var(--status-danger);
+  }
+}

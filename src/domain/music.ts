@@ -92,6 +92,20 @@ export function getShapeFretWindow(
   return [baseFret, baseFret + 4];
 }
 
+/** Returns true if `(stringIndex, fret)` falls inside the single primary CAGED shape window. */
+export function isInPrimaryShapeWindow(
+  stringIndex: number,
+  fret: number,
+  shape: CagedShape,
+  keyIndex: number,
+  scaleType: ScaleType,
+): boolean {
+  const [low, high] = getShapeFretWindow(shape, keyIndex, scaleType);
+  if (fret < low || fret > high) return false;
+  const isCShapeException = shape === 'C' && stringIndex === 2 && fret === low + 4;
+  return !isCShapeException;
+}
+
 /** Returns true if `(stringIndex, fret)` falls inside the given CAGED shape in any octave. */
 export function isInShapeWindow(
   stringIndex: number,

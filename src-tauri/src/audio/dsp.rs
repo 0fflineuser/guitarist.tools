@@ -258,6 +258,17 @@ pub fn click_tier_for_slot(slot_in_bar: u32, subdivision_code: u8) -> Option<u8>
     }
 }
 
+/// Writes the metronome click strictly to the primary stereo monitoring pair (Ch 1–2)
+/// and silences auxiliary output channels (Ch 3–4, Ch 5–8) so multi-channel USB guitar
+/// modelers (e.g. Fractal AM4 / FM3 / FM9, Line 6 Helix, Quad Cortex) never receive
+/// metronome audio on their USB Reamp / amp-input channels.
+#[inline]
+pub fn write_stereo_monitor_frame<T: Copy>(frame: &mut [T], signal: T, silence: T) {
+    for (ch_idx, ch_sample) in frame.iter_mut().enumerate() {
+        *ch_sample = if ch_idx < 2 { signal } else { silence };
+    }
+}
+
 /// Computes median and sample standard deviation (jitter) for a slice of millisecond readings.
 pub fn summarize_latency_ms(readings: &[f64]) -> (f64, f64) {
     if readings.is_empty() {
@@ -355,5 +366,26 @@ mod tests {
         assert_eq!(count_hits(1), 4);
         assert_eq!(count_hits(2), 8);
         assert_eq!(count_hits(3), 16);
+    }
+
+    #[test]
+    fn routes_click_only_to_stereo_ch1_2_and_silences_reamp_channels() {
+        let mut mono = [0.0_f32; 1];
+        write_stereo_monitor_frame(&mut mono, 0.5, 0.0);
+        assert_eq!(mono, [0.5]);
+
+        let mut stereo = [0.0_f32; 2];
+        write_stereo_monitor_frame(&mut stereo, 0.5, 0.0);
+        assert_eq!(stereo, [0.5, 0.5]);
+
+        // Fractal AM4 4-channel USB output: Ch 1-2 = Main Out, Ch 3-4 = USB Reamp (must stay silent)
+        let mut am4_4ch = [9.0_f32; 4];
+        write_stereo_monitor_frame(&mut am4_4ch, 0.5, 0.0);
+        assert_eq!(am4_4ch, [0.5, 0.5, 0.0, 0.0]);
+
+        // 8-channel modeler output (e.g. Helix / Axe-Fx): Ch 3-8 must stay silent
+        let mut helix_8ch = [9.0_f32; 8];
+        write_stereo_monitor_frame(&mut helix_8ch, -0.25, 0.0);
+        assert_eq!(helix_8ch, [-0.25, -0.25, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
     }
 }

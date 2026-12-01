@@ -45,6 +45,10 @@
     background: var(--surface-sunken);
   }
 
+  .fretInWindow {
+    background: color-mix(in oklab, var(--accent-primary) 10%, transparent);
+  }
+
   .inlayDot {
     inline-size: 0.65rem;
     block-size: 0.65rem;
@@ -113,6 +117,63 @@
     padding-inline: 0.25rem;
   }
 
+  .noteWrap {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .noteInteractive {
+    cursor: pointer;
+    border-radius: var(--radius-full);
+  }
+
+  .noteInteractive:focus-visible {
+    outline: 2px solid var(--accent-primary);
+    outline-offset: 2px;
+  }
+
+  .noteInteractive:hover .noteDot,
+  .noteInteractive:focus-visible .noteDot {
+    transform: scale(1.12);
+  }
+
+  .noteTooltip {
+    position: absolute;
+    inset-inline-start: 50%;
+    transform: translateX(-50%);
+    padding: 0.25rem 0.5rem;
+    border-radius: var(--radius-xs);
+    border: 1px solid var(--border-strong);
+    background: var(--surface-panel);
+    color: var(--text-primary);
+    font-family: var(--font-mono);
+    font-size: 0.68rem;
+    font-weight: var(--weight-medium);
+    white-space: nowrap;
+    box-shadow: var(--shadow-lg);
+    pointer-events: none;
+    opacity: 0;
+    visibility: hidden;
+    z-index: 30;
+    transition: opacity 90ms ease;
+  }
+
+  .noteTooltipAbove {
+    inset-block-end: calc(100% + 6px);
+  }
+
+  .noteTooltipBelow {
+    inset-block-start: calc(100% + 6px);
+  }
+
+  .noteInteractive:hover .noteTooltip,
+  .noteInteractive:focus-visible .noteTooltip {
+    opacity: 1;
+    visibility: visible;
+  }
+
   .noteDot {
     display: inline-flex;
     align-items: center;
@@ -123,7 +184,90 @@
     font-family: var(--font-mono);
     font-size: 0.7rem;
     font-weight: var(--weight-bold);
-    transition: transform var(--duration-fast) var(--ease-standard);
+    transition: transform var(--duration-fast) var(--ease-standard),
+      background-color 120ms ease,
+      box-shadow 120ms ease;
+  }
+
+  /* Scale Heatmap — In-Scale Density Ramp (0 unplayed -> 5 peak frequency) */
+  .heatIn_0 {
+    background: color-mix(in oklab, var(--fretboard-scale-bg) 55%, transparent);
+    color: var(--text-muted);
+    border: 1px dashed var(--border-strong);
+    opacity: 0.58;
+  }
+
+  .heatIn_1 {
+    background: #0ea5e9;
+    color: #031522;
+    border: 1px solid #38bdf8;
+    opacity: 0.78;
+  }
+
+  .heatIn_2 {
+    background: #10b981;
+    color: #022016;
+    border: 1px solid #34d399;
+    opacity: 0.88;
+  }
+
+  .heatIn_3 {
+    background: #eab308;
+    color: #1f1602;
+    border: 1px solid #facc15;
+    box-shadow: 0 0 8px rgb(234 179 8 / 0.35);
+  }
+
+  .heatIn_4 {
+    background: #f97316;
+    color: #ffffff;
+    border: 1px solid #fb923c;
+    box-shadow: 0 0 11px rgb(249 115 22 / 0.5);
+  }
+
+  .heatIn_5 {
+    background: #ea580c;
+    color: #ffffff;
+    border: 1.5px solid #fde047;
+    box-shadow: 0 0 14px rgb(249 115 22 / 0.7);
+  }
+
+  .heatRootRing {
+    box-shadow: 0 0 0 2px var(--accent-primary);
+  }
+
+  /* Scale Heatmap — Outside-Scale Density Ramp (crimson alert scale) */
+  .heatOut_1 {
+    background: rgb(244 63 94 / 0.45);
+    color: #ffffff;
+    border: 1px dashed #fb7185;
+  }
+
+  .heatOut_2 {
+    background: rgb(225 29 72 / 0.68);
+    color: #ffffff;
+    border: 1px solid #fb7185;
+  }
+
+  .heatOut_3 {
+    background: #dc2626;
+    color: #ffffff;
+    border: 1px solid #f87171;
+    box-shadow: 0 0 8px rgb(220 38 38 / 0.45);
+  }
+
+  .heatOut_4 {
+    background: #b91c1c;
+    color: #ffffff;
+    border: 1.5px solid #fca5a5;
+    box-shadow: 0 0 12px rgb(239 68 68 / 0.6);
+  }
+
+  .heatOut_5 {
+    background: #991b1b;
+    color: #ffffff;
+    border: 2px solid #fecaca;
+    box-shadow: 0 0 15px rgb(239 68 68 / 0.8);
   }
 
   .var_root {
@@ -185,6 +329,11 @@
     text-align: center;
   }
 
+  .fretNumActive {
+    color: var(--accent-primary);
+    font-weight: var(--weight-bold);
+  }
+
   .openNum {
     flex: 0 0 2.75rem;
   }
@@ -192,6 +341,7 @@
   .legend {
     display: flex;
     flex-wrap: wrap;
+    align-items: center;
     gap: var(--space-4);
     font-size: var(--text-xs);
     color: var(--text-secondary);
@@ -201,6 +351,12 @@
     display: inline-flex;
     align-items: center;
     gap: var(--space-2);
+  }
+
+  .heatRamp {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
   }
 
   .swatch {

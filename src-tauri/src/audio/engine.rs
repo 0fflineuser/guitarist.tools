@@ -13,7 +13,10 @@ use crate::audio::clock::{now_secs, stream_instant_to_secs};
 use crate::audio::devices::{
     is_fractal_device, is_guitar_interface_or_modeler, resolve_stream_spec, select_device,
 };
-use crate::audio::dsp::{click_tier_for_slot, summarize_latency_ms, ChannelSelect, ClickVoice, OnsetDetector};
+use crate::audio::dsp::{
+    click_tier_for_slot, summarize_latency_ms, write_stereo_monitor_frame, ChannelSelect, ClickVoice,
+    OnsetDetector,
+};
 use crate::audio::hal::{native_driver_name, query_hal_latency, HalLatencyReport};
 use crate::audio::loopback::LoopbackTestResult;
 use crate::audio::pitch::{detect_guitar_pitch, NativePitchEvent};
@@ -561,6 +564,10 @@ fn open_streams(
     let in_channels = in_spec.config.channels;
     let out_channels = out_spec.config.channels;
 
+    // Always start new streams with metronome & loopback disarmed so stale state from a previous
+    // tab or device restart can never play a ghost or overlapping click.
+    params.metronome_playing.store(false, Ordering::Relaxed);
+    params.loopback_active.store(false, Ordering::Relaxed);
     params.bpm.store(cfg.bpm.clamp(30, 300), Ordering::Relaxed);
     params
         .min_debounce_ms
@@ -869,7 +876,7 @@ where
     let mut slot_in_bar: u32 = 0;
     let mut bar_index: u32 = 0;
     let mut bar_start_time: f64 = 0.0;
-    let mut last_ping_seq: u32 = 0;
+    let mut last_ping_seq: u32 = params.loopback_trigger_seq.load(Ordering::Relaxed);
 
     device
         .build_output_stream(
@@ -938,9 +945,8 @@ where
                     }
 
                     let out = T::from_sample(click_voice.next_sample(sr_f32));
-                    for ch_sample in frame.iter_mut() {
-                        *ch_sample = out;
-                    }
+                    let silence = T::from_sample(0.0_f32);
+                    write_stereo_monitor_frame(frame, out, silence);
                 }
             },
             |err| eprintln!("Native audio output stream error: {err}"),

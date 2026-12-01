@@ -8,6 +8,7 @@ import {
   getPentatonicNotes,
   getScaleNotes,
   getShapeFretWindow,
+  isInPrimaryShapeWindow,
   isInShapeWindow,
 } from './music';
 import {
@@ -17,6 +18,7 @@ import {
 } from './tuning';
 
 export type FretNoteVariant = 'root' | 'scale' | 'blue';
+export type FretHeatLevel = 0 | 1 | 2 | 3 | 4 | 5;
 
 export interface FretNote {
   label: string;
@@ -24,6 +26,10 @@ export interface FretNote {
   isPentatonic: boolean;
   isChordTone: boolean;
   status?: 'hit' | 'wrong';
+  heatLevel?: FretHeatLevel;
+  heatTone?: 'in-scale' | 'outside';
+  playCount?: number;
+  tooltipDetail?: string;
   title: string;
 }
 
@@ -33,6 +39,7 @@ export interface CagedRenderOptions {
   keyIndex: number;
   scaleType: ScaleType;
   shape: CagedShape | 'ALL';
+  onlyPrimaryOctave?: boolean;
   labelMode: 'notes' | 'intervals';
   showPentatonic: boolean;
   showChord: boolean;
@@ -48,6 +55,7 @@ export function createCagedNoteGetter(options: CagedRenderOptions): FretNoteGett
     keyIndex,
     scaleType,
     shape,
+    onlyPrimaryOctave = false,
     labelMode,
     showPentatonic,
     showChord,
@@ -67,7 +75,12 @@ export function createCagedNoteGetter(options: CagedRenderOptions): FretNoteGett
     if (stringRoot === undefined) return null;
 
     const noteIndex = (stringRoot + fret) % 12;
-    const inWindow = shape === 'ALL' || isInShapeWindow(stringIndex, fret, shape, keyIndex, scaleType);
+    const inWindow =
+      shape === 'ALL'
+        ? true
+        : onlyPrimaryOctave
+          ? isInPrimaryShapeWindow(stringIndex, fret, shape, keyIndex, scaleType)
+          : isInShapeWindow(stringIndex, fret, shape, keyIndex, scaleType);
 
     const isBlueOverlay = showBluesNote && noteIndex === blueNote;
     const isInScale = scaleSet.has(noteIndex);
@@ -158,7 +171,7 @@ export function findFretPositionForMidi(
     if (!bestAny || dist < bestAny.dist) {
       bestAny = { stringIndex: s, fret, dist };
     }
-    if (shape === 'ALL' || isInShapeWindow(s, fret, shape, keyIndex, scaleType)) {
+    if (shape === 'ALL' || isInPrimaryShapeWindow(s, fret, shape, keyIndex, scaleType)) {
       if (!bestInWindow || dist < bestInWindow.dist) {
         bestInWindow = { stringIndex: s, fret, dist };
       }
@@ -167,6 +180,24 @@ export function findFretPositionForMidi(
 
   const chosen = bestInWindow ?? bestAny;
   return chosen ? { stringIndex: chosen.stringIndex, fret: chosen.fret } : null;
+}
+
+/** Formats MIDI note numbers (e.g. 54 -> "F#3") for concise remaining-note hints. */
+export function formatMidiNoteName(midiNote: number): string {
+  const pc = ((midiNote % 12) + 12) % 12;
+  const octave = Math.floor(midiNote / 12) - 1;
+  return `${NOTES[pc] ?? ''}${octave}`;
+}
+
+/** Returns sorted note names for unhit target notes in the active CAGED shape. */
+export function getRemainingShapeNoteLabels(
+  targetMidiSet: ReadonlySet<number>,
+  playedCanonical: ReadonlySet<number>,
+): string[] {
+  return [...targetMidiSet]
+    .filter((midi) => !playedCanonical.has(midi))
+    .sort((a, b) => a - b)
+    .map(formatMidiNoteName);
 }
 
 /** Returns the best fret to center the horizontal fretboard scroll on for a CAGED shape. */

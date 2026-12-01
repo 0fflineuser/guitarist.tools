@@ -30,9 +30,32 @@ export interface MetronomeOptions {
   soundType?: MetronomeSound;
 }
 
+/** Tracks the currently playing Web Audio metronome so two engines can never overlap. */
+let activeWebMetronome: MetronomeEngine | null = null;
+
+function claimActiveWebMetronome(engine: MetronomeEngine): void {
+  if (activeWebMetronome && activeWebMetronome !== engine) {
+    activeWebMetronome.stop();
+  }
+  activeWebMetronome = engine;
+}
+
+function releaseActiveWebMetronome(engine: MetronomeEngine): void {
+  if (activeWebMetronome === engine) {
+    activeWebMetronome = null;
+  }
+}
+
+/** Immediately stops any running Web Audio metronome (e.g. before starting native CoreAudio). */
+export function stopAllWebMetronomes(): void {
+  activeWebMetronome?.stop();
+  activeWebMetronome = null;
+}
+
 /** Drift-free Web Audio lookahead metronome engine with audio-clock step scheduling. */
 export class MetronomeEngine {
   private audioContext: AudioContext | null = null;
+  private outputBus: GainNode | null = null;
   private currentTick = 0;
   private barIndex = 0;
   private barStartAudioTime = 0;
@@ -61,10 +84,16 @@ export class MetronomeEngine {
 
   public start(): number {
     if (this.isPlaying) return this.barStartAudioTime;
+    claimActiveWebMetronome(this);
     this.audioContext = getSharedAudioContext();
     if (this.audioContext.state === 'suspended') {
       void this.audioContext.resume();
     }
+    const bus = this.audioContext.createGain();
+    bus.gain.setValueAtTime(1, this.audioContext.currentTime);
+    bus.connect(this.audioContext.destination);
+    this.outputBus = bus;
+
     this.isPlaying = true;
     this.currentTick = 0;
     this.barIndex = 0;
@@ -76,12 +105,24 @@ export class MetronomeEngine {
 
   public stop(): void {
     this.isPlaying = false;
+    releaseActiveWebMetronome(this);
     if (this.timerId !== null) {
       window.clearTimeout(this.timerId);
       this.timerId = null;
     }
     this.uiTimeouts.forEach((id) => window.clearTimeout(id));
     this.uiTimeouts.clear();
+    if (this.outputBus) {
+      try {
+        if (this.audioContext) {
+          this.outputBus.gain.setValueAtTime(0, this.audioContext.currentTime);
+        }
+        this.outputBus.disconnect();
+      } catch {
+        // Ignore if AudioContext is already closed
+      }
+      this.outputBus = null;
+    }
   }
 
   public getCurrentAudioTime(): number {
@@ -168,6 +209,6 @@ export class MetronomeEngine {
   private triggerClick(time: number, gain: number, isAccent: boolean, isBeat: boolean): void {
     const ctx = this.audioContext;
     if (!ctx) return;
-    triggerMetronomeClick(ctx, ctx.destination, time, gain, this.soundType, isAccent, isBeat);
+    triggerMetronomeClick(ctx, this.outputBus ?? ctx.destination, time, gain, this.soundType, isAccent, isBeat);
   }
 }

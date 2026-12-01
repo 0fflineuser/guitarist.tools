@@ -27,6 +27,7 @@ import {
   type HalLatencyReport,
   type NativeAudioDeviceList,
 } from '../../audio/nativeRhythmBridge';
+import { stopAllWebMetronomes } from '../../audio/metronome';
 import { usePractice } from '../../state/store';
 import { getExerciseStats } from '../../domain/progress';
 import { Badge, Button, Card, SegmentedControl } from '../ui/Primitives';
@@ -140,6 +141,7 @@ export function NativeCoreAudioSync({ initialPatternId = 'gallop' }: { initialPa
     }) => {
       setEngineError(null);
       setIsConnecting(true);
+      stopAllWebMetronomes();
       try {
         const status = await startNativeAudioEngine({
           inputDevice: opts.inDev || null,
@@ -157,10 +159,18 @@ export function NativeCoreAudioSync({ initialPatternId = 'gallop' }: { initialPa
           return;
         }
         setEngineRunning(status.running);
+        setIsPlaying(status.metronomePlaying);
+        canvasStateRef.current.isPlaying = status.metronomePlaying;
+        if (!status.metronomePlaying) {
+          setActiveSlot(-1);
+        }
         setHal(status.hal);
       } catch (err) {
         if (!mountedRef.current) return;
         setEngineRunning(false);
+        setIsPlaying(false);
+        canvasStateRef.current.isPlaying = false;
+        setActiveSlot(-1);
         setEngineError(err instanceof Error ? err.message : String(err));
       } finally {
         if (mountedRef.current) {
@@ -350,7 +360,11 @@ export function NativeCoreAudioSync({ initialPatternId = 'gallop' }: { initialPa
   }, []);
 
   const togglePlay = useCallback(() => {
+    if (isConnecting || !engineRunning) return;
     const next = !isPlaying;
+    if (next) {
+      stopAllWebMetronomes();
+    }
     setIsPlaying(next);
     canvasStateRef.current.isPlaying = next;
     if (next) {
@@ -363,7 +377,7 @@ export function NativeCoreAudioSync({ initialPatternId = 'gallop' }: { initialPa
       setActiveSlot(-1);
     }
     void setNativeMetronomeRunning(next);
-  }, [isPlaying]);
+  }, [engineRunning, isConnecting, isPlaying]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -693,7 +707,14 @@ export function NativeCoreAudioSync({ initialPatternId = 'gallop' }: { initialPa
           </div>
 
           <div className={styles.transportRow}>
-            <Button variant="primary" size="md" icon={isPlaying ? 'stop' : 'play_arrow'} className={styles.startBtn} onClick={togglePlay}>
+            <Button
+              variant="primary"
+              size="md"
+              icon={isPlaying ? 'stop' : 'play_arrow'}
+              className={styles.startBtn}
+              disabled={isConnecting || !engineRunning}
+              onClick={togglePlay}
+            >
               {isPlaying ? 'Stop Sync' : 'Start Sync'}
             </Button>
             <Button
