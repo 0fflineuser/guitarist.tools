@@ -14,6 +14,7 @@ import { BpmSparkline } from '../components/ui/BpmSparkline';
 import { AudioInterfaceSettingsCard } from '../components/settings/AudioInterfaceSettingsCard';
 import { DesktopStorageCard } from '../components/settings/DesktopStorageCard';
 import { GuitarTuningCard } from '../components/settings/GuitarTuningCard';
+import { TrackStudioSettingsCard } from '../components/settings/TrackStudioSettingsCard';
 import styles from './SettingsPage.module.css';
 
 export default function SettingsPage() {
@@ -95,6 +96,8 @@ export default function SettingsPage() {
       </Card>
 
       <GuitarTuningCard />
+
+      <TrackStudioSettingsCard />
 
       {isDesktopApp && <AudioInterfaceSettingsCard />}
       {isDesktopApp && <DesktopStorageCard />}

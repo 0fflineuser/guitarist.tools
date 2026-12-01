@@ -19,7 +19,8 @@ export class TrackBeatScheduler {
   private timerId: number | null = null;
   private startAtAudioTime = 0;
   private startSongOffset = 0;
-  private scheduledUntilElapsed = 0;
+  private playbackRate = 1;
+  private scheduledUntilSongElapsed = 0;
   private lastScheduledAudioTime = -1;
   private activeLoopRange: TrackLoopRange | null = null;
   private maxSongEndTime: number | null = null;
@@ -35,7 +36,8 @@ export class TrackBeatScheduler {
   public setEffectiveBeats(beats: readonly EffectiveBeat[]): void {
     this.effectiveBeats = beats;
     if (this.isRunning && this.ctx) {
-      this.scheduledUntilElapsed = Math.max(0, this.ctx.currentTime - this.startAtAudioTime + 0.005);
+      this.scheduledUntilSongElapsed =
+        Math.max(0, this.ctx.currentTime - this.startAtAudioTime + 0.005) * this.playbackRate;
     }
   }
 
@@ -48,7 +50,8 @@ export class TrackBeatScheduler {
     }
     if (this.isRunning && this.ctx && !wasEnabled && next.enabled) {
       // Jump cleanly to upcoming beats instead of firing any stale/past clicks on toggle-on
-      this.scheduledUntilElapsed = Math.max(0, this.ctx.currentTime - this.startAtAudioTime + 0.005);
+      this.scheduledUntilSongElapsed =
+        Math.max(0, this.ctx.currentTime - this.startAtAudioTime + 0.005) * this.playbackRate;
       this.lastScheduledAudioTime = this.ctx.currentTime;
     }
   }
@@ -60,14 +63,16 @@ export class TrackBeatScheduler {
     loopRange: TrackLoopRange | null = null,
     maxSongEndTime: number | null = null,
     destinationNode?: AudioNode,
+    playbackRate = 1,
   ): void {
     this.stop();
     this.ctx = ctx;
     this.startAtAudioTime = startAtAudioTime;
     this.startSongOffset = startSongOffset;
+    this.playbackRate = Math.max(0.25, Math.min(2, playbackRate || 1));
     this.activeLoopRange = loopRange;
     this.maxSongEndTime = maxSongEndTime;
-    this.scheduledUntilElapsed = -0.001;
+    this.scheduledUntilSongElapsed = -0.001;
     this.lastScheduledAudioTime = -1;
     this.isRunning = true;
 
@@ -141,20 +146,20 @@ export class TrackBeatScheduler {
     if (!this.isRunning || !this.ctx || !this.gainNode) return;
     if (this.ctx.currentTime + SCHEDULE_AHEAD_SEC < this.startAtAudioTime) return;
 
-    const nowElapsed = Math.max(0, this.ctx.currentTime - this.startAtAudioTime);
-    const horizonElapsed = nowElapsed + SCHEDULE_AHEAD_SEC;
-    if (horizonElapsed <= this.scheduledUntilElapsed) return;
+    const nowSongElapsed = Math.max(0, this.ctx.currentTime - this.startAtAudioTime) * this.playbackRate;
+    const horizonSongElapsed = nowSongElapsed + SCHEDULE_AHEAD_SEC * this.playbackRate;
+    if (horizonSongElapsed <= this.scheduledUntilSongElapsed) return;
 
     if (!this.settings.enabled || this.settings.volume <= 0 || this.effectiveBeats.length === 0) {
-      this.scheduledUntilElapsed = Math.max(nowElapsed, this.scheduledUntilElapsed);
+      this.scheduledUntilSongElapsed = Math.max(nowSongElapsed, this.scheduledUntilSongElapsed);
       return;
     }
 
-    const windowStart = Math.max(this.scheduledUntilElapsed, nowElapsed);
+    const windowStart = Math.max(this.scheduledUntilSongElapsed, nowSongElapsed);
     const slices = splitElapsedWindowForLoop(
       this.startSongOffset,
       windowStart,
-      horizonElapsed,
+      horizonSongElapsed,
       this.activeLoopRange,
     );
 
@@ -169,8 +174,8 @@ export class TrackBeatScheduler {
         clampedSliceEnd,
       );
       for (const event of events) {
-        const eventElapsed = slice.audioElapsedStart + (event.time - slice.songStart);
-        const audioTime = this.startAtAudioTime + eventElapsed;
+        const eventSongElapsed = slice.audioElapsedStart + (event.time - slice.songStart);
+        const audioTime = this.startAtAudioTime + eventSongElapsed / this.playbackRate;
         // Never retroactively compress past beats onto `now` (prevents burst clicks on start/stall)
         if (audioTime < this.ctx.currentTime - 0.002) continue;
         const scheduledAt = Math.max(audioTime, this.ctx.currentTime);
@@ -196,6 +201,6 @@ export class TrackBeatScheduler {
       }
     }
 
-    this.scheduledUntilElapsed = horizonElapsed;
+    this.scheduledUntilSongElapsed = horizonSongElapsed;
   }
 }

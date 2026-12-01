@@ -87,7 +87,7 @@ const NAV_GROUPS: readonly NavGroup[] = [
     items: [
       { to: '/tab-builder', label: 'Tab Builder', icon: 'queue_music' },
       { to: '/rig-builder', label: 'Rig Builder', icon: 'settings_input_component' },
-      { to: '/track-extraction', label: 'Track Extraction', icon: 'equalizer', desktopOnly: true },
+      { to: '/track-extraction', label: 'Songs', icon: 'album', desktopOnly: true },
       { to: '/tools', label: 'Tools', icon: 'straighten' },
       { to: '/settings', label: 'Settings', icon: 'settings' },
     ],

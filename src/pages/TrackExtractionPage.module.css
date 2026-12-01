@@ -131,6 +131,79 @@
     text-align: end;
   }
 
+  .speedControl {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.32rem;
+    padding: 0.25rem 0.5rem;
+    border-radius: var(--radius-sm);
+    background: var(--surface-sunken);
+    border: 1px solid var(--border-subtle);
+  }
+
+  .speedSlider {
+    inline-size: 4.8rem;
+    accent-color: var(--accent-primary);
+    cursor: pointer;
+  }
+
+  .speedSlider:focus-visible,
+  .masterVolumeSlider:focus-visible {
+    outline: 2px solid var(--accent-primary);
+    outline-offset: 2px;
+  }
+
+  .speedStepBtn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    inline-size: 1.25rem;
+    block-size: 1.25rem;
+    border-radius: var(--radius-xs, 4px);
+    border: 1px solid var(--border-subtle);
+    background: var(--surface-elevated);
+    color: var(--text-secondary);
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    line-height: 1;
+    cursor: pointer;
+  }
+
+  .speedStepBtn:hover:not(:disabled) {
+    color: var(--text-primary);
+    border-color: var(--border-strong);
+  }
+
+  .speedStepBtn:disabled {
+    opacity: 0.4;
+    cursor: not-allowed;
+  }
+
+  .speedPctBtn {
+    padding: 0.1rem 0.3rem;
+    border-radius: var(--radius-xs, 4px);
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--text-muted);
+    font-family: var(--font-mono);
+    font-size: var(--text-2xs);
+    min-inline-size: 2.6rem;
+    text-align: end;
+    cursor: pointer;
+  }
+
+  .speedPctBtn:hover:not(:disabled) {
+    color: var(--text-primary);
+    background: var(--surface-elevated);
+  }
+
+  .speedPctBtnModified {
+    color: var(--accent-primary);
+    border-color: color-mix(in srgb, var(--accent-primary) 40%, transparent);
+    background: var(--accent-soft);
+    font-weight: var(--weight-semibold);
+  }
+
   /* Desktop workspace: Library rail + active extraction/mixer canvas */
   .studioGrid {
     display: grid;
@@ -1083,5 +1156,95 @@
 
   .releaseLink:hover {
     opacity: 0.9;
+  }
+
+  /* Split workspace: Song + Synced Tabs on left (default 70%), draggable splitter, Video Recorder on right (default 30%) */
+  .workspaceSplit {
+    display: grid;
+    grid-template-columns: minmax(0, var(--song-pane-fr, 70fr)) 12px minmax(17.5rem, var(--video-pane-fr, 30fr));
+    align-items: start;
+    inline-size: 100%;
+    min-inline-size: 0;
+  }
+
+  .workspaceSplitDragging {
+    user-select: none;
+    cursor: col-resize;
+  }
+
+  .workspaceMainPane {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-4);
+    min-inline-size: 0;
+  }
+
+  .workspaceSplitter {
+    position: sticky;
+    inset-block-start: var(--space-4);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    inline-size: 12px;
+    block-size: min(26rem, calc(100dvb - 6rem));
+    margin-block: var(--space-1);
+    cursor: col-resize;
+    touch-action: none;
+    border-radius: 999px;
+    background: transparent;
+    transition: background var(--dur-fast) var(--ease-out);
+  }
+
+  .workspaceSplitter:hover,
+  .workspaceSplitterActive {
+    background: color-mix(in srgb, var(--accent-primary) 16%, transparent);
+  }
+
+  .workspaceSplitter:focus-visible {
+    outline: 2px solid var(--accent-primary);
+    outline-offset: 2px;
+  }
+
+  .workspaceSplitterGrip {
+    inline-size: 3px;
+    block-size: 3.5rem;
+    border-radius: 999px;
+    background: var(--border-strong);
+    transition:
+      background var(--dur-fast) var(--ease-out),
+      block-size var(--dur-fast) var(--ease-out);
+  }
+
+  .workspaceSplitter:hover .workspaceSplitterGrip,
+  .workspaceSplitterActive .workspaceSplitterGrip {
+    background: var(--accent-primary);
+    block-size: 5rem;
+  }
+
+  .workspaceVideoPane {
+    position: sticky;
+    inset-block-start: var(--space-3);
+    min-inline-size: 0;
+    max-block-size: calc(100dvb - 1.5rem);
+    overflow-y: auto;
+    scrollbar-gutter: stable;
+    overscroll-behavior: contain;
+  }
+
+  @media (max-width: 960px) {
+    .workspaceSplit {
+      grid-template-columns: minmax(0, 1fr);
+      gap: var(--space-4);
+    }
+
+    .workspaceSplitter {
+      display: none;
+    }
+
+    .workspaceVideoPane {
+      position: static;
+      max-block-size: none;
+      overflow-y: visible;
+    }
   }
 }

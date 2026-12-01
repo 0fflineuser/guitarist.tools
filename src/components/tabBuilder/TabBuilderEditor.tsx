@@ -68,7 +68,7 @@ export function TabBuilderEditor({
   onChangeBars,
   onChangeBpm,
 }: TabBuilderEditorProps) {
-  const { data, setPedalboard } = usePractice();
+  const { data, setPedalboard, setCountInEnabled } = usePractice();
   const canvasId = useId();
   const engineRef = useRef<TabPlaybackEngine | null>(null);
   const sectionInputRef = useRef<HTMLInputElement | null>(null);
@@ -84,7 +84,20 @@ export function TabBuilderEditor({
   const [copiedBar, setCopiedBar] = useState<TabBar | null>(null);
   const [barMenuState, setBarMenuState] = useState<BarContextMenuState | null>(null);
   const barMenuSeqRef = useRef(0);
-  const [metronome, setMetronome] = useState<TabMetronomeConfig>({ ...DEFAULT_TAB_METRONOME });
+  const [metronome, setMetronome] = useState<TabMetronomeConfig>(() => ({
+    ...DEFAULT_TAB_METRONOME,
+    countInBeats: data.trackStudio.countInEnabled ? 4 : 0,
+  }));
+  const handleMetronomeChange = useCallback(
+    (next: TabMetronomeConfig) => {
+      setMetronome(next);
+      const nextCountIn = next.countInBeats > 0;
+      if (nextCountIn !== data.trackStudio.countInEnabled) {
+        setCountInEnabled(nextCountIn);
+      }
+    },
+    [data.trackStudio.countInEnabled, setCountInEnabled],
+  );
   const [countInStatus, setCountInStatus] = useState<{ beat: number; total: number } | null>(null);
   const [playCursor, setPlayCursor] = useState<{ bar: number; step: number } | null>(null);
   const [pedalboardOpen, setPedalboardOpen] = useState(false);
@@ -631,7 +644,7 @@ export function TabBuilderEditor({
         }}
         onPinSelectionAsLoop={handlePinSelectionAsLoop}
         onClearPinnedLoop={() => setPinnedLoopRange(null)}
-        onChangeMetronome={setMetronome}
+        onChangeMetronome={handleMetronomeChange}
         onChangeBpm={onChangeBpm}
         onOpenPedalboard={() => setPedalboardOpen(true)}
         onSelectDuration={handleSelectDuration}

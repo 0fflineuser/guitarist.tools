@@ -53,10 +53,10 @@ export function TrackLibraryView({
     return (
       <Card className={styles.emptyCard}>
         <div className={styles.emptyIcon} aria-hidden="true">
-          <span className="material-symbols-outlined">equalizer</span>
+          <span className="material-symbols-outlined">album</span>
         </div>
         <div className={styles.emptyCopy}>
-          <h2 className={styles.emptyTitle}>No extracted tracks yet</h2>
+          <h2 className={styles.emptyTitle}>No songs yet</h2>
           <p className={styles.emptyDesc}>
             Add a song to separate vocals, drums, bass, lead &amp; rhythm guitar, piano, and other stems locally on your
             computer.
@@ -69,7 +69,7 @@ export function TrackLibraryView({
           disabled={!isEngineReady}
           onClick={onAddNewTrack}
         >
-          Add a New Track
+          Add a New Song
         </Button>
       </Card>
     );
@@ -79,16 +79,16 @@ export function TrackLibraryView({
     <Card className={styles.libraryCard}>
       <div className={styles.listToolbar}>
         <div className={styles.listSummary}>
-          <h2 className={styles.listHeading}>Extracted Tracks</h2>
+          <h2 className={styles.listHeading}>Songs Library</h2>
           <Badge tone="neutral">{jobs.length} {jobs.length === 1 ? 'song' : 'songs'}</Badge>
         </div>
         <span className={styles.listHint}>
-          Click any track to open full-screen · Right-click to edit song &amp; artist metadata
+          Click any song to open full-screen · Right-click to edit song &amp; artist metadata
         </span>
       </div>
 
       <div className={styles.columnHeader} aria-hidden="true">
-        <span>Track</span>
+        <span>Song</span>
         <span>Pipeline &amp; Stems</span>
         <span>Tempo &amp; Length</span>
         <span>Added</span>

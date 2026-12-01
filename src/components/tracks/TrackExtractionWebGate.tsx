@@ -13,8 +13,8 @@ export function TrackExtractionWebGate() {
     <div className={styles.page}>
       <header className={styles.header}>
         <div>
-          <span className={styles.kicker}>Studio · Desktop-Only AI Stem Separation</span>
-          <h1 className={styles.title}>Track Extraction</h1>
+          <span className={styles.kicker}>Studio · Desktop-Only Multi-Track Songs</span>
+          <h1 className={styles.title}>Songs</h1>
           <p className={styles.subtitle}>
             Isolate vocals, drums, bass, full guitar, lead &amp; rhythm guitar, piano, and other instruments directly on
             your machine with BS-RoFormer &amp; HT-Demucs 6-Stem.
@@ -29,7 +29,7 @@ export function TrackExtractionWebGate() {
             <span className="material-symbols-outlined">desktop_windows</span>
           </span>
           <div>
-            <h2 className={styles.webGateTitle}>Track Extraction requires the Guitarist Tools Desktop App</h2>
+            <h2 className={styles.webGateTitle}>Songs requires the Guitarist Tools Desktop App</h2>
             <p className={styles.webGateDesc}>
               Stem separation is disabled in the browser version because running neural separation models and storing
               lossless multi-track WAV stems requires native desktop hardware and local filesystem storage.

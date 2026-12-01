@@ -1,6 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { triggerMetronomeClick } from '../audio/clickSynth';
+import {
+  clampSongPlaybackRate,
+  DEFAULT_SONG_PLAYBACK_RATE,
+  type TrackMixPreset,
+} from '../domain/trackStudioPrefs';
 import type { EffectiveBeat } from './beatMapMath';
+import { createPitchPreservingNode } from './pitchPreservingWorkletSource';
 import { TrackBeatScheduler } from './trackBeatScheduler';
 import {
   buildCountInPlan,
@@ -41,6 +47,7 @@ export interface MultiTrackAudioController {
   readonly waveforms: Readonly<Record<string, Float32Array>>;
   readonly mixState: Readonly<Record<string, TrackMixState>>;
   readonly masterVolume: number;
+  readonly playbackRate: number;
   readonly guitarMode: GuitarMixMode;
   readonly hasSplitGuitar: boolean;
   readonly play: () => void;
@@ -48,6 +55,7 @@ export interface MultiTrackAudioController {
   readonly stop: (resetPositionSec?: number) => void;
   readonly seek: (timeSeconds: number) => void;
   readonly setMasterVolume: (volume: number) => void;
+  readonly setPlaybackRate: (rate: number) => void;
   readonly setVolume: (stemId: string, volume: number) => void;
   readonly toggleMute: (stemId: string) => void;
   readonly toggleSolo: (stemId: string) => void;
@@ -72,10 +80,18 @@ function rampGainSmoothly(param: AudioParam, now: number, target: number, rampSe
   param.linearRampToValueAtTime(target, now + Math.max(0.002, rampSec));
 }
 
-function buildInitialMixState(stems: readonly StemMetadata[]): Record<string, TrackMixState> {
+function buildInitialMixState(
+  stems: readonly StemMetadata[],
+  initialPreset?: TrackMixPreset,
+): Record<string, TrackMixState> {
   const initial: Record<string, TrackMixState> = {};
   for (const stem of stems) {
-    initial[stem.id] = { volume: 1, isMuted: false, isSolo: false };
+    const savedVol = initialPreset?.stemVolumes[stem.id];
+    const volume =
+      typeof savedVol === 'number' && Number.isFinite(savedVol)
+        ? Math.max(0, Math.min(1.5, savedVol))
+        : 1;
+    initial[stem.id] = { volume, isMuted: false, isSolo: false };
   }
   return initial;
 }
@@ -146,6 +162,7 @@ function createPlaybackGraph(
   offsetSeconds: number,
   startAtAudioTime: number,
   activeLoopRange: TrackLoopRange | null,
+  playbackRate: number,
 ): ActiveNodes {
   const sources: AudioBufferSourceNode[] = [];
   const { masterGain, gains } = createStemGainBus(
@@ -165,6 +182,7 @@ function createPlaybackGraph(
     if (!buffer || !gainNode) continue;
     const source = ctx.createBufferSource();
     source.buffer = buffer;
+    source.playbackRate.value = playbackRate;
     if (activeLoopRange && activeLoopRange.endTime > activeLoopRange.startTime) {
       source.loop = true;
       source.loopStart = Math.max(0, Math.min(activeLoopRange.startTime, buffer.duration));
@@ -189,21 +207,25 @@ function scheduleStemPassSources(
   activeSources: AudioBufferSourceNode[],
   startAtAudioTime: number,
   offsetSeconds: number,
-  durationSeconds: number,
+  songDurationSeconds: number,
+  playbackRate: number,
 ): void {
-  if (durationSeconds <= 0.01) return;
+  if (songDurationSeconds <= 0.01) return;
+  const safeRate = Math.max(0.25, playbackRate);
   for (const stem of stems) {
     const buffer = buffers[stem.id];
     const gainNode = gains[stem.id];
     if (!buffer || !gainNode) continue;
     const safeOffset = Math.max(0, Math.min(offsetSeconds, buffer.duration));
-    const safeDur = Math.max(0, Math.min(durationSeconds, buffer.duration - safeOffset));
-    if (safeDur <= 0.01) continue;
+    const safeSongDur = Math.max(0, Math.min(songDurationSeconds, buffer.duration - safeOffset));
+    if (safeSongDur <= 0.01) continue;
 
     const source = ctx.createBufferSource();
     source.buffer = buffer;
+    source.playbackRate.value = safeRate;
     source.connect(gainNode);
-    source.start(startAtAudioTime, safeOffset, safeDur);
+    // Web Audio `duration` argument is in real output seconds, so divide song duration by playbackRate.
+    source.start(startAtAudioTime, safeOffset, safeSongDur / safeRate);
     activeSources.push(source);
     source.onended = () => {
       const idx = activeSources.indexOf(source);
@@ -256,9 +278,20 @@ export function useMultiTrackAudio(
   countInBars = 0,
   fallbackBpm?: number | null,
   fallbackBeatsPerBar?: number | null,
+  initialMixPreset?: TrackMixPreset,
 ): MultiTrackAudioController {
   const hasSplitGuitar =
     stems.some((s) => s.id === 'lead_guitar') && stems.some((s) => s.id === 'guitar');
+
+  const initialMasterVol =
+    typeof initialMixPreset?.masterVolume === 'number' &&
+    Number.isFinite(initialMixPreset.masterVolume)
+      ? Math.max(0, Math.min(1.5, initialMixPreset.masterVolume))
+      : 1.0;
+  const initialPlaybackRate =
+    typeof initialMixPreset?.playbackRate === 'number'
+      ? clampSongPlaybackRate(initialMixPreset.playbackRate)
+      : DEFAULT_SONG_PLAYBACK_RATE;
 
   const [isLoading, setIsLoading] = useState(stems.length > 0);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -269,14 +302,22 @@ export function useMultiTrackAudio(
   const [loopPass, setLoopPass] = useState(1);
   const [waveforms, setWaveforms] = useState<Record<string, Float32Array>>({});
   const [mixState, setMixState] = useState<Record<string, TrackMixState>>(() =>
-    buildInitialMixState(stems),
+    buildInitialMixState(stems, initialMixPreset),
   );
-  const [masterVolume, setMasterVolumeState] = useState(1.0);
-  const [guitarMode, setGuitarMode] = useState<GuitarMixMode>('split');
+  const [masterVolume, setMasterVolumeState] = useState(initialMasterVol);
+  const [playbackRate, setPlaybackRateState] = useState(initialPlaybackRate);
+  const [guitarMode, setGuitarMode] = useState<GuitarMixMode>(
+    initialMixPreset?.guitarMode ?? 'split',
+  );
 
   const audioContextRef = useRef<AudioContext | null>(null);
   const mixOutputBusRef = useRef<GainNode | null>(null);
-  const masterVolumeRef = useRef(1.0);
+  const stemInputBusRef = useRef<GainNode | null>(null);
+  const pitchRestorerRef = useRef<AudioWorkletNode | null>(null);
+  const pitchInitCtxRef = useRef<AudioContext | null>(null);
+  const masterVolumeRef = useRef(initialMasterVol);
+  const playbackRateRef = useRef(initialPlaybackRate);
+  const activePlaybackRateRef = useRef(initialPlaybackRate);
   const buffersRef = useRef<Record<string, AudioBuffer>>({});
   const activeNodesRef = useRef<ActiveNodes | null>(null);
   const countInGainRef = useRef<GainNode | null>(null);
@@ -406,6 +447,39 @@ export function useMultiTrackAudio(
       mixOutputBus.connect(ctx.destination);
       mixOutputBusRef.current = mixOutputBus;
     }
+    let stemInputBus = stemInputBusRef.current;
+    if (!stemInputBus || stemInputBus.context !== ctx) {
+      stemInputBus = ctx.createGain();
+      stemInputBus.gain.value = 1;
+      stemInputBus.connect(mixOutputBus);
+      stemInputBusRef.current = stemInputBus;
+    }
+    if (pitchInitCtxRef.current !== ctx) {
+      pitchInitCtxRef.current = ctx;
+      const targetCtx = ctx;
+      const targetStemBus = stemInputBus;
+      const targetMixBus = mixOutputBus;
+      void createPitchPreservingNode(targetCtx, playbackRateRef.current).then((node) => {
+        if (!node || audioContextRef.current !== targetCtx) {
+          try {
+            node?.disconnect();
+          } catch {
+            // Ignore teardown race.
+          }
+          return;
+        }
+        const ratioParam = node.parameters.get('pitchRatio');
+        ratioParam?.setValueAtTime(1 / playbackRateRef.current, targetCtx.currentTime);
+        try {
+          targetStemBus.disconnect(targetMixBus);
+        } catch {
+          // Already disconnected.
+        }
+        targetStemBus.connect(node);
+        node.connect(targetMixBus);
+        pitchRestorerRef.current = node;
+      });
+    }
     return { ctx, mixOutputBus };
   }, []);
 
@@ -448,9 +522,24 @@ export function useMultiTrackAudio(
       stopActiveSources();
       const busToDisconnect = mixOutputBusRef.current;
       mixOutputBusRef.current = null;
+      const stemBusToDisconnect = stemInputBusRef.current;
+      stemInputBusRef.current = null;
+      const pitchNodeToDisconnect = pitchRestorerRef.current;
+      pitchRestorerRef.current = null;
+      pitchInitCtxRef.current = null;
       const ctxToClose = audioContextRef.current;
       audioContextRef.current = null;
       const closeContext = () => {
+        try {
+          stemBusToDisconnect?.disconnect();
+        } catch {
+          // Already disconnected.
+        }
+        try {
+          pitchNodeToDisconnect?.disconnect();
+        } catch {
+          // Already disconnected.
+        }
         try {
           busToDisconnect?.disconnect();
         } catch {
@@ -480,6 +569,12 @@ export function useMultiTrackAudio(
       const launch = () => {
         if (sessionId !== playSessionIdRef.current || audioContextRef.current !== ctx) return;
 
+        const stemDestination = stemInputBusRef.current ?? mixOutputBus;
+        const rate = playbackRateRef.current;
+        activePlaybackRateRef.current = rate;
+        const pitchParam = pitchRestorerRef.current?.parameters.get('pitchRatio');
+        pitchParam?.setValueAtTime(1 / rate, ctx.currentTime);
+
         const resolvedLoop = loopOverride === undefined ? activeLoopRef.current : loopOverride;
         const clampedOffset = Math.max(0, Math.min(startOffset, duration));
         const baseStartAt = ctx.currentTime + ATOMIC_START_LEAD_SEC;
@@ -492,11 +587,12 @@ export function useMultiTrackAudio(
             fallbackBpm,
             fallbackBeatsPerBar,
             countInBars,
+            rate,
           );
           if (loopPlan) {
             const { masterGain, gains } = createStemGainBus(
               ctx,
-              mixOutputBus,
+              stemDestination,
               stems,
               buffersRef.current,
               mixState,
@@ -527,8 +623,8 @@ export function useMultiTrackAudio(
               const songStartAt = includeCountIn
                 ? countInStartAt + loopPlan.totalDurationSec - loopPlan.leadInOffsetSec
                 : countInStartAt;
-              const audioDur = Math.max(0.05, resolvedLoop.endTime - audioStartOffset);
-              const songEndAt = songStartAt + audioDur;
+              const songDur = Math.max(0.05, resolvedLoop.endTime - audioStartOffset);
+              const songEndAt = songStartAt + songDur / rate;
 
               if (includeCountIn) {
                 scheduleCountInClicks(
@@ -547,7 +643,8 @@ export function useMultiTrackAudio(
                 sources,
                 songStartAt,
                 audioStartOffset,
-                audioDur,
+                songDur,
+                rate,
               );
               passes.push({
                 passNumber,
@@ -591,6 +688,7 @@ export function useMultiTrackAudio(
                   null,
                   resolvedLoop.endTime,
                   mixOutputBus,
+                  rate,
                 );
               }
             };
@@ -620,7 +718,7 @@ export function useMultiTrackAudio(
 
             const tickLoop = () => {
               maintainPasses();
-              const display = resolveLoopPassDisplay(ctx.currentTime, passes, loopPlan);
+              const display = resolveLoopPassDisplay(ctx.currentTime, passes, loopPlan, rate);
               if (!display) {
                 rafIdRef.current = requestAnimationFrame(tickLoop);
                 return;
@@ -652,6 +750,7 @@ export function useMultiTrackAudio(
                 fallbackBpm,
                 fallbackBeatsPerBar,
                 countInBars,
+                rate,
               )
             : null;
 
@@ -678,7 +777,7 @@ export function useMultiTrackAudio(
 
         activeNodesRef.current = createPlaybackGraph(
           ctx,
-          mixOutputBus,
+          stemDestination,
           stems,
           buffersRef.current,
           mixState,
@@ -687,6 +786,7 @@ export function useMultiTrackAudio(
           clampedOffset,
           songStartAt,
           resolvedLoop,
+          rate,
         );
         beatSchedulerRef.current?.start(
           ctx,
@@ -695,6 +795,7 @@ export function useMultiTrackAudio(
           resolvedLoop,
           null,
           mixOutputBus,
+          rate,
         );
         startedAtContextTimeRef.current = songStartAt;
         offsetSecondsRef.current = clampedOffset;
@@ -722,10 +823,10 @@ export function useMultiTrackAudio(
             }
           }
 
-          const elapsed = Math.max(0, ctx.currentTime - startedAtContextTimeRef.current);
+          const songElapsed = Math.max(0, ctx.currentTime - startedAtContextTimeRef.current) * rate;
           const { songTime, passNumber } = mapElapsedToSongPosition(
             offsetSecondsRef.current,
-            elapsed,
+            songElapsed,
             resolvedLoop,
           );
           if (!resolvedLoop && songTime >= duration) {
@@ -768,18 +869,20 @@ export function useMultiTrackAudio(
 
   const resolveCurrentSongPosition = useCallback(
     (ctx: AudioContext, fallbackLoop: TrackLoopRange | null): number => {
+      const rate = activePlaybackRateRef.current;
       if (loopPassesRef.current.length > 0 && loopCountInPlanRef.current) {
         const display = resolveLoopPassDisplay(
           ctx.currentTime,
           loopPassesRef.current,
           loopCountInPlanRef.current,
+          rate,
         );
         if (display) return Math.min(duration, display.songTime);
       }
-      const elapsed = Math.max(0, ctx.currentTime - startedAtContextTimeRef.current);
+      const songElapsed = Math.max(0, ctx.currentTime - startedAtContextTimeRef.current) * rate;
       const { songTime } = mapElapsedToSongPosition(
         offsetSecondsRef.current,
-        elapsed,
+        songElapsed,
         fallbackLoop,
       );
       return Math.min(duration, songTime);
@@ -860,6 +963,29 @@ export function useMultiTrackAudio(
     [duration, isPlaying, startPlaybackFrom],
   );
 
+  const setPlaybackRate = useCallback(
+    (nextRate: number) => {
+      const clamped = clampSongPlaybackRate(nextRate);
+      if (Math.abs(clamped - playbackRateRef.current) < 0.001) return;
+      const ctx = audioContextRef.current;
+      const currentPos =
+        isPlayingRef.current && ctx
+          ? resolveCurrentSongPosition(ctx, activeLoopRef.current)
+          : offsetSecondsRef.current;
+      playbackRateRef.current = clamped;
+      setPlaybackRateState(clamped);
+      if (ctx) {
+        const pitchParam = pitchRestorerRef.current?.parameters.get('pitchRatio');
+        pitchParam?.setValueAtTime(1 / clamped, ctx.currentTime);
+      }
+      if (isPlayingRef.current && ctx) {
+        offsetSecondsRef.current = currentPos;
+        startPlaybackFrom(currentPos, undefined, false);
+      }
+    },
+    [resolveCurrentSongPosition, startPlaybackFrom],
+  );
+
   const setVolume = useCallback((stemId: string, volume: number) => {
     setMixState((prev) => {
       const current = prev[stemId] ?? { volume: 1, isMuted: false, isSolo: false };
@@ -901,6 +1027,7 @@ export function useMultiTrackAudio(
     waveforms,
     mixState,
     masterVolume,
+    playbackRate,
     guitarMode,
     hasSplitGuitar,
     play,
@@ -908,6 +1035,7 @@ export function useMultiTrackAudio(
     stop,
     seek,
     setMasterVolume,
+    setPlaybackRate,
     setVolume,
     toggleMute,
     toggleSolo,

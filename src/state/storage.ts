@@ -8,6 +8,10 @@ import {
   createDefaultPedalboard,
   createDefaultSavedRigs,
 } from '../domain/pedalboard';
+import {
+  DEFAULT_TRACK_STUDIO_PREFS,
+  normalizeTrackStudioPreferences,
+} from '../domain/trackStudioPrefs';
 import { DEFAULT_GUITAR_TUNING_CONFIG, normalizeGuitarTuning } from '../domain/tuning';
 
 const STORAGE_KEY = 'guitarist_tools_v2_data';
@@ -75,6 +79,7 @@ export function createInitialPracticeData(): PracticeData {
     activeRigId: 'metal-5153',
     metronomeSound: 'woodblock',
     guitarTuning: DEFAULT_GUITAR_TUNING_CONFIG,
+    trackStudio: { ...DEFAULT_TRACK_STUDIO_PREFS, trackMixByJobId: {} },
   };
 }
 
@@ -110,6 +115,7 @@ export function normalizePracticeData(parsed: Partial<PracticeData> | null | und
       : undefined,
     activeRigId: typeof parsed.activeRigId === 'string' ? parsed.activeRigId : defaults.activeRigId,
     guitarTuning: normalizeGuitarTuning(parsed.guitarTuning),
+    trackStudio: normalizeTrackStudioPreferences(parsed.trackStudio),
     pedalboard:
       parsed.pedalboard && Array.isArray(parsed.pedalboard.pedals)
         ? {

@@ -1,5 +1,6 @@
 import type { TabBar, UploadedTabSong } from './tabModel';
 import type { PedalboardConfig, SavedRigPreset } from './pedalboard';
+import type { TrackStudioPreferences } from './trackStudioPrefs';
 import type { GuitarTuningConfig } from './tuning';
 
 export type CagedShape = 'C' | 'A' | 'G' | 'E' | 'D';
@@ -200,4 +201,5 @@ export interface PracticeData {
   geminiApiKey?: string;
   metronomeSound: MetronomeSound;
   guitarTuning: GuitarTuningConfig;
+  trackStudio: TrackStudioPreferences;
 }

@@ -1,9 +1,30 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
+} from 'react';
+import {
+  clampRecorderSplitRatio,
+  clampSongPlaybackRate,
+  DEFAULT_RECORDER_SPLIT_RATIO,
+  DEFAULT_SONG_PLAYBACK_RATE,
+  MAX_RECORDER_SPLIT_RATIO,
+  MAX_SONG_PLAYBACK_RATE,
+  MIN_RECORDER_SPLIT_RATIO,
+  MIN_SONG_PLAYBACK_RATE,
+} from '../../domain/trackStudioPrefs';
 import { revealDesktopDataDir } from '../../state/desktopStorage';
 import { usePractice } from '../../state/store';
 import { useTabLibrary } from '../../state/tabLibraryDb';
 import { computeMasterWaveformPeaks, formatTrackTime } from '../../tracks/audioWaveforms';
 import { findBeatStateAtTime, findNearestDownbeatTime } from '../../tracks/beatMapMath';
+import { formatRecordingDuration } from '../../tracks/recordingUtils';
 import {
   collectAvailableTabCandidates,
   findBestMatchingTabCandidate,
@@ -75,22 +96,38 @@ export function StemMixer({
   onContextMenuTrack,
   onBeatMapDetected,
 }: StemMixerProps) {
-  const [metronomeSettings, setMetronomeSettings] = useState<SmartMetronomeSettings>(
-    DEFAULT_METRONOME_SETTINGS,
-  );
+  const {
+    data: practiceData,
+    setCountInEnabled,
+    updateTrackStudioPrefs,
+    saveTrackMixPreset,
+  } = usePractice();
+  const trackPrefs = practiceData.trackStudio;
+  const savedMixPreset = trackPrefs.trackMixByJobId[job.id];
+
+  const [metronomeSettings, setMetronomeSettings] = useState<SmartMetronomeSettings>(() => ({
+    ...DEFAULT_METRONOME_SETTINGS,
+    volume: trackPrefs.smartMetronomeVolume,
+  }));
   const [loopEnabled, setLoopEnabled] = useState(false);
   const [loopRange, setLoopRange] = useState<TrackLoopRange | null>(null);
   const [draftLoop, setDraftLoop] = useState<TrackLoopRange | null>(null);
   const masterVolumeId = useId();
-  const { data: practiceData } = usePractice();
+  const speedSliderId = useId();
   const { library: tabLibrary } = useTabLibrary();
 
   const [snapToBars, setSnapToBars] = useState(true);
-  const [countInBars, setCountInBars] = useState(1);
+  const countInBars = trackPrefs.countInEnabled ? 1 : 0;
   const [isRecorderOpen, setIsRecorderOpen] = useState(false);
   const [isSyncedTabOpen, setIsSyncedTabOpen] = useState(false);
   const [selectedTabKeyOverride, setSelectedTabKeyOverride] = useState<string | null>(null);
-  const lastNonZeroMasterVolRef = useRef(1.0);
+  const lastNonZeroMasterVolRef = useRef(savedMixPreset?.masterVolume || 1.0);
+
+  // Resizable right-panel video split state (default 70% song / 30% video)
+  const [dragSplitRatio, setDragSplitRatio] = useState<number | null>(null);
+  const splitContainerRef = useRef<HTMLDivElement | null>(null);
+  const dragSplitRatioRef = useRef<number>(trackPrefs.recorderSplitRatio);
+  const effectiveVideoSplitRatio = dragSplitRatio ?? trackPrefs.recorderSplitRatio;
 
   // Full-song zoom & horizontal scroll viewport state (shared across Master Timeline & all Stems)
   const [zoom, setZoom] = useState(1);
@@ -116,6 +153,7 @@ export function StemMixer({
     countInBars,
     beatState.beatMap?.median_bpm ?? job.median_bpm,
     beatState.beatMap?.dominant_beats_per_bar ?? job.dominant_beats_per_bar,
+    savedMixPreset,
   );
 
   const displayMeta = getTrackDisplayMetadata(job);
@@ -139,14 +177,58 @@ export function StemMixer({
   const handleCloseSyncedTab = useCallback(() => setIsSyncedTabOpen(false), []);
   const handleSelectSyncedTabKey = useCallback((nextKey: string) => setSelectedTabKeyOverride(nextKey), []);
 
+  const handleMasterVolumeChange = useCallback(
+    (next: number) => {
+      if (next > 0.001) lastNonZeroMasterVolRef.current = next;
+      audio.setMasterVolume(next);
+      saveTrackMixPreset(job.id, { masterVolume: next });
+    },
+    [audio, job.id, saveTrackMixPreset],
+  );
+
+  const handlePlaybackRateChange = useCallback(
+    (next: number) => {
+      const clamped = clampSongPlaybackRate(next);
+      audio.setPlaybackRate(clamped);
+      saveTrackMixPreset(job.id, { playbackRate: clamped });
+    },
+    [audio, job.id, saveTrackMixPreset],
+  );
+
+  const handleStemVolumeChange = useCallback(
+    (stemId: string, volume: number) => {
+      audio.setVolume(stemId, volume);
+      saveTrackMixPreset(job.id, { stemVolumes: { [stemId]: volume } });
+    },
+    [audio, job.id, saveTrackMixPreset],
+  );
+
+  const handleGuitarModeChange = useCallback(
+    (mode: GuitarMixMode) => {
+      audio.setGuitarMode(mode);
+      saveTrackMixPreset(job.id, { guitarMode: mode });
+    },
+    [audio, job.id, saveTrackMixPreset],
+  );
+
   const handleToggleMasterMute = useCallback(() => {
     if (audio.masterVolume > 0.001) {
       lastNonZeroMasterVolRef.current = audio.masterVolume;
-      audio.setMasterVolume(0);
+      handleMasterVolumeChange(0);
     } else {
-      audio.setMasterVolume(lastNonZeroMasterVolRef.current || 1.0);
+      handleMasterVolumeChange(lastNonZeroMasterVolRef.current || 1.0);
     }
-  }, [audio]);
+  }, [audio.masterVolume, handleMasterVolumeChange]);
+
+  const handleRecorderGainsChange = useCallback(
+    (gains: { readonly guitarGain: number; readonly backingGain: number }) => {
+      updateTrackStudioPrefs({
+        recordedGuitarGain: gains.guitarGain,
+        recordedBackingGain: gains.backingGain,
+      });
+    },
+    [updateTrackStudioPrefs],
+  );
 
   const recorder = usePlayAlongRecorder({
     isEnabled: isRecorderOpen,
@@ -155,14 +237,86 @@ export function StemMixer({
     isTrackPlaying: audio.isPlaying,
     onStartTrackPlayback: audio.play,
     onStopTrackPlayback: handleRecorderStopPlayback,
+    initialGuitarGain: trackPrefs.recordedGuitarGain,
+    initialBackingGain: trackPrefs.recordedBackingGain,
+    onGainsChange: handleRecorderGainsChange,
   });
 
-  const handleToggleRecorderExpanded = useCallback(() => {
+  const handleToggleRecorderOpen = useCallback(() => {
+    if (recorder.status === 'recording' || recorder.status === 'saving') return;
     setIsRecorderOpen((prev) => {
       if (prev) recorder.resetPreview();
       return !prev;
     });
   }, [recorder]);
+
+  const handleCloseRecorder = useCallback(() => {
+    if (recorder.status === 'recording' || recorder.status === 'saving') return;
+    recorder.resetPreview();
+    setIsRecorderOpen(false);
+  }, [recorder]);
+
+  const handleSplitterPointerDown = useCallback(
+    (event: ReactPointerEvent<HTMLDivElement>) => {
+      const container = splitContainerRef.current;
+      if (!container) return;
+      event.preventDefault();
+      event.currentTarget.setPointerCapture(event.pointerId);
+      const rect = container.getBoundingClientRect();
+      if (rect.width <= 0) return;
+      const next = clampRecorderSplitRatio((rect.right - event.clientX) / rect.width);
+      dragSplitRatioRef.current = next;
+      setDragSplitRatio(next);
+    },
+    [],
+  );
+
+  const handleSplitterPointerMove = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
+    if (dragSplitRatio === null) return;
+    const container = splitContainerRef.current;
+    if (!container) return;
+    const rect = container.getBoundingClientRect();
+    if (rect.width <= 0) return;
+    const next = clampRecorderSplitRatio((rect.right - event.clientX) / rect.width);
+    dragSplitRatioRef.current = next;
+    setDragSplitRatio(next);
+  }, [dragSplitRatio]);
+
+  const handleSplitterPointerUp = useCallback(
+    (event: ReactPointerEvent<HTMLDivElement>) => {
+      if (dragSplitRatio === null) return;
+      try {
+        event.currentTarget.releasePointerCapture(event.pointerId);
+      } catch {
+        // Ignore if capture was already released.
+      }
+      const committed = clampRecorderSplitRatio(dragSplitRatioRef.current);
+      setDragSplitRatio(null);
+      updateTrackStudioPrefs({ recorderSplitRatio: committed });
+    },
+    [dragSplitRatio, updateTrackStudioPrefs],
+  );
+
+  const handleSplitterKeyDown = useCallback(
+    (event: ReactKeyboardEvent<HTMLDivElement>) => {
+      const step = event.shiftKey ? 0.05 : 0.02;
+      if (event.key === 'ArrowLeft') {
+        event.preventDefault();
+        updateTrackStudioPrefs({
+          recorderSplitRatio: clampRecorderSplitRatio(effectiveVideoSplitRatio + step),
+        });
+      } else if (event.key === 'ArrowRight') {
+        event.preventDefault();
+        updateTrackStudioPrefs({
+          recorderSplitRatio: clampRecorderSplitRatio(effectiveVideoSplitRatio - step),
+        });
+      } else if (event.key === 'Home') {
+        event.preventDefault();
+        updateTrackStudioPrefs({ recorderSplitRatio: DEFAULT_RECORDER_SPLIT_RATIO });
+      }
+    },
+    [effectiveVideoSplitRatio, updateTrackStudioPrefs],
+  );
 
   const progressRatio = audio.duration > 0 ? audio.currentTime / audio.duration : 0;
   const hasAnySolo = job.stems.some((stem) => audio.mixState[stem.id]?.isSolo);
@@ -380,8 +534,11 @@ export function StemMixer({
   const handleMetronomeSettingsChange = useCallback(
     (patch: Partial<SmartMetronomeSettings>) => {
       setMetronomeSettings((prev) => ({ ...prev, ...patch }));
+      if (typeof patch.volume === 'number' && Number.isFinite(patch.volume)) {
+        updateTrackStudioPrefs({ smartMetronomeVolume: patch.volume });
+      }
     },
-    [],
+    [updateTrackStudioPrefs],
   );
 
   const handleAnalyzeBeats = useCallback(
@@ -425,11 +582,17 @@ export function StemMixer({
       } else if (event.key === '0' && !event.metaKey && !event.ctrlKey) {
         event.preventDefault();
         handleZoomChange(1);
+      } else if (event.key === '[' && !event.metaKey && !event.ctrlKey) {
+        event.preventDefault();
+        handlePlaybackRateChange(audio.playbackRate - 0.05);
+      } else if (event.key === ']' && !event.metaKey && !event.ctrlKey) {
+        event.preventDefault();
+        handlePlaybackRateChange(audio.playbackRate + 0.05);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [audio, handleToggleLoop, handleStepZoom, handleZoomChange]);
+  }, [audio, handleToggleLoop, handleStepZoom, handleZoomChange, handlePlaybackRateChange]);
 
   const visibleStems = job.stems.filter((stem) => {
     if (!audio.hasSplitGuitar) return true;
@@ -439,90 +602,18 @@ export function StemMixer({
 
   const artistAlbumLine = [displayMeta.artist, displayMeta.album].filter(Boolean).join(' · ');
 
-  return (
-    <>
-      <div
-        className={styles.mixerHeader}
-        onContextMenu={(event) => {
-          if (!onContextMenuTrack) return;
-          event.preventDefault();
-          if (event.clientX === 0 && event.clientY === 0) {
-            const rect = event.currentTarget.getBoundingClientRect();
-            onContextMenuTrack(job, rect.left + 40, rect.bottom);
-          }
-        }}
-        onPointerUp={(event) => {
-          if (!onContextMenuTrack) return;
-          if (event.button === 2 || (event.ctrlKey && event.button === 0)) {
-            event.preventDefault();
-            onContextMenuTrack(job, event.clientX, event.clientY);
-          }
-        }}
-      >
-        <div className={styles.mixerHero}>
-          {onBackToLibrary && (
-            <Button variant="secondary" size="sm" icon="arrow_back" onClick={onBackToLibrary}>
-              Back to Tracks
-            </Button>
-          )}
-          <TrackArtwork
-            apiBaseUrl={apiBaseUrl}
-            jobId={job.id}
-            hasArtwork={job.has_artwork}
-            size="lg"
-          />
-          <div className={styles.mixerTitleBlock}>
-            <h1 className={styles.mixerTitle}>{displayMeta.title}</h1>
-            {artistAlbumLine && <p className={styles.mixerArtist}>{artistAlbumLine}</p>}
-            <div className={styles.mixerMeta}>
-              <Badge tone="accent">{pipelineBadge(job.mode)}</Badge>
-              <Badge tone="neutral">{job.stems.length} tracks</Badge>
-              <Badge tone="neutral">{job.output_format.toUpperCase()}</Badge>
-              {audio.duration > 0 && <Badge tone="neutral">{formatTrackTime(audio.duration)}</Badge>}
-              {job.median_bpm && job.median_bpm > 0 && (
-                <Badge tone="neutral">{Math.round(job.median_bpm)} BPM</Badge>
-              )}
-            </div>
-          </div>
-        </div>
+  const songPanePct = Math.round((1 - effectiveVideoSplitRatio) * 100);
+  const videoPanePct = 100 - songPanePct;
+  const splitStyle = {
+    '--song-pane-fr': `${songPanePct}fr`,
+    '--video-pane-fr': `${videoPanePct}fr`,
+  } as CSSProperties;
 
-        <div className={styles.headerActions}>
-          {onEditMetadata && (
-            <Button
-              variant="secondary"
-              size="sm"
-              icon="edit"
-              onClick={() => onEditMetadata(job)}
-            >
-              Edit Metadata
-            </Button>
-          )}
-          <Button
-            variant="secondary"
-            size="sm"
-            icon="folder_open"
-            onClick={() => void revealDesktopDataDir(job.id)}
-          >
-            Open Stems Folder
-          </Button>
-          <a href={downloadAllStemsUrl(apiBaseUrl, job.id)} download className={styles.releaseLink}>
-            <span className="material-symbols-outlined" aria-hidden="true">
-              download
-            </span>
-            <span>Export .zip</span>
-          </a>
-        </div>
-      </div>
+  const isRecorderRecording = recorder.status === 'recording';
+  const isRecorderBusy = isRecorderRecording || recorder.status === 'saving';
 
-      {audio.loadError && (
-        <div role="alert" className={styles.errorBox}>
-          <span className="material-symbols-outlined" aria-hidden="true">
-            error
-          </span>
-          <span>{audio.loadError}</span>
-        </div>
-      )}
-
+  const songWorkspace = (
+    <div className={styles.workspaceMainPane}>
       <Card className={styles.controlsCard}>
         <div className={styles.transportTopRow}>
           <div className={styles.transportBtns}>
@@ -574,8 +665,8 @@ export function StemMixer({
               icon="timer"
               disabled={audio.isLoading || audio.duration <= 0}
               aria-pressed={countInBars > 0}
-              title="Play a 1-bar tempo count-in before the song and each loop pass"
-              onClick={() => setCountInBars((prev) => (prev > 0 ? 0 : 1))}
+              title="Global count-in setting: play a 1-bar tempo count-in before the song and each loop pass"
+              onClick={() => setCountInEnabled(countInBars === 0)}
             >
               Count-In
             </Button>
@@ -595,9 +686,74 @@ export function StemMixer({
             >
               {autoTabMatch ? 'Synced Tabs · Match' : 'Synced Tabs'}
             </Button>
+
+            <Button
+              variant={isRecorderRecording ? 'danger' : isRecorderOpen ? 'primary' : 'secondary'}
+              size="sm"
+              icon={isRecorderRecording ? 'radio_button_checked' : 'videocam'}
+              disabled={audio.isLoading || isRecorderBusy}
+              aria-pressed={isRecorderOpen}
+              title="Open the right-hand video recorder split panel"
+              onClick={handleToggleRecorderOpen}
+            >
+              {isRecorderRecording
+                ? `REC ${formatRecordingDuration(recorder.elapsedSec)}`
+                : 'Record Video'}
+            </Button>
           </div>
 
           <div className={styles.transportRightGroup}>
+            <div className={styles.speedControl}>
+              <label htmlFor={speedSliderId} className={styles.masterVolumeLabel}>
+                Speed
+              </label>
+              <button
+                type="button"
+                className={styles.speedStepBtn}
+                disabled={audio.isLoading || audio.playbackRate <= MIN_SONG_PLAYBACK_RATE + 0.001}
+                aria-label="Decrease song speed by 5 percent"
+                title="Slow down by 5% ([)"
+                onClick={() => handlePlaybackRateChange(audio.playbackRate - 0.05)}
+              >
+                −
+              </button>
+              <input
+                id={speedSliderId}
+                type="range"
+                min={MIN_SONG_PLAYBACK_RATE}
+                max={MAX_SONG_PLAYBACK_RATE}
+                step={0.05}
+                value={audio.playbackRate}
+                disabled={audio.isLoading}
+                aria-valuetext={`${Math.round(audio.playbackRate * 100)} percent speed`}
+                className={styles.speedSlider}
+                onChange={(e) => handlePlaybackRateChange(Number(e.target.value))}
+              />
+              <button
+                type="button"
+                className={styles.speedStepBtn}
+                disabled={audio.isLoading || audio.playbackRate >= MAX_SONG_PLAYBACK_RATE - 0.001}
+                aria-label="Increase song speed by 5 percent"
+                title="Speed up by 5% (])"
+                onClick={() => handlePlaybackRateChange(audio.playbackRate + 0.05)}
+              >
+                +
+              </button>
+              <button
+                type="button"
+                className={`${styles.speedPctBtn} ${
+                  Math.abs(audio.playbackRate - DEFAULT_SONG_PLAYBACK_RATE) > 0.005
+                    ? styles.speedPctBtnModified
+                    : ''
+                }`}
+                disabled={audio.isLoading}
+                title="Click to reset speed to 100% (pitch is preserved automatically)"
+                onClick={() => handlePlaybackRateChange(DEFAULT_SONG_PLAYBACK_RATE)}
+              >
+                {Math.round(audio.playbackRate * 100)}%
+              </button>
+            </div>
+
             <div className={styles.masterVolumeControl}>
               <button
                 type="button"
@@ -624,12 +780,9 @@ export function StemMixer({
                 max={1.5}
                 step={0.02}
                 value={audio.masterVolume}
+                aria-valuetext={`${Math.round(audio.masterVolume * 100)} percent`}
                 className={styles.masterVolumeSlider}
-                onChange={(e) => {
-                  const next = Number(e.target.value);
-                  if (next > 0.001) lastNonZeroMasterVolRef.current = next;
-                  audio.setMasterVolume(next);
-                }}
+                onChange={(e) => handleMasterVolumeChange(Number(e.target.value))}
               />
               <span className={styles.masterVolumePct}>
                 {Math.round(audio.masterVolume * 100)}%
@@ -640,7 +793,7 @@ export function StemMixer({
               <SegmentedControl<GuitarMixMode>
                 ariaLabel="Guitar track mode"
                 value={audio.guitarMode}
-                onChange={audio.setGuitarMode}
+                onChange={handleGuitarModeChange}
                 options={[
                   { value: 'split', label: 'Lead & Rhythm' },
                   { value: 'combined', label: 'Full Guitar' },
@@ -744,7 +897,7 @@ export function StemMixer({
                 progressRatio={progressRatio}
                 viewStartRatio={viewWindow.startRatio}
                 viewEndRatio={viewWindow.endRatio}
-                onVolumeChange={(vol) => audio.setVolume(stem.id, vol)}
+                onVolumeChange={(vol) => handleStemVolumeChange(stem.id, vol)}
                 onToggleMute={() => audio.toggleMute(stem.id)}
                 onToggleSolo={() => audio.toggleSolo(stem.id)}
                 onSeekRatio={handleWaveformSeek}
@@ -754,13 +907,139 @@ export function StemMixer({
           })}
         </ul>
       </Card>
+    </div>
+  );
 
-      <VideoRecorderPanel
-        isExpanded={isRecorderOpen}
-        disabled={audio.isLoading}
-        recorder={recorder}
-        onToggleExpanded={handleToggleRecorderExpanded}
-      />
+  return (
+    <>
+      <div
+        className={styles.mixerHeader}
+        onContextMenu={(event) => {
+          if (!onContextMenuTrack) return;
+          event.preventDefault();
+          if (event.clientX === 0 && event.clientY === 0) {
+            const rect = event.currentTarget.getBoundingClientRect();
+            onContextMenuTrack(job, rect.left + 40, rect.bottom);
+          }
+        }}
+        onPointerUp={(event) => {
+          if (!onContextMenuTrack) return;
+          if (event.button === 2 || (event.ctrlKey && event.button === 0)) {
+            event.preventDefault();
+            onContextMenuTrack(job, event.clientX, event.clientY);
+          }
+        }}
+      >
+        <div className={styles.mixerHero}>
+          {onBackToLibrary && (
+            <Button variant="secondary" size="sm" icon="arrow_back" onClick={onBackToLibrary}>
+              Back to Songs
+            </Button>
+          )}
+          <TrackArtwork
+            apiBaseUrl={apiBaseUrl}
+            jobId={job.id}
+            hasArtwork={job.has_artwork}
+            size="lg"
+          />
+          <div className={styles.mixerTitleBlock}>
+            <h1 className={styles.mixerTitle}>{displayMeta.title}</h1>
+            {artistAlbumLine && <p className={styles.mixerArtist}>{artistAlbumLine}</p>}
+            <div className={styles.mixerMeta}>
+              <Badge tone="accent">{pipelineBadge(job.mode)}</Badge>
+              <Badge tone="neutral">{job.stems.length} tracks</Badge>
+              <Badge tone="neutral">{job.output_format.toUpperCase()}</Badge>
+              {audio.duration > 0 && <Badge tone="neutral">{formatTrackTime(audio.duration)}</Badge>}
+              {job.median_bpm && job.median_bpm > 0 && (
+                <Badge
+                  tone={
+                    Math.abs(audio.playbackRate - 1) > 0.005 ? 'accent' : 'neutral'
+                  }
+                >
+                  {Math.abs(audio.playbackRate - 1) > 0.005
+                    ? `${Math.round(job.median_bpm * audio.playbackRate)} BPM (${Math.round(audio.playbackRate * 100)}%)`
+                    : `${Math.round(job.median_bpm)} BPM`}
+                </Badge>
+              )}
+            </div>
+          </div>
+        </div>
+
+        <div className={styles.headerActions}>
+          {onEditMetadata && (
+            <Button
+              variant="secondary"
+              size="sm"
+              icon="edit"
+              onClick={() => onEditMetadata(job)}
+            >
+              Edit Metadata
+            </Button>
+          )}
+          <Button
+            variant="secondary"
+            size="sm"
+            icon="folder_open"
+            onClick={() => void revealDesktopDataDir(job.id)}
+          >
+            Open Stems Folder
+          </Button>
+          <a href={downloadAllStemsUrl(apiBaseUrl, job.id)} download className={styles.releaseLink}>
+            <span className="material-symbols-outlined" aria-hidden="true">
+              download
+            </span>
+            <span>Export .zip</span>
+          </a>
+        </div>
+      </div>
+
+      {audio.loadError && (
+        <div role="alert" className={styles.errorBox}>
+          <span className="material-symbols-outlined" aria-hidden="true">
+            error
+          </span>
+          <span>{audio.loadError}</span>
+        </div>
+      )}
+
+      {isRecorderOpen ? (
+        <div
+          ref={splitContainerRef}
+          className={`${styles.workspaceSplit} ${dragSplitRatio !== null ? styles.workspaceSplitDragging : ''}`}
+          style={splitStyle}
+        >
+          {songWorkspace}
+
+          <div
+            role="separator"
+            tabIndex={0}
+            aria-orientation="vertical"
+            aria-label="Resize song and video panels"
+            aria-valuemin={Math.round((1 - MAX_RECORDER_SPLIT_RATIO) * 100)}
+            aria-valuemax={Math.round((1 - MIN_RECORDER_SPLIT_RATIO) * 100)}
+            aria-valuenow={songPanePct}
+            aria-valuetext={`${songPanePct}% song, ${videoPanePct}% video`}
+            title="Drag to resize song & video split (double-click to reset to 70% / 30%)"
+            className={`${styles.workspaceSplitter} ${dragSplitRatio !== null ? styles.workspaceSplitterActive : ''}`}
+            onPointerDown={handleSplitterPointerDown}
+            onPointerMove={handleSplitterPointerMove}
+            onPointerUp={handleSplitterPointerUp}
+            onPointerCancel={handleSplitterPointerUp}
+            onDoubleClick={() =>
+              updateTrackStudioPrefs({ recorderSplitRatio: DEFAULT_RECORDER_SPLIT_RATIO })
+            }
+            onKeyDown={handleSplitterKeyDown}
+          >
+            <span className={styles.workspaceSplitterGrip} aria-hidden="true" />
+          </div>
+
+          <aside className={styles.workspaceVideoPane} aria-label="Video recording panel">
+            <VideoRecorderPanel recorder={recorder} onClose={handleCloseRecorder} />
+          </aside>
+        </div>
+      ) : (
+        songWorkspace
+      )}
     </>
   );
 }

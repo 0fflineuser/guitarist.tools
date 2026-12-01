@@ -54,7 +54,7 @@ export function TabPlayer({
   notes,
   onUpdateTrack,
 }: TabPlayerProps) {
-  const { data, setPedalboard } = usePractice();
+  const { data, setPedalboard, setCountInEnabled } = usePractice();
   const { inputShortLabel } = getRuntimeCapabilities();
   const engineRef = useRef<TabPlaybackEngine | null>(null);
 
@@ -68,7 +68,20 @@ export function TabPlayer({
 
   const [loopEnabled, setLoopEnabled] = useState(false);
   const [loopRange, setLoopRange] = useState<TabLoopRange | null>(null);
-  const [metronome, setMetronome] = useState<TabMetronomeConfig>({ ...DEFAULT_TAB_METRONOME });
+  const [metronome, setMetronome] = useState<TabMetronomeConfig>(() => ({
+    ...DEFAULT_TAB_METRONOME,
+    countInBeats: data.trackStudio.countInEnabled ? 4 : 0,
+  }));
+  const handleMetronomeChange = useCallback(
+    (next: TabMetronomeConfig) => {
+      setMetronome(next);
+      const nextCountIn = next.countInBeats > 0;
+      if (nextCountIn !== data.trackStudio.countInEnabled) {
+        setCountInEnabled(nextCountIn);
+      }
+    },
+    [data.trackStudio.countInEnabled, setCountInEnabled],
+  );
   const [countInStatus, setCountInStatus] = useState<{ beat: number; total: number } | null>(null);
 
   const [activeCursor, setActiveCursor] = useState<{ bar: number; step: number } | null>(null);
@@ -356,7 +369,7 @@ export function TabPlayer({
             <MetronomePopoverControl
               value={metronome}
               countInStatus={countInStatus}
-              onChange={setMetronome}
+              onChange={handleMetronomeChange}
             />
 
             <RigPresetPicker

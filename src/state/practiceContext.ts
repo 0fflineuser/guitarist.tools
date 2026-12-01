@@ -12,7 +12,18 @@ import type {
 } from '../domain/types';
 import type { UploadedTabSong } from '../domain/tabModel';
 import type { PedalboardConfig, SavedRigPreset } from '../domain/pedalboard';
+import type {
+  TrackGuitarMixPreference,
+  TrackStudioPreferences,
+} from '../domain/trackStudioPrefs';
 import type { GuitarTuningConfig } from '../domain/tuning';
+
+export interface TrackMixPresetPatch {
+  readonly masterVolume?: number;
+  readonly playbackRate?: number;
+  readonly guitarMode?: TrackGuitarMixPreference;
+  readonly stemVolumes?: Readonly<Record<string, number>>;
+}
 
 export interface PracticeContextValue {
   data: PracticeData;
@@ -22,6 +33,10 @@ export interface PracticeContextValue {
   setRoutineLength: (length: RoutineLength) => void;
   setMetronomeSound: (sound: MetronomeSound) => void;
   setGuitarTuning: (tuning: GuitarTuningConfig) => void;
+  setCountInEnabled: (enabled: boolean) => void;
+  updateTrackStudioPrefs: (patch: Partial<Omit<TrackStudioPreferences, 'trackMixByJobId'>>) => void;
+  saveTrackMixPreset: (jobId: string, patch: TrackMixPresetPatch) => void;
+  clearTrackMixPresets: () => void;
   setStageBlockOverride: (exerciseId: string, patch: StageBlockOverride) => void;
   rememberExerciseBpm: (exerciseId: string, bpm: number) => void;
   logBpm: (exerciseId: string, bpm: number, subdivision: Subdivision, note?: string) => BpmLogEntry;

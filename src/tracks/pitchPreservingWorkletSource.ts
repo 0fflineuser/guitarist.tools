@@ -1,0 +1,241 @@
+/**
+ * Self-contained Stereo WSOLA (Waveform Similarity Overlap-Add) Pitch-Restoring AudioWorkletProcessor.
+ *
+ * When multi-track AudioBufferSourceNodes play at `playbackRate = r` (0.50..1.25), their timing is
+ * 100% sample-locked across all stems, while their pitch shifts by `r`. This processor restores
+ * concert pitch by `pitchRatio = 1 / r` using phase-locked 50%-overlap Hann grains (exact COLA
+ * unity gain, zero per-sample allocations) and runs in zero-latency bit-exact bypass when `r = 1.0`.
+ */
+export const PITCH_PRESERVING_WORKLET_NAME = 'wsola-pitch-restorer';
+
+export const PITCH_PRESERVING_WORKLET_SOURCE = `
+class WsolaPitchRestorerProcessor extends AudioWorkletProcessor {
+  static get parameterDescriptors() {
+    return [
+      {
+        name: 'pitchRatio',
+        defaultValue: 1.0,
+        minValue: 0.5,
+        maxValue: 2.2,
+        automationRate: 'k-rate',
+      },
+    ];
+  }
+
+  constructor() {
+    super();
+    this.ringSize = 16384;
+    this.ringMask = this.ringSize - 1;
+    this.grainSize = 2048;
+    this.halfGrain = 1024;
+    this.searchRadius = 256;
+
+    this.ringL = new Float32Array(this.ringSize);
+    this.ringR = new Float32Array(this.ringSize);
+    this.hann = new Float32Array(this.grainSize);
+    for (let i = 0; i < this.grainSize; i += 1) {
+      this.hann[i] = 0.5 * (1 - Math.cos((2 * Math.PI * i) / this.grainSize));
+    }
+
+    this.writePos = 0;
+    this.activeWetMix = 0; // smooth crossfade between 1.0x passthrough (0) and WSOLA wet (1)
+    this.initialized = false;
+
+    // Two alternating 50%-overlapped grains (exact COLA: hann[p] + hann[p + N/2] === 1)
+    this.grainA = { readPos: 0, phase: 0 };
+    this.grainB = { readPos: 0, phase: this.halfGrain };
+  }
+
+  readInterp(ring, pos) {
+    const idx = Math.floor(pos);
+    const frac = pos - idx;
+    const s0 = ring[idx & this.ringMask];
+    const s1 = ring[(idx + 1) & this.ringMask];
+    return s0 + (s1 - s0) * frac;
+  }
+
+  findBestStart(nominalStart, refPos) {
+    const rL = this.ringL;
+    const rR = this.ringR;
+    const mask = this.ringMask;
+    const refBase = Math.floor(refPos);
+    const nomBase = Math.floor(nominalStart);
+
+    // Search +-searchRadius (step 4) comparing 48 mono-summed samples spaced by 4 (~4 ms template)
+    let bestOffset = 0;
+    let bestScore = -1e18;
+
+    for (let offset = -this.searchRadius; offset <= this.searchRadius; offset += 4) {
+      let dot = 0;
+      let energy = 1e-6;
+      const candBase = nomBase + offset;
+      for (let k = 0; k < 48; k += 1) {
+        const step = k * 4;
+        const rIdx = (refBase + step) & mask;
+        const cIdx = (candBase + step) & mask;
+        const rv = rL[rIdx] + rR[rIdx];
+        const cv = rL[cIdx] + rR[cIdx];
+        dot += rv * cv;
+        energy += cv * cv;
+      }
+      // Normalized correlation with tiny bias toward nominal offset on silent regions
+      const score = dot / Math.sqrt(energy) - Math.abs(offset) * 1e-6;
+      if (score > bestScore) {
+        bestScore = score;
+        bestOffset = offset;
+      }
+    }
+
+    return nominalStart + bestOffset;
+  }
+
+  computeBaseDelay(pitchRatio) {
+    // Guarantee read head never catches up to writePos during a full grain even at 0.5x speed (pitchRatio = 2.0)
+    const catchUp = this.grainSize * Math.max(0, pitchRatio - 1);
+    return Math.ceil(catchUp) + this.searchRadius + 512;
+  }
+
+  process(inputs, outputs, parameters) {
+    const input = inputs[0];
+    const output = outputs[0];
+    if (!output || output.length === 0) return true;
+
+    const outL = output[0];
+    const outR = output[1] || output[0];
+    const blockLen = outL.length;
+
+    const inL = input && input[0] ? input[0] : null;
+    const inR = input && input[1] ? input[1] : inL;
+
+    if (!inL) {
+      outL.fill(0);
+      if (outR !== outL) outR.fill(0);
+      return true;
+    }
+
+    const rawRatio = parameters.pitchRatio[0];
+    const pitchRatio = Math.max(0.5, Math.min(2.2, rawRatio || 1.0));
+    const isBypass = Math.abs(pitchRatio - 1.0) < 0.002;
+    const targetWet = isBypass ? 0 : 1;
+
+    // Fast 0-latency bit-exact passthrough when settled at 1.0x speed
+    if (isBypass && this.activeWetMix <= 0.0001) {
+      this.activeWetMix = 0;
+      for (let i = 0; i < blockLen; i += 1) {
+        const w = this.writePos & this.ringMask;
+        const l = inL[i];
+        const r = inR[i];
+        this.ringL[w] = l;
+        this.ringR[w] = r;
+        this.writePos += 1;
+        outL[i] = l;
+        if (outR !== outL) outR[i] = r;
+      }
+      this.initialized = false;
+      return true;
+    }
+
+    const baseDelay = this.computeBaseDelay(pitchRatio);
+
+    if (!this.initialized) {
+      const startPos = this.writePos - baseDelay;
+      this.grainA.readPos = startPos;
+      this.grainA.phase = 0;
+      this.grainB.readPos = startPos;
+      this.grainB.phase = this.halfGrain;
+      this.initialized = true;
+    }
+
+    const gA = this.grainA;
+    const gB = this.grainB;
+    const hann = this.hann;
+    const rL = this.ringL;
+    const rR = this.ringR;
+    const mask = this.ringMask;
+    const fadeStep = 1 / 256;
+
+    for (let i = 0; i < blockLen; i += 1) {
+      const l = inL[i];
+      const r = inR[i];
+      const wIdx = this.writePos & mask;
+      rL[wIdx] = l;
+      rR[wIdx] = r;
+      this.writePos += 1;
+
+      if (gA.phase >= this.grainSize) {
+        const nominal = this.writePos - baseDelay;
+        gA.readPos = this.findBestStart(nominal, gB.readPos);
+        gA.phase = 0;
+      }
+      if (gB.phase >= this.grainSize) {
+        const nominal = this.writePos - baseDelay;
+        gB.readPos = this.findBestStart(nominal, gA.readPos);
+        gB.phase = 0;
+      }
+
+      const wA = hann[gA.phase];
+      const wB = hann[gB.phase];
+      const wetL = this.readInterp(rL, gA.readPos) * wA + this.readInterp(rL, gB.readPos) * wB;
+      const wetR = this.readInterp(rR, gA.readPos) * wA + this.readInterp(rR, gB.readPos) * wB;
+
+      gA.readPos += pitchRatio;
+      gA.phase += 1;
+      gB.readPos += pitchRatio;
+      gB.phase += 1;
+
+      if (this.activeWetMix < targetWet) {
+        this.activeWetMix = Math.min(targetWet, this.activeWetMix + fadeStep);
+      } else if (this.activeWetMix > targetWet) {
+        this.activeWetMix = Math.max(targetWet, this.activeWetMix - fadeStep);
+      }
+
+      const wet = this.activeWetMix;
+      const dry = 1 - wet;
+      outL[i] = l * dry + wetL * wet;
+      if (outR !== outL) {
+        outR[i] = r * dry + wetR * wet;
+      }
+    }
+
+    return true;
+  }
+}
+
+registerProcessor('${PITCH_PRESERVING_WORKLET_NAME}', WsolaPitchRestorerProcessor);
+`;
+
+const registeredContexts = new WeakSet<AudioContext>();
+
+export async function createPitchPreservingNode(
+  ctx: AudioContext,
+  initialPlaybackRate: number,
+): Promise<AudioWorkletNode | null> {
+  if (typeof AudioWorkletNode === 'undefined' || !ctx.audioWorklet) {
+    return null;
+  }
+  try {
+    if (!registeredContexts.has(ctx)) {
+      const blob = new Blob([PITCH_PRESERVING_WORKLET_SOURCE], {
+        type: 'application/javascript',
+      });
+      const url = URL.createObjectURL(blob);
+      try {
+        await ctx.audioWorklet.addModule(url);
+        registeredContexts.add(ctx);
+      } finally {
+        URL.revokeObjectURL(url);
+      }
+    }
+    const node = new AudioWorkletNode(ctx, PITCH_PRESERVING_WORKLET_NAME, {
+      numberOfInputs: 1,
+      numberOfOutputs: 1,
+      outputChannelCount: [2],
+      parameterData: {
+        pitchRatio: 1 / Math.max(0.5, Math.min(1.5, initialPlaybackRate || 1)),
+      },
+    });
+    return node;
+  } catch {
+    return null;
+  }
+}

@@ -274,11 +274,11 @@ function DesktopTrackExtractionStudio() {
       {activeView === 'library' && (
         <header className={styles.header}>
           <div>
-            <span className={styles.kicker}>Studio · Local AI Stem Separation</span>
-            <h1 className={styles.title}>Track Extraction</h1>
+            <span className={styles.kicker}>Studio · Multi-Track Song Practice</span>
+            <h1 className={styles.title}>Songs</h1>
             <p className={styles.subtitle}>
-              Isolate vocals, drums, bass, full guitar, lead &amp; rhythm guitar, piano, and other instruments directly
-              on your machine and store stems in your portable Desktop data folder.
+              Separate vocals, drums, bass, lead &amp; rhythm guitar, piano, and other stems locally on your machine,
+              practice with synced tabs, loops, variable speed, and record play-along videos.
             </p>
           </div>
 
@@ -302,7 +302,7 @@ function DesktopTrackExtractionStudio() {
               disabled={!isEngineReady}
               onClick={handleOpenUpload}
             >
-              Add a New Track
+              Add a New Song
             </Button>
           </div>
         </header>
@@ -312,11 +312,11 @@ function DesktopTrackExtractionStudio() {
         <header className={styles.header}>
           <div className={styles.uploadHeaderLeft}>
             <Button variant="secondary" size="sm" icon="arrow_back" onClick={handleBackToLibrary}>
-              Back to Tracks
+              Back to Songs
             </Button>
             <div>
-              <span className={styles.kicker}>Studio · Track Extraction</span>
-              <h1 className={styles.title}>Add a New Track</h1>
+              <span className={styles.kicker}>Studio · Songs</span>
+              <h1 className={styles.title}>Add a New Song</h1>
             </div>
           </div>
 

@@ -52,8 +52,10 @@ export function resolveLoopPassDisplay(
   audioNow: number,
   passes: readonly ScheduledLoopPass[],
   plan: CountInPlan,
+  playbackRate = 1,
 ): LoopPassPlaybackDisplay | null {
   if (passes.length === 0) return null;
+  const safeRate = Math.max(0.25, Math.min(2, playbackRate || 1));
 
   for (const pass of passes) {
     if (audioNow < pass.songStartAt) {
@@ -64,11 +66,11 @@ export function resolveLoopPassDisplay(
       };
     }
     if (audioNow < pass.songEndAt) {
-      const elapsedInPass = Math.max(0, audioNow - pass.songStartAt);
-      const maxAudioDur = Math.max(0, pass.songEndAt - pass.songStartAt);
+      const elapsedReal = Math.max(0, audioNow - pass.songStartAt);
+      const maxRealDur = Math.max(0, pass.songEndAt - pass.songStartAt);
       return {
         passNumber: pass.passNumber,
-        songTime: pass.audioStartOffset + Math.min(maxAudioDur, elapsedInPass),
+        songTime: pass.audioStartOffset + Math.min(maxRealDur, elapsedReal) * safeRate,
         countInState: null,
       };
     }
@@ -77,7 +79,7 @@ export function resolveLoopPassDisplay(
   const last = passes[passes.length - 1]!;
   return {
     passNumber: last.passNumber,
-    songTime: last.audioStartOffset + Math.max(0, last.songEndAt - last.songStartAt),
+    songTime: last.audioStartOffset + Math.max(0, last.songEndAt - last.songStartAt) * safeRate,
     countInState: null,
   };
 }
@@ -95,8 +97,10 @@ export function buildCountInPlan(
   fallbackBpm?: number | null,
   fallbackBeatsPerBar?: number | null,
   countInBars = 1,
+  playbackRate = 1,
 ): CountInPlan | null {
   if (countInBars <= 0) return null;
+  const safeRate = Math.max(0.25, Math.min(2, playbackRate || 1));
 
   let resolvedBpm = fallbackBpm && fallbackBpm > 0 ? fallbackBpm : DEFAULT_COUNT_IN_BPM;
   let resolvedBeatsPerBar =
@@ -118,21 +122,21 @@ export function buildCountInPlan(
     if (match.beatsPerBar >= 2) resolvedBeatsPerBar = match.beatsPerBar;
   }
 
-  const bpm = Math.max(40, Math.min(260, resolvedBpm));
+  const bpm = Math.max(25, Math.min(320, resolvedBpm * safeRate));
   const beatsPerBar = Math.max(2, Math.min(7, Math.round(resolvedBeatsPerBar)));
   const beatDurationSec = 60 / bpm;
   const totalBeats = beatsPerBar * countInBars;
   const totalDurationSec = totalBeats * beatDurationSec;
 
-  // Align count-in phase to the first beat at/after startSongTime (within 1.15 beats) so the
-  // song's beat grid enters in lockstep with the final count-in beat (no flam or phase jump).
+  // Align count-in phase to the first beat at/after startSongTime (scaled by playbackRate) so the
+  // song's beat grid enters in lockstep with the final count-in beat at any practice speed.
   let leadInOffsetSec = 0;
   if (effectiveBeats.length > 0) {
     const firstUpcoming = effectiveBeats.find((b) => b.time >= startSongTime - 0.005);
     if (firstUpcoming) {
-      const delta = Math.max(0, firstUpcoming.time - startSongTime);
-      if (delta > 0.005 && delta <= beatDurationSec * 1.15 && delta < totalDurationSec - 0.05) {
-        leadInOffsetSec = delta;
+      const deltaReal = Math.max(0, (firstUpcoming.time - startSongTime) / safeRate);
+      if (deltaReal > 0.005 && deltaReal <= beatDurationSec * 1.15 && deltaReal < totalDurationSec - 0.05) {
+        leadInOffsetSec = deltaReal;
       }
     }
   }

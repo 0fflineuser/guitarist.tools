@@ -16,6 +16,11 @@ import {
   type PedalboardConfig,
   type SavedRigPreset,
 } from '../domain/pedalboard';
+import {
+  clampSongPlaybackRate,
+  normalizeTrackStudioPreferences,
+  type TrackStudioPreferences,
+} from '../domain/trackStudioPrefs';
 import { normalizeGuitarTuning, type GuitarTuningConfig } from '../domain/tuning';
 import { MASTERY_STAGES } from '../data/stages';
 import { isTauriRuntime } from '../audio/nativeRhythmBridge';
@@ -27,7 +32,11 @@ import {
   repairExistingTabSongs,
   savePracticeData,
 } from './storage';
-import { PracticeContext, type PracticeContextValue } from './practiceContext';
+import {
+  PracticeContext,
+  type PracticeContextValue,
+  type TrackMixPresetPatch,
+} from './practiceContext';
 
 // eslint-disable-next-line react-refresh/only-export-components
 export { usePractice } from './practiceContext';
@@ -119,6 +128,75 @@ export function PracticeProvider({ children }: { children: ReactNode }) {
 
   const setGuitarTuning = useCallback((guitarTuning: GuitarTuningConfig) => {
     setData((prev) => ({ ...prev, guitarTuning: normalizeGuitarTuning(guitarTuning) }));
+  }, []);
+
+  const setCountInEnabled = useCallback((countInEnabled: boolean) => {
+    setData((prev) => {
+      if (prev.trackStudio.countInEnabled === countInEnabled) return prev;
+      return {
+        ...prev,
+        trackStudio: { ...prev.trackStudio, countInEnabled },
+      };
+    });
+  }, []);
+
+  const updateTrackStudioPrefs = useCallback(
+    (patch: Partial<Omit<TrackStudioPreferences, 'trackMixByJobId'>>) => {
+      setData((prev) => ({
+        ...prev,
+        trackStudio: normalizeTrackStudioPreferences({
+          ...prev.trackStudio,
+          ...patch,
+          trackMixByJobId: prev.trackStudio.trackMixByJobId,
+        }),
+      }));
+    },
+    [],
+  );
+
+  const saveTrackMixPreset = useCallback((jobId: string, patch: TrackMixPresetPatch) => {
+    if (!jobId) return;
+    setData((prev) => {
+      const existing = prev.trackStudio.trackMixByJobId[jobId] ?? {
+        masterVolume: 1.0,
+        stemVolumes: {},
+      };
+      const mergedStemVolumes = patch.stemVolumes
+        ? { ...existing.stemVolumes, ...patch.stemVolumes }
+        : existing.stemVolumes;
+      const resolvedPlaybackRate =
+        patch.playbackRate !== undefined
+          ? clampSongPlaybackRate(patch.playbackRate)
+          : existing.playbackRate;
+      const nextPreset = {
+        masterVolume:
+          patch.masterVolume !== undefined
+            ? Math.max(0, Math.min(1.5, patch.masterVolume))
+            : existing.masterVolume,
+        ...(resolvedPlaybackRate !== undefined ? { playbackRate: resolvedPlaybackRate } : {}),
+        ...(patch.guitarMode ?? existing.guitarMode
+          ? { guitarMode: patch.guitarMode ?? existing.guitarMode }
+          : {}),
+        stemVolumes: mergedStemVolumes,
+      };
+      return {
+        ...prev,
+        trackStudio: {
+          ...prev.trackStudio,
+          trackMixByJobId: {
+            ...prev.trackStudio.trackMixByJobId,
+            [jobId]: nextPreset,
+          },
+        },
+      };
+    });
+  }, []);
+
+  const clearTrackMixPresets = useCallback(() => {
+    setData((prev) => ({
+      ...prev,
+      trackStudio: { ...prev.trackStudio, trackMixByJobId: {} },
+    }));
   }, []);
 
   const setStageBlockOverride = useCallback((exerciseId: string, patch: StageBlockOverride) => {
@@ -291,6 +369,10 @@ export function PracticeProvider({ children }: { children: ReactNode }) {
       setRoutineLength,
       setMetronomeSound,
       setGuitarTuning,
+      setCountInEnabled,
+      updateTrackStudioPrefs,
+      saveTrackMixPreset,
+      clearTrackMixPresets,
       setStageBlockOverride,
       rememberExerciseBpm,
       logBpm,
@@ -316,6 +398,10 @@ export function PracticeProvider({ children }: { children: ReactNode }) {
       setRoutineLength,
       setMetronomeSound,
       setGuitarTuning,
+      setCountInEnabled,
+      updateTrackStudioPrefs,
+      saveTrackMixPreset,
+      clearTrackMixPresets,
       setStageBlockOverride,
       rememberExerciseBpm,
       logBpm,

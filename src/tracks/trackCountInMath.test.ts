@@ -113,4 +113,19 @@ describe('trackCountInMath', () => {
     const songStartAt = plan.totalDurationSec - plan.leadInOffsetSec;
     expect(songStartAt + 0.18).toBeCloseTo(plan.totalDurationSec, 5);
   });
+
+  it('scales count-in BPM, lead-in offset, and loop pass playhead cleanly at slowed-down playback rates', () => {
+    const beats: EffectiveBeat[] = [makeBeat(0.2, 160, 4, 0)];
+    const plan = buildCountInPlan(beats, 0, 160, 4, 1, 0.5)!;
+    expect(plan.bpm).toBeCloseTo(80, 5);
+    expect(plan.beatDurationSec).toBeCloseTo(0.75, 5);
+    expect(plan.leadInOffsetSec).toBeCloseTo(0.4, 5); // 0.2s song lead-in takes 0.4s real time at 0.5x
+
+    // 4s song loop takes 8s real time at 0.5x: count-in [0..3), audio [3..11) for song [10..14)
+    const passes: ScheduledLoopPass[] = [
+      { passNumber: 1, countInStartAt: 0, songStartAt: 3, songEndAt: 11, audioStartOffset: 10 },
+    ];
+    const mid = resolveLoopPassDisplay(7, passes, plan, 0.5)!;
+    expect(mid.songTime).toBeCloseTo(12, 5); // 4s real elapsed * 0.5 = 2s song elapsed -> 10 + 2 = 12s
+  });
 });

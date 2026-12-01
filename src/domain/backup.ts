@@ -1,4 +1,5 @@
 import type { TabLibraryState } from './tabBuilder';
+import { normalizeTrackStudioPreferences } from './trackStudioPrefs';
 import { normalizeGuitarTuning } from './tuning';
 import type { PracticeData } from './types';
 
@@ -81,6 +82,7 @@ export function parseBackup(raw: string, fallback: PracticeData): BackupParseRes
         ? payload.metronomeSound
         : 'woodblock',
     guitarTuning: normalizeGuitarTuning(payload.guitarTuning ?? fallback.guitarTuning),
+    trackStudio: normalizeTrackStudioPreferences(payload.trackStudio ?? fallback.trackStudio),
   };
 
   const tabLibrary = parseOptionalTabLibrary(record.tabLibrary);

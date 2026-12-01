@@ -1,16 +1,18 @@
 @layer components {
   .panel {
+    container: recorder-panel / inline-size;
     display: flex;
     flex-direction: column;
     gap: var(--space-3);
     border-color: var(--border-strong);
+    min-inline-size: 0;
   }
 
   .panelRecording {
     border-color: color-mix(in srgb, var(--status-danger) 55%, var(--border-strong));
   }
 
-  .expanderHeader {
+  .panelHeader {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
@@ -18,28 +20,11 @@
     gap: var(--space-2);
   }
 
-  .expanderToggle {
-    flex: 1;
-    min-inline-size: 14rem;
+  .headerTitleGroup {
     display: flex;
     align-items: center;
     gap: var(--space-2);
-    padding: 0.15rem 0;
-    border: none;
-    background: transparent;
-    color: inherit;
-    text-align: start;
-    cursor: pointer;
-  }
-
-  .expanderToggle:disabled {
-    cursor: default;
-  }
-
-  .expanderChevron {
-    color: var(--text-muted);
-    font-size: 1.25rem;
-    transition: transform var(--dur-fast) var(--ease-out);
+    min-inline-size: 0;
   }
 
   .titleIcon {
@@ -62,11 +47,6 @@
     color: var(--text-primary);
   }
 
-  .collapsedSubtitle {
-    font-size: var(--text-xs);
-    color: var(--text-muted);
-  }
-
   .destinationHint {
     font-family: var(--font-mono);
     font-size: var(--text-2xs);
@@ -74,28 +54,60 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    max-inline-size: 24rem;
+    max-inline-size: 100%;
   }
 
   .headerRight {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: var(--space-1);
+    gap: 0.25rem;
   }
 
-  /* Generous 16:9 camera monitor beside clean studio controls */
-  .bodyGrid {
-    display: grid;
-    grid-template-columns: minmax(22rem, 1.45fr) minmax(18rem, 1fr);
-    gap: var(--space-4);
-    align-items: start;
+  .iconActionBtn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    inline-size: 1.85rem;
+    block-size: 1.85rem;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-subtle);
+    background: var(--surface-sunken);
+    color: var(--text-secondary);
+    cursor: pointer;
+    transition:
+      background var(--dur-fast) var(--ease-out),
+      color var(--dur-fast) var(--ease-out),
+      border-color var(--dur-fast) var(--ease-out);
   }
 
-  @media (max-width: 920px) {
-    .bodyGrid {
-      grid-template-columns: minmax(0, 1fr);
-    }
+  .iconActionBtn:hover:not(:disabled) {
+    color: var(--text-primary);
+    border-color: var(--border-strong);
+    background: var(--surface-elevated);
+  }
+
+  .iconActionBtn:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+
+  .iconActionBtnActive {
+    color: var(--accent-primary);
+    border-color: color-mix(in srgb, var(--accent-primary) 45%, var(--border-strong));
+    background: var(--accent-soft);
+  }
+
+  .iconActionBtn .material-symbols-outlined {
+    font-size: 1.05rem;
+  }
+
+  /* Vertical right-panel stack by default; adapts smoothly via container query when dragged wide */
+  .bodyStack {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
+    min-inline-size: 0;
   }
 
   .previewColumn {
@@ -112,7 +124,7 @@
     background: var(--surface-sunken);
     border: 1px solid var(--border-subtle);
     border-radius: var(--radius-md);
-    overflow: hidden;
+    overflow: clip;
   }
 
   .previewFrameRecording {
@@ -237,15 +249,21 @@
     font-size: 1rem;
   }
 
-  /* Guitar input level meter strip */
+  /* Dual guitar + track loudness meter stack */
+  .metersCard {
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+    padding: 0.45rem 0.65rem;
+    border-radius: var(--radius-sm);
+    background: var(--surface-sunken);
+    border: 1px solid var(--border-subtle);
+  }
+
   .meterRow {
     display: flex;
     align-items: center;
     gap: var(--space-2);
-    padding: 0.4rem 0.65rem;
-    border-radius: var(--radius-sm);
-    background: var(--surface-sunken);
-    border: 1px solid var(--border-subtle);
   }
 
   .meterLabel {
@@ -253,6 +271,8 @@
     font-size: var(--text-2xs);
     font-weight: var(--weight-medium);
     color: var(--text-secondary);
+    inline-size: 3.3rem;
+    flex-shrink: 0;
     white-space: nowrap;
   }
 
@@ -261,7 +281,7 @@
     block-size: 0.42rem;
     border-radius: 999px;
     background: var(--surface-elevated);
-    overflow: hidden;
+    overflow: clip;
   }
 
   .meterFill {
@@ -276,12 +296,77 @@
     transition: inline-size 50ms linear;
   }
 
+  .meterFillTrack {
+    background: linear-gradient(
+      90deg,
+      var(--accent-primary) 0%,
+      var(--status-info) 80%,
+      var(--status-warning) 100%
+    );
+  }
+
   .meterPct {
     font-family: var(--font-mono);
     font-size: var(--text-2xs);
     color: var(--text-muted);
-    inline-size: 2.3rem;
+    inline-size: 3.3rem;
     text-align: end;
+    flex-shrink: 0;
+  }
+
+  .balanceBanner {
+    display: flex;
+    flex-wrap: nowrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-2);
+    block-size: 2.05rem;
+    padding: 0 0.55rem;
+    border-radius: var(--radius-sm);
+    font-size: var(--text-2xs);
+    line-height: 1;
+    border: 1px solid var(--border-subtle);
+    background: var(--surface-elevated);
+    color: var(--text-muted);
+    overflow: clip;
+  }
+
+  .balanceSummary {
+    flex: 1;
+    min-inline-size: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .balanceBannerWarn {
+    border-color: color-mix(in srgb, var(--status-warning) 45%, var(--border-subtle));
+    background: color-mix(in srgb, var(--status-warning) 10%, var(--surface-elevated));
+    color: var(--text-primary);
+  }
+
+  .balanceBannerOk {
+    border-color: color-mix(in srgb, var(--status-success) 40%, var(--border-subtle));
+    background: var(--status-success-soft);
+    color: var(--status-success);
+  }
+
+  .balanceApplyBtn {
+    flex-shrink: 0;
+    padding: 0.22rem 0.5rem;
+    border-radius: var(--radius-sm);
+    border: 1px solid color-mix(in srgb, var(--accent-primary) 50%, transparent);
+    background: var(--accent-soft);
+    color: var(--accent-primary);
+    font-family: var(--font-mono);
+    font-size: var(--text-2xs);
+    font-weight: var(--weight-semibold);
+    cursor: pointer;
+    white-space: nowrap;
+  }
+
+  .balanceApplyBtn:hover {
+    background: color-mix(in srgb, var(--accent-primary) 24%, transparent);
   }
 
   /* Studio controls column */
@@ -341,14 +426,26 @@
 
   .slidersGrid {
     display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: var(--space-3);
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-2);
+  }
+
+  @container recorder-panel (inline-size >= 27rem) {
+    .slidersGrid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: var(--space-3);
+    }
   }
 
   .slider {
     inline-size: 100%;
     accent-color: var(--accent-primary);
     cursor: pointer;
+  }
+
+  .slider:focus-visible {
+    outline: 2px solid var(--accent-primary);
+    outline-offset: 3px;
   }
 
   /* Latency compensation & 4-beat auto-calibrator box */
