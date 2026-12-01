@@ -114,7 +114,7 @@ function BeatAudioControls({
           style={volumeVars}
           min={0}
           max={200}
-          step={5}
+          step={1}
           value={volumePercent}
           aria-valuetext={`Metronome volume ${volumePercent} percent`}
           onChange={(event) => onSettingsChange({ volume: Number(event.target.value) / 100 })}

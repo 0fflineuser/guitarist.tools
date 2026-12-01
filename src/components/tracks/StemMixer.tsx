@@ -584,10 +584,10 @@ export function StemMixer({
         handleZoomChange(1);
       } else if (event.key === '[' && !event.metaKey && !event.ctrlKey) {
         event.preventDefault();
-        handlePlaybackRateChange(audio.playbackRate - 0.05);
+        handlePlaybackRateChange(audio.playbackRate - (event.shiftKey ? 0.05 : 0.01));
       } else if (event.key === ']' && !event.metaKey && !event.ctrlKey) {
         event.preventDefault();
-        handlePlaybackRateChange(audio.playbackRate + 0.05);
+        handlePlaybackRateChange(audio.playbackRate + (event.shiftKey ? 0.05 : 0.01));
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -703,42 +703,41 @@ export function StemMixer({
           </div>
 
           <div className={styles.transportRightGroup}>
-            <div className={styles.speedControl}>
+            <div className={styles.masterVolumeControl}>
+              <button
+                type="button"
+                className={styles.masterVolumeBtn}
+                disabled={audio.isLoading}
+                onClick={() => handlePlaybackRateChange(DEFAULT_SONG_PLAYBACK_RATE)}
+                aria-label="Reset song speed to 100 percent"
+                title="Reset speed to 100% (pitch is preserved automatically)"
+              >
+                <span className="material-symbols-outlined" aria-hidden="true">
+                  speed
+                </span>
+              </button>
               <label htmlFor={speedSliderId} className={styles.masterVolumeLabel}>
                 Speed
               </label>
-              <button
-                type="button"
-                className={styles.speedStepBtn}
-                disabled={audio.isLoading || audio.playbackRate <= MIN_SONG_PLAYBACK_RATE + 0.001}
-                aria-label="Decrease song speed by 5 percent"
-                title="Slow down by 5% ([)"
-                onClick={() => handlePlaybackRateChange(audio.playbackRate - 0.05)}
-              >
-                −
-              </button>
               <input
                 id={speedSliderId}
                 type="range"
-                min={MIN_SONG_PLAYBACK_RATE}
-                max={MAX_SONG_PLAYBACK_RATE}
-                step={0.05}
-                value={audio.playbackRate}
+                min={Math.round(MIN_SONG_PLAYBACK_RATE * 100)}
+                max={Math.round(MAX_SONG_PLAYBACK_RATE * 100)}
+                step={1}
+                value={Math.round(audio.playbackRate * 100)}
                 disabled={audio.isLoading}
                 aria-valuetext={`${Math.round(audio.playbackRate * 100)} percent speed`}
-                className={styles.speedSlider}
-                onChange={(e) => handlePlaybackRateChange(Number(e.target.value))}
+                className={`${styles.studioSlider} ${styles.transportSlider}`}
+                style={
+                  {
+                    '--attr-min': Math.round(MIN_SONG_PLAYBACK_RATE * 100),
+                    '--attr-max': Math.round(MAX_SONG_PLAYBACK_RATE * 100),
+                    '--control-value': Math.round(audio.playbackRate * 100),
+                  } as CSSProperties
+                }
+                onChange={(e) => handlePlaybackRateChange(Number(e.target.value) / 100)}
               />
-              <button
-                type="button"
-                className={styles.speedStepBtn}
-                disabled={audio.isLoading || audio.playbackRate >= MAX_SONG_PLAYBACK_RATE - 0.001}
-                aria-label="Increase song speed by 5 percent"
-                title="Speed up by 5% (])"
-                onClick={() => handlePlaybackRateChange(audio.playbackRate + 0.05)}
-              >
-                +
-              </button>
               <button
                 type="button"
                 className={`${styles.speedPctBtn} ${
@@ -747,7 +746,7 @@ export function StemMixer({
                     : ''
                 }`}
                 disabled={audio.isLoading}
-                title="Click to reset speed to 100% (pitch is preserved automatically)"
+                title="Click to reset speed to 100%"
                 onClick={() => handlePlaybackRateChange(DEFAULT_SONG_PLAYBACK_RATE)}
               >
                 {Math.round(audio.playbackRate * 100)}%
@@ -777,12 +776,19 @@ export function StemMixer({
                 id={masterVolumeId}
                 type="range"
                 min={0}
-                max={1.5}
-                step={0.02}
-                value={audio.masterVolume}
+                max={150}
+                step={1}
+                value={Math.round(audio.masterVolume * 100)}
                 aria-valuetext={`${Math.round(audio.masterVolume * 100)} percent`}
-                className={styles.masterVolumeSlider}
-                onChange={(e) => handleMasterVolumeChange(Number(e.target.value))}
+                className={`${styles.studioSlider} ${styles.transportSlider}`}
+                style={
+                  {
+                    '--attr-min': 0,
+                    '--attr-max': 150,
+                    '--control-value': Math.round(audio.masterVolume * 100),
+                  } as CSSProperties
+                }
+                onChange={(e) => handleMasterVolumeChange(Number(e.target.value) / 100)}
               />
               <span className={styles.masterVolumePct}>
                 {Math.round(audio.masterVolume * 100)}%

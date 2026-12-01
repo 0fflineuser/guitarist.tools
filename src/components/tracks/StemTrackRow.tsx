@@ -111,6 +111,7 @@ export function StemTrackRow({
             style={sliderVars}
             min={0}
             max={150}
+            step={1}
             value={volumePercent}
             aria-valuetext={`${volumePercent} percent`}
             onChange={(event) => onVolumeChange(Number(event.target.value) / 100)}
