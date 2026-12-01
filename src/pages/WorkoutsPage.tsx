@@ -249,7 +249,7 @@ export default function WorkoutsPage() {
           {selectedWorkout ? (
             <>
               <div className={styles.canvasHeader}>
-                <div className={styles.titleBlock}>
+                <div className={styles.canvasTopRow}>
                   <div className={styles.titleInputWrap}>
                     <input
                       type="text"
@@ -262,57 +262,60 @@ export default function WorkoutsPage() {
                       edit
                     </span>
                   </div>
-                  <div className={`${styles.metaLine} mono-tabular`}>
-                    <span>
-                      {blockCount} {blockCount === 1 ? 'exercise' : 'exercises'}
-                    </span>
-                    <span className={styles.metaSep} aria-hidden="true">·</span>
-                    <span>{activeExactMin} min</span>
-                    <span className={styles.metaSep} aria-hidden="true">·</span>
-                    <span>
-                      Played {activeStats?.playCount ?? 0}{' '}
-                      {(activeStats?.playCount ?? 0) === 1 ? 'time' : 'times'}
-                    </span>
-                    {isSelectedToday && <Badge tone="success">Active Today</Badge>}
+
+                  <div className={styles.canvasActions}>
+                    {!isSelectedToday && (
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        icon="today"
+                        onClick={() => setActiveTodayWorkout(selectedWorkout.id)}
+                      >
+                        Use Today
+                      </Button>
+                    )}
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      icon="play_arrow"
+                      disabled={blockCount === 0}
+                      onClick={() => navigate(`/session/${selectedWorkout.id}`)}
+                    >
+                      Run{activeExactMin > 0 ? ` (${activeExactMin}m)` : ''}
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      icon="delete"
+                      onClick={() => setConfirmDeleteOpen(true)}
+                      aria-label="Delete routine"
+                    />
                   </div>
                 </div>
 
-                <div className={styles.canvasActions}>
-                  {!isSelectedToday && (
-                    <Button
-                      variant="secondary"
-                      size="sm"
-                      icon="today"
-                      onClick={() => setActiveTodayWorkout(selectedWorkout.id)}
-                    >
-                      Use Today
-                    </Button>
-                  )}
-                  <Button
-                    variant="primary"
-                    size="sm"
-                    icon="play_arrow"
-                    disabled={blockCount === 0}
-                    onClick={() => navigate(`/session/${selectedWorkout.id}`)}
-                  >
-                    Run{activeExactMin > 0 ? ` (${activeExactMin}m)` : ''}
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    icon="delete"
-                    onClick={() => setConfirmDeleteOpen(true)}
-                    aria-label="Delete routine"
-                  />
+                <div className={`${styles.metaLine} mono-tabular`}>
+                  <span>
+                    {blockCount} {blockCount === 1 ? 'exercise' : 'exercises'}
+                  </span>
+                  <span className={styles.metaSep} aria-hidden="true">·</span>
+                  <span>{activeExactMin} min</span>
+                  <span className={styles.metaSep} aria-hidden="true">·</span>
+                  <span>
+                    Played {activeStats?.playCount ?? 0}{' '}
+                    {(activeStats?.playCount ?? 0) === 1 ? 'time' : 'times'}
+                  </span>
+                  {isSelectedToday && <Badge tone="success">Active Today</Badge>}
                 </div>
               </div>
 
-              <InlineVoiceBuilderBar
-                key={selectedWorkout.id}
-                activeWorkout={selectedWorkout}
-                songOptions={songOptions}
-                onApplyLivePatch={handleApplyLivePatch}
-              />
+              {data.localAi.speechToRoutineEnabled && (
+                <InlineVoiceBuilderBar
+                  key={selectedWorkout.id}
+                  activeWorkout={selectedWorkout}
+                  songOptions={songOptions}
+                  onApplyLivePatch={handleApplyLivePatch}
+                />
+              )}
 
               <div
                 ref={dropZoneRef}
@@ -333,9 +336,9 @@ export default function WorkoutsPage() {
                     <p className={activeDrag?.isOverCanvas ? styles.emptyDropActiveText : undefined}>
                       {activeDrag?.isOverCanvas
                         ? `Drop to add “${activeDrag.payload.label}”`
-                        : data.geminiApiKey?.trim()
+                        : data.localAi.speechToRoutineEnabled
                           ? 'Click Talk to Build above, or drag exercises and songs from the Exercise Library.'
-                          : 'Drag exercises or songs from the Exercise Library on the right, or add a Gemini key in Settings for Talk to Build.'}
+                          : 'Drag exercises or songs from the Exercise Library on the right, or click + Add.'}
                     </p>
                   </div>
                 ) : (

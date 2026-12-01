@@ -1,4 +1,5 @@
 mod audio;
+mod ollama;
 mod recording;
 mod storage;
 mod tracks;
@@ -410,6 +411,62 @@ async fn stop_tracks_engine(
         .map_err(|e| format!("Failed to stop Track Extraction engine: {e}"))
 }
 
+#[tauri::command]
+async fn install_local_stt(
+    app: AppHandle,
+    storage: State<'_, Arc<DesktopStorage>>,
+    tracks_mgr: State<'_, Arc<TracksEngineManager>>,
+) -> Result<TracksEngineStatus, String> {
+    let storage = Arc::clone(storage.inner());
+    let tracks_mgr = Arc::clone(tracks_mgr.inner());
+    tauri::async_runtime::spawn_blocking(move || tracks_mgr.install_stt(&app, &storage))
+        .await
+        .map_err(|e| format!("Failed to install local Whisper STT: {e}"))?
+}
+
+// ---------------------------------------------------------------------------
+// Local Ollama LLM Commands (Zero-CORS Native Localhost Bridge)
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+async fn get_ollama_status(base_url: Option<String>) -> Result<ollama::OllamaStatus, String> {
+    tauri::async_runtime::spawn_blocking(move || ollama::inspect_ollama_status(base_url))
+        .await
+        .map_err(|e| format!("Failed to inspect Ollama status: {e}"))
+}
+
+#[tauri::command]
+async fn start_ollama_service(base_url: Option<String>) -> Result<ollama::OllamaStatus, String> {
+    tauri::async_runtime::spawn_blocking(move || ollama::start_ollama_daemon(base_url))
+        .await
+        .map_err(|e| format!("Failed to start Ollama: {e}"))?
+}
+
+#[tauri::command]
+async fn pull_ollama_model(
+    model: String,
+    base_url: Option<String>,
+) -> Result<ollama::OllamaStatus, String> {
+    tauri::async_runtime::spawn_blocking(move || ollama::pull_ollama_model(&model, base_url))
+        .await
+        .map_err(|e| format!("Failed to pull Ollama model: {e}"))?
+}
+
+#[tauri::command]
+async fn ollama_chat_json(
+    base_url: Option<String>,
+    model: String,
+    system_prompt: String,
+    user_prompt: String,
+    format_schema: serde_json::Value,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        ollama::chat_structured_json(base_url, &model, &system_prompt, &user_prompt, format_schema)
+    })
+    .await
+    .map_err(|e| format!("Failed to run local Ollama chat: {e}"))?
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let tracks_manager = Arc::new(TracksEngineManager::new());
@@ -460,6 +517,11 @@ pub fn run() {
             start_tracks_engine,
             setup_tracks_engine,
             stop_tracks_engine,
+            install_local_stt,
+            get_ollama_status,
+            start_ollama_service,
+            pull_ollama_model,
+            ollama_chat_json,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Guitarist Tools desktop application");

@@ -2,6 +2,7 @@ import type { CustomTabDocument } from '../domain/tabBuilder';
 import type { TabBar, TabTrackRole, UploadedTabSong } from '../domain/tabModel';
 import type { GuitarTuningConfig } from '../domain/tuning';
 import type { TabPos } from '../audio/guitarSynth';
+import { tabHasMatchingSection } from './songSectionMath';
 
 export interface SyncedTabCandidate {
   readonly key: string;
@@ -162,13 +163,26 @@ export function findBestMatchingTabCandidate(
   songArtist: string,
   candidates: readonly SyncedTabCandidate[],
   minScore = 0.62,
+  preferredSection?: string,
 ): { readonly candidate: SyncedTabCandidate; readonly score: number } | null {
   let best: SyncedTabCandidate | null = null;
   let bestScore = 0;
+  let bestRankScore = 0;
+  const wantSolo = Boolean(preferredSection && /solo|lead/i.test(preferredSection));
 
   for (const candidate of candidates) {
     const score = scoreTabCandidateMatch(songTitle, songArtist, candidate);
-    if (score > bestScore) {
+    let rankScore = score;
+    if (score >= minScore && preferredSection?.trim()) {
+      if (tabHasMatchingSection(candidate.bars, preferredSection)) {
+        rankScore += 0.15;
+      }
+      if (wantSolo && (candidate.role === 'lead' || candidate.role === 'solo')) {
+        rankScore += 0.08;
+      }
+    }
+    if (rankScore > bestRankScore) {
+      bestRankScore = rankScore;
       bestScore = score;
       best = candidate;
     }

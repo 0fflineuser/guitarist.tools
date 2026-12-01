@@ -118,10 +118,13 @@ export function SessionSongWidget({ widget }: SessionSongWidgetProps) {
       )}
 
       <StemMixer
-        key={matchedJob.id}
+        key={`${matchedJob.id}:${widget.sectionQuery ?? ''}`}
         apiBaseUrl={apiBaseUrl}
         job={matchedJob}
         initialPlaybackRate={widget.playbackRate}
+        initialSectionQuery={widget.sectionQuery}
+        initialAutoLoop={widget.autoLoop}
+        initialAutoCountIn={widget.autoCountIn}
       />
     </div>
   );

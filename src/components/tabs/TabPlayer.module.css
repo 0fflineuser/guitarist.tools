@@ -295,14 +295,14 @@
     color: var(--text-secondary);
   }
 
-  /* Continuous Ultimate Guitar Official-style 6-line Engraved TAB Sheet (responsive fit, scrolls only when narrow) */
+  /* Fixed-size compact 6-line Engraved TAB Sheet (measures never stretch; packs per available width) */
   .sheetContainer {
-    --staff-row: 1.24rem;
+    --staff-row: 0.94rem;
     --staff-inset: calc(var(--staff-row) / 2);
     display: flex;
     flex-direction: column;
-    gap: var(--space-5);
-    padding-block: var(--space-2);
+    gap: 0.6rem;
+    padding-block: 0.25rem;
     inline-size: 100%;
   }
 
@@ -323,7 +323,7 @@
   .tabSystem {
     display: flex;
     align-items: stretch;
-    inline-size: 100%;
+    inline-size: max-content;
     flex-shrink: 0;
     scroll-margin-block-start: 11rem;
   }
@@ -336,7 +336,7 @@
   /* Below-the-fold systems defer off-screen layout/paint and enforce containment during drags */
   .tabSystemDeferred {
     content-visibility: auto;
-    contain-intrinsic-size: auto none auto 176px;
+    contain-intrinsic-size: auto none auto 128px;
   }
 
   @supports not (content-visibility: auto) {
@@ -348,22 +348,22 @@
   .systemClef {
     display: flex;
     flex-direction: column;
-    inline-size: 3.35rem;
+    inline-size: 2.85rem;
     flex-shrink: 0;
   }
 
   .systemClefFirst {
-    inline-size: 3.35rem;
+    inline-size: 2.85rem;
   }
 
   .clefHeaderSpacer {
     box-sizing: border-box;
     flex-shrink: 0;
-    block-size: 1.25rem;
+    block-size: 1.05rem;
   }
 
   .clefHeaderTall {
-    block-size: 2.25rem;
+    block-size: 1.75rem;
   }
 
   .clefStaff {
@@ -426,11 +426,11 @@
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    padding-inline: 0.15rem;
+    padding-inline: 0.1rem;
     background: var(--surface-panel);
     font-weight: var(--weight-bold);
-    font-size: 0.92rem;
-    line-height: 1.32;
+    font-size: 0.76rem;
+    line-height: 1.12;
     color: var(--text-primary);
   }
 
@@ -439,12 +439,12 @@
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    padding-inline: 0.15rem;
+    padding-inline: 0.1rem;
     background: var(--surface-panel);
     font-family: Georgia, 'Times New Roman', serif;
     font-weight: 700;
-    font-size: 1.15rem;
-    line-height: 1.05;
+    font-size: 0.94rem;
+    line-height: 1;
     color: var(--text-primary);
   }
 
@@ -461,21 +461,21 @@
     align-items: center;
     justify-content: center;
     block-size: var(--staff-row);
-    font-size: 0.65rem;
+    font-size: 0.58rem;
     color: var(--text-muted);
     background: color-mix(in oklab, var(--surface-panel) 88%, transparent);
     inline-size: fit-content;
     margin-inline: auto;
-    padding-inline: 0.14rem;
+    padding-inline: 0.12rem;
   }
 
   .clefFooterSpacer {
-    block-size: 1.7rem;
+    block-size: 1.2rem;
   }
 
   .systemMeasures {
-    flex: 1 1 auto;
-    min-inline-size: 0;
+    flex: 0 0 auto;
+    inline-size: max-content;
     display: grid;
   }
 
@@ -491,13 +491,13 @@
     flex-shrink: 0;
     display: flex;
     align-items: flex-end;
-    block-size: 1.25rem;
+    block-size: 1.05rem;
     padding-inline-start: 0.15rem;
-    padding-block-end: 0.12rem;
+    padding-block-end: 0.1rem;
   }
 
   .measureMetaTall {
-    block-size: 2.25rem;
+    block-size: 1.75rem;
   }
 
   .measureNumBtn {
@@ -740,10 +740,10 @@
   /* Engraved print-style fret numeral sitting directly on the string line */
   .engravedFret {
     min-block-size: auto;
-    padding: 0 0.18rem;
+    padding: 0 0.14rem;
     border-radius: 2px;
     background: var(--surface-panel);
-    font-size: 0.8rem;
+    font-size: 0.72rem;
     font-weight: var(--weight-bold);
     color: var(--text-primary);
     line-height: 1;
@@ -778,14 +778,14 @@
   .measureFooter {
     display: flex;
     flex-direction: column;
-    gap: 0.15rem;
+    gap: 0.1rem;
     padding-inline: 0.35rem;
-    min-block-size: 1.7rem;
+    min-block-size: 1.2rem;
   }
 
   .rhythmSvg {
     inline-size: 100%;
-    block-size: 1.35rem;
+    block-size: 1.02rem;
     color: var(--text-secondary);
     opacity: 0.82;
     display: block;

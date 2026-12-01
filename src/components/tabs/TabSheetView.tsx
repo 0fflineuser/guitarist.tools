@@ -13,26 +13,21 @@ import {
 } from '../../audio/guitarSynth';
 import styles from './TabPlayer.module.css';
 
-const BARS_PER_SYSTEM = 4;
 const LOOP_DRAG_THRESHOLD_PX = 6;
-const SHEET_MIN_PX_PER_BEAT = 32;
-const SHEET_MIN_MEASURE_PX = 112;
-const SHEET_MIN_STEP_PX = 9;
+const FIXED_CLEF_WIDTH_PX = 46;
+const FIXED_PX_PER_BEAT = 36;
+const FIXED_MIN_MEASURE_PX = 140;
+const FIXED_PX_PER_STEP = 12;
+const DEFAULT_CONTAINER_WIDTH_PX = 960;
 
-/** Minimum readable measure width in px before horizontal scrolling activates on narrow viewports. */
-function getMinSheetMeasureWidthPx(bar: TabBar): number {
+/** Exact fixed measure width in px — never stretches responsively to fill leftover space. */
+function getFixedMeasureWidthPx(bar: TabBar): number {
   const beats = bar.beats ?? 4;
   return Math.max(
-    SHEET_MIN_MEASURE_PX,
-    Math.round(beats * SHEET_MIN_PX_PER_BEAT),
-    bar.columns.length * SHEET_MIN_STEP_PX,
+    FIXED_MIN_MEASURE_PX,
+    Math.round(beats * FIXED_PX_PER_BEAT),
+    bar.columns.length * FIXED_PX_PER_STEP,
   );
-}
-
-/** Proportional grid weight so bars of different meters/densities share available width cleanly. */
-function getSheetMeasureWeight(bar: TabBar): number {
-  const beats = bar.beats ?? 4;
-  return Math.max(beats, Math.round(bar.columns.length / 2.5));
 }
 
 interface TabSheetViewProps {
@@ -649,14 +644,77 @@ export const TabSheetView = memo(function TabSheetView({
   const [isPointerTracking, setIsPointerTracking] = useState(false);
   const [isDraggingLoop, setIsDraggingLoop] = useState(false);
   const [draftLoop, setDraftLoop] = useState<TabLoopRange | null>(null);
+  const [containerWidthPx, setContainerWidthPx] = useState<number>(DEFAULT_CONTAINER_WIDTH_PX);
+
+  // Measure available container width so we pack as many fixed-size measures per row as fit
+  useEffect(() => {
+    const el = sheetRef.current;
+    if (!el) return;
+    const updateWidth = (nextWidth: number) => {
+      const rounded = Math.floor(nextWidth);
+      if (rounded > 0) {
+        setContainerWidthPx((prev) => (Math.abs(prev - rounded) >= 4 ? rounded : prev));
+      }
+    };
+    updateWidth(el.clientWidth);
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver((entries) => {
+      const entry = entries[0];
+      if (entry) updateWidth(entry.contentRect.width);
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
 
   const visibleLoop = loopEnabled ? (isDraggingLoop ? draftLoop : loopRange) : null;
   const activeBarIdx = activeCursor?.bar ?? -1;
-  const activePosInSlice = useMemo(
-    () => (activeBarIdx >= 0 ? bars.findIndex((b) => b.index === activeBarIdx) : -1),
-    [bars, activeBarIdx],
+
+  const systems = useMemo(() => {
+    const maxRowWidth = Math.max(FIXED_CLEF_WIDTH_PX + FIXED_MIN_MEASURE_PX, containerWidthPx);
+    const grouped: Array<{ bars: TabBar[]; startOffset: number; hasArticulations: boolean }> = [];
+    let currentBars: TabBar[] = [];
+    let currentStartOffset = 0;
+    let usedWidth = FIXED_CLEF_WIDTH_PX;
+
+    const flushRow = () => {
+      if (currentBars.length === 0) return;
+      const hasArticulations = currentBars.some((b) =>
+        b.columns.some((c) =>
+          c.notes.some(
+            (n) =>
+              n.technique === 'b' ||
+              n.technique === 'v' ||
+              n.technique === 'h' ||
+              n.technique === 'p',
+          ),
+        ),
+      );
+      grouped.push({ bars: currentBars, startOffset: currentStartOffset, hasArticulations });
+    };
+
+    for (let i = 0; i < bars.length; i += 1) {
+      const bar = bars[i]!;
+      const barWidth = getFixedMeasureWidthPx(bar);
+      if (currentBars.length > 0 && usedWidth + barWidth > maxRowWidth) {
+        flushRow();
+        currentBars = [];
+        currentStartOffset = i;
+        usedWidth = FIXED_CLEF_WIDTH_PX;
+      }
+      currentBars.push(bar);
+      usedWidth += barWidth;
+    }
+    flushRow();
+    return grouped;
+  }, [bars, containerWidthPx]);
+
+  const activeSystemIdx = useMemo(
+    () =>
+      activeBarIdx >= 0
+        ? systems.findIndex((sys) => sys.bars.some((b) => b.index === activeBarIdx))
+        : -1,
+    [systems, activeBarIdx],
   );
-  const activeSystemIdx = activePosInSlice >= 0 ? Math.floor(activePosInSlice / BARS_PER_SYSTEM) : -1;
 
   useEffect(() => {
     if (autoScrollMode === 'none' || activeSystemIdx < 0 || !activeSystemRef.current) return;
@@ -815,22 +873,6 @@ export const TabSheetView = memo(function TabSheetView({
     [loopEnabled, loopRange, snapshotMeasureBoxes],
   );
 
-  const systems = useMemo(() => {
-    const grouped: Array<{ bars: TabBar[]; hasArticulations: boolean }> = [];
-    for (let i = 0; i < bars.length; i += BARS_PER_SYSTEM) {
-      const slice = bars.slice(i, i + BARS_PER_SYSTEM);
-      const hasArticulations = slice.some((b) =>
-        b.columns.some((c) =>
-          c.notes.some(
-            (n) => n.technique === 'b' || n.technique === 'v' || n.technique === 'h' || n.technique === 'p',
-          ),
-        ),
-      );
-      grouped.push({ bars: slice, hasArticulations });
-    }
-    return grouped;
-  }, [bars]);
-
   const hasMatchEntries = useMemo(() => Object.keys(matchMap).length > 0, [matchMap]);
 
   if (bars.length === 0) {
@@ -920,18 +962,13 @@ export const TabSheetView = memo(function TabSheetView({
             <div
               className={styles.systemMeasures}
               style={{
-                gridTemplateColumns: [
-                  ...sys.bars.map(
-                    (b) => `minmax(${getMinSheetMeasureWidthPx(b)}px, ${getSheetMeasureWeight(b)}fr)`,
-                  ),
-                  ...Array.from(
-                    { length: Math.max(0, BARS_PER_SYSTEM - sys.bars.length) },
-                    () => 'minmax(0, 4fr)',
-                  ),
-                ].join(' '),
+                gridTemplateColumns: sys.bars
+                  .map((b) => `${getFixedMeasureWidthPx(b)}px`)
+                  .join(' '),
               }}
             >
               {sys.bars.map((bar, bPos) => {
+                const globalPos = sys.startOffset + bPos;
                 const [loopStartStep, loopEndStep] = getBarLoopSlice(bar.index, bar.columns.length, visibleLoop);
                 const barMatchStates = hasMatchEntries
                   ? bar.columns
@@ -946,9 +983,9 @@ export const TabSheetView = memo(function TabSheetView({
                   <TabMeasureView
                     key={bar.index}
                     bar={bar}
-                    nextBarFirstCol={bars[sysIdx * BARS_PER_SYSTEM + bPos + 1]?.columns[0]}
+                    nextBarFirstCol={bars[globalPos + 1]?.columns[0]}
                     stringLabels={stringLabels}
-                    isLastBarOfSong={sysIdx * BARS_PER_SYSTEM + bPos === bars.length - 1}
+                    isLastBarOfSong={globalPos === bars.length - 1}
                     systemHasArticulations={sys.hasArticulations}
                     activeStep={activeBarIdx === bar.index ? (activeCursor?.step ?? -1) : -1}
                     loopEnabled={loopEnabled}

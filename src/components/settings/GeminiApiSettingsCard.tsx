@@ -46,8 +46,8 @@ export function GeminiApiSettingsCard() {
             Gemini API Key
           </h2>
           <p id={helpId} className={styles.sectionSub}>
-            Powers live Talk to Build voice routines in Builder and visual PDF tab parsing. Stored locally on your
-            device only.
+            Optional key for visual/scanned PDF guitar tab importing in the Tabs Library. Stored locally on your device
+            only.
           </p>
         </div>
         <Badge tone={isConfigured ? 'success' : 'neutral'}>

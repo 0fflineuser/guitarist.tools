@@ -12,6 +12,7 @@ import { AudioInterfaceSettingsCard } from '../components/settings/AudioInterfac
 import { DesktopStorageCard } from '../components/settings/DesktopStorageCard';
 import { GeminiApiSettingsCard } from '../components/settings/GeminiApiSettingsCard';
 import { GuitarTuningCard } from '../components/settings/GuitarTuningCard';
+import { LocalAiSettingsCard } from '../components/settings/LocalAiSettingsCard';
 import styles from './SettingsPage.module.css';
 
 export default function SettingsPage() {
@@ -87,6 +88,8 @@ export default function SettingsPage() {
           />
         </div>
       </Card>
+
+      <LocalAiSettingsCard />
 
       <GeminiApiSettingsCard />
 

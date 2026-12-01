@@ -111,69 +111,29 @@
     gap: var(--space-1);
   }
 
-  /* Dedicated 2-line follow stage: Current Line + Next Line (zero DOM bloat, buttery 60fps) */
-  .twoLineStage {
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-2);
-  }
-
-  .lineCard {
-    display: flex;
-    flex-direction: column;
-    gap: 0.35rem;
-    padding: var(--space-2);
+  /* Fixed-size compact 3-row viewport (measures never stretch; shows 3 full rows at once) */
+  .viewportCompact {
+    position: relative;
+    block-size: 26rem;
+    overflow-y: auto;
+    overflow-x: auto;
+    scrollbar-gutter: stable;
+    overscroll-behavior: contain;
+    padding: var(--space-2) var(--space-3);
     border-radius: var(--radius-md);
     background: var(--surface-sunken);
     border: 1px solid var(--border-subtle);
   }
 
-  .lineCardActive {
-    border-color: color-mix(in srgb, var(--accent-primary) 45%, var(--border-subtle));
-  }
-
-  .lineCardNext {
-    opacity: 0.86;
-  }
-
-  .lineCardHeader {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--space-2);
-    padding-inline: 0.25rem;
-  }
-
-  .lineTagActive,
-  .lineTagNext {
-    font-family: var(--font-mono);
-    font-size: 0.65rem;
-    font-weight: var(--weight-semibold);
-    letter-spacing: 0.04em;
-    text-transform: uppercase;
-  }
-
-  .lineTagActive {
-    color: var(--accent-primary);
-  }
-
-  .lineTagNext {
-    color: var(--text-muted);
-  }
-
-  .lineRangeMeta {
-    font-family: var(--font-mono);
-    font-size: var(--text-2xs);
-    color: var(--text-muted);
-  }
-
-  /* Full scrollable sheet viewport */
-  .viewportFull {
+  /* Expanded taller sheet viewport */
+  .viewportExpanded {
     position: relative;
-    max-block-size: 30rem;
+    block-size: 38rem;
     overflow-y: auto;
-    overflow-x: hidden;
-    padding: var(--space-2);
+    overflow-x: auto;
+    scrollbar-gutter: stable;
+    overscroll-behavior: contain;
+    padding: var(--space-2) var(--space-3);
     border-radius: var(--radius-md);
     background: var(--surface-sunken);
     border: 1px solid var(--border-subtle);

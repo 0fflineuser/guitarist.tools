@@ -191,16 +191,36 @@ pub fn reveal_path_in_os(path: &Path) -> Result<(), String> {
     }
 
     #[cfg(target_os = "macos")]
-    let status = Command::new("open").arg(path).status();
+    let status = if path.is_file() {
+        Command::new("open").args(["-R"]).arg(path).status()
+    } else {
+        Command::new("open").arg(path).status()
+    };
 
     #[cfg(target_os = "windows")]
-    let status = Command::new("explorer").arg(path).status();
+    let status = if path.is_file() {
+        Command::new("explorer")
+            .arg(format!("/select,{}", path.display()))
+            .status()
+    } else {
+        Command::new("explorer").arg(path).status()
+    };
 
     #[cfg(all(unix, not(target_os = "macos")))]
-    let status = Command::new("xdg-open").arg(path).status();
+    let status = {
+        let target = if path.is_file() {
+            path.parent().unwrap_or(path)
+        } else {
+            path
+        };
+        Command::new("xdg-open").arg(target).status()
+    };
 
     match status {
         Ok(exit) if exit.success() => Ok(()),
+        // Windows explorer.exe routinely exits with code 1 even after successfully opening a window
+        #[cfg(target_os = "windows")]
+        Ok(exit) if exit.code() == Some(1) => Ok(()),
         Ok(exit) => Err(format!("File manager exited with status {exit}")),
         Err(err) => Err(format!("Could not open file manager: {err}")),
     }

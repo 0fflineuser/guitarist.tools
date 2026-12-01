@@ -185,6 +185,12 @@ export interface StageBlockOverride {
   subdivision?: Subdivision;
 }
 
+export interface LocalAiPreferences {
+  speechToRoutineEnabled: boolean;
+  ollamaBaseUrl: string;
+  ollamaModel: string;
+}
+
 export interface PracticeData {
   version: 2;
   activeStageId: string;
@@ -206,6 +212,7 @@ export interface PracticeData {
   dismissedFactoryRigIds?: string[];
   activeRigId?: string;
   geminiApiKey?: string;
+  localAi: LocalAiPreferences;
   metronomeSound: MetronomeSound;
   guitarTuning: GuitarTuningConfig;
   trackStudio: TrackStudioPreferences;

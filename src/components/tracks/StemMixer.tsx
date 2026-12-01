@@ -28,7 +28,14 @@ import { formatRecordingDuration } from '../../tracks/recordingUtils';
 import {
   collectAvailableTabCandidates,
   findBestMatchingTabCandidate,
+  type SyncedTabCandidate,
+  type TabSyncResult,
 } from '../../tracks/tabSyncMath';
+import {
+  estimateSongSectionFallback,
+  resolveSectionFromSyncedTab,
+  type ResolvedSongSection,
+} from '../../tracks/songSectionMath';
 import { getTrackDisplayMetadata } from '../../tracks/trackMetadata';
 import {
   clampTimelineZoom,
@@ -66,6 +73,9 @@ interface StemMixerProps {
   readonly apiBaseUrl: string;
   readonly job: TrackJobRecord;
   readonly initialPlaybackRate?: number;
+  readonly initialSectionQuery?: string;
+  readonly initialAutoLoop?: boolean;
+  readonly initialAutoCountIn?: boolean;
   readonly onBackToLibrary?: () => void;
   readonly onEditMetadata?: (job: TrackJobRecord) => void;
   readonly onContextMenuTrack?: (job: TrackJobRecord, x: number, y: number) => void;
@@ -93,6 +103,9 @@ export function StemMixer({
   apiBaseUrl,
   job,
   initialPlaybackRate,
+  initialSectionQuery,
+  initialAutoLoop,
+  initialAutoCountIn,
   onBackToLibrary,
   onEditMetadata,
   onContextMenuTrack,
@@ -130,8 +143,10 @@ export function StemMixer({
   const [snapToBars, setSnapToBars] = useState(true);
   const countInBars = trackPrefs.countInEnabled ? 1 : 0;
   const [isRecorderOpen, setIsRecorderOpen] = useState(false);
-  const [isSyncedTabOpen, setIsSyncedTabOpen] = useState(false);
+  const [syncedTabOpenOverride, setSyncedTabOpenOverride] = useState<boolean | null>(null);
   const [selectedTabKeyOverride, setSelectedTabKeyOverride] = useState<string | null>(null);
+  const [resolvedSection, setResolvedSection] = useState<ResolvedSongSection | null>(null);
+  const sectionAppliedSourceRef = useRef<'none' | 'fallback' | 'tab'>('none');
   const lastNonZeroMasterVolRef = useRef(savedMixPreset?.masterVolume || 1.0);
 
   // Resizable right-panel video split state (default 70% song / 30% video)
@@ -178,15 +193,25 @@ export function StemMixer({
         `${displayMeta.title} ${job.original_filename}`,
         displayMeta.artist ?? '',
         tabCandidates,
+        0.62,
+        initialSectionQuery,
       ),
-    [displayMeta.title, displayMeta.artist, job.original_filename, tabCandidates],
+    [displayMeta.title, displayMeta.artist, job.original_filename, tabCandidates, initialSectionQuery],
   );
   const selectedTabKey = selectedTabKeyOverride ?? autoTabMatch?.candidate.key ?? '';
+  const isSyncedTabOpen = syncedTabOpenOverride ?? Boolean(autoTabMatch);
 
   const handleRecorderStopPlayback = useCallback(() => audio.stop(), [audio]);
 
-  const handleCloseSyncedTab = useCallback(() => setIsSyncedTabOpen(false), []);
+  const handleCloseSyncedTab = useCallback(() => setSyncedTabOpenOverride(false), []);
   const handleSelectSyncedTabKey = useCallback((nextKey: string) => setSelectedTabKeyOverride(nextKey), []);
+
+  // Automatically enable count-in when launched from a section exercise (e.g. "Play the solo of ...")
+  useEffect(() => {
+    if (initialAutoCountIn || (initialSectionQuery && initialAutoLoop !== false)) {
+      setCountInEnabled(true);
+    }
+  }, [initialAutoCountIn, initialAutoLoop, initialSectionQuery, setCountInEnabled]);
 
   const handleMasterVolumeChange = useCallback(
     (next: number) => {
@@ -510,6 +535,80 @@ export function StemMixer({
     [audio],
   );
 
+  const applyResolvedSection = useCallback(
+    (section: ResolvedSongSection) => {
+      setResolvedSection(section);
+      setLoopEnabled(true);
+      setLoopRange(section.range);
+      if (!audio.isPlaying) {
+        audio.seek(section.range.startTime);
+      }
+      if (audio.duration > 0) {
+        const viewport = scrollViewportRef.current;
+        const vw = viewport?.clientWidth || 960;
+        const target = computeSectionZoomTarget(
+          section.range.startTime / audio.duration,
+          section.range.endTime / audio.duration,
+          vw,
+        );
+        pendingScrollLeftRef.current = target.scrollLeft;
+        setZoom(target.zoom);
+      }
+    },
+    [audio],
+  );
+
+  const handleSyncedTabReady = useCallback(
+    (sync: TabSyncResult, tab: SyncedTabCandidate, userOffsetSec: number) => {
+      if (!initialSectionQuery || initialAutoLoop === false) return;
+      if (sectionAppliedSourceRef.current === 'tab') return;
+      const effectiveDuration = audio.duration > 0 ? audio.duration : sync.audio_duration_sec;
+      const matched = resolveSectionFromSyncedTab(
+        initialSectionQuery,
+        tab.bars,
+        sync.bars,
+        effectiveDuration,
+        userOffsetSec,
+      );
+      if (matched) {
+        sectionAppliedSourceRef.current = 'tab';
+        applyResolvedSection(matched);
+      }
+    },
+    [applyResolvedSection, audio.duration, initialAutoLoop, initialSectionQuery],
+  );
+
+  // Fallback section locator when no matched tab provides a section marker (uses lead guitar stem energy)
+  useEffect(() => {
+    if (!initialSectionQuery || initialAutoLoop === false) return;
+    if (sectionAppliedSourceRef.current !== 'none') return;
+    if (audio.duration <= 0) return;
+    const leadPeaks = audio.waveforms['guitar_lead'] ?? audio.waveforms['guitar'];
+    if (autoTabMatch && !leadPeaks) return;
+    const estimated = estimateSongSectionFallback(
+      initialSectionQuery,
+      audio.duration,
+      beatState.effectiveBeats,
+      leadPeaks,
+    );
+    if (!estimated) return;
+    const delayMs = autoTabMatch ? 350 : 0;
+    const timerId = window.setTimeout(() => {
+      if (sectionAppliedSourceRef.current !== 'none') return;
+      sectionAppliedSourceRef.current = 'fallback';
+      applyResolvedSection(estimated);
+    }, delayMs);
+    return () => window.clearTimeout(timerId);
+  }, [
+    applyResolvedSection,
+    audio.duration,
+    audio.waveforms,
+    autoTabMatch,
+    beatState.effectiveBeats,
+    initialAutoLoop,
+    initialSectionQuery,
+  ]);
+
   const handleSongSeek = useCallback(
     (targetTime: number) => {
       const decision = resolveTrackSeekWithLoop(targetTime, loopEnabled, loopRange);
@@ -693,7 +792,7 @@ export function StemMixer({
                   ? `Synchronize & preview "${autoTabMatch.candidate.title}" tabs along with this song`
                   : 'Synchronize & preview an existing tab along with this song'
               }
-              onClick={() => setIsSyncedTabOpen((prev) => !prev)}
+              onClick={() => setSyncedTabOpenOverride(!isSyncedTabOpen)}
             >
               {autoTabMatch ? 'Synced Tabs · Match' : 'Synced Tabs'}
             </Button>
@@ -712,7 +811,27 @@ export function StemMixer({
                 : 'Record Video'}
             </Button>
           </div>
+        </div>
+      </Card>
 
+      {isSyncedTabOpen && (
+        <SyncedTabPreview
+          apiBaseUrl={apiBaseUrl}
+          jobId={job.id}
+          candidates={tabCandidates}
+          selectedKey={selectedTabKey}
+          autoMatchedKey={autoTabMatch?.candidate.key ?? null}
+          currentTime={audio.currentTime}
+          isPlaying={audio.isPlaying}
+          onSelectKey={handleSelectSyncedTabKey}
+          onSeekSong={handleSongSeek}
+          onClose={handleCloseSyncedTab}
+          onSyncReady={handleSyncedTabReady}
+        />
+      )}
+
+      <Card className={styles.controlsCard}>
+        <div className={styles.transportTopRow}>
           <div className={styles.transportRightGroup}>
             <div className={styles.masterVolumeControl}>
               <button
@@ -818,6 +937,17 @@ export function StemMixer({
               />
             )}
           </div>
+
+          {resolvedSection && (
+            <Badge tone="accent">
+              Section: {resolvedSection.label}
+              {resolvedSection.source === 'tab'
+                ? ' (synced tab)'
+                : resolvedSection.source === 'stem-energy'
+                  ? ' (lead stem — drag edges to fine-tune)'
+                  : ' (estimated — drag edges to fine-tune)'}
+            </Badge>
+          )}
         </div>
 
         <TrackLoopTimeline
@@ -861,25 +991,11 @@ export function StemMixer({
             onClearLoopRange={() => {
               setLoopRange(null);
               setDraftLoop(null);
+              setResolvedSection(null);
             }}
           />
         )}
       </Card>
-
-      {isSyncedTabOpen && (
-        <SyncedTabPreview
-          apiBaseUrl={apiBaseUrl}
-          jobId={job.id}
-          candidates={tabCandidates}
-          selectedKey={selectedTabKey}
-          autoMatchedKey={autoTabMatch?.candidate.key ?? null}
-          currentTime={audio.currentTime}
-          isPlaying={audio.isPlaying}
-          onSelectKey={handleSelectSyncedTabKey}
-          onSeekSong={handleSongSeek}
-          onClose={handleCloseSyncedTab}
-        />
-      )}
 
       <SmartMetronomeBar
         beatMap={beatState.beatMap}

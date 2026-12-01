@@ -43,6 +43,12 @@ export interface SongWidgetConfig {
   readonly songTitle?: string;
   readonly artist?: string;
   readonly playbackRate?: number;
+  /** Optional section of the song to practice (e.g. "Solo", "Intro", "Chorus"). */
+  readonly sectionQuery?: string;
+  /** Automatically select and enable looping on the section when the widget opens. */
+  readonly autoLoop?: boolean;
+  /** Automatically enable 1-bar count-in when the widget opens. */
+  readonly autoCountIn?: boolean;
 }
 
 export interface TimerWidgetConfig {
@@ -346,7 +352,10 @@ export function formatWidgetSummary(block: WorkoutBlock): string {
           ? `${widget.songTitle} (${widget.artist})`
           : widget.songTitle
         : 'Songs Library';
-      return `${songLabel} · ${pct}% speed`;
+      const sectionPart = widget.sectionQuery?.trim()
+        ? ` · ${widget.sectionQuery.trim()}${widget.autoLoop !== false ? ' (Loop + Count-In)' : ''}`
+        : '';
+      return `${songLabel}${sectionPart} · ${pct}% speed`;
     }
     case 'timer':
       return `${block.defaultBpm} BPM`;

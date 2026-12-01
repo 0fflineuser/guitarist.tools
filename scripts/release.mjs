@@ -15,6 +15,7 @@
 
 import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -85,7 +86,7 @@ function computeNextVersion(currentVersion, bump) {
 }
 
 function withCargoEnv() {
-  const cargoBin = resolve(process.env.HOME ?? '', '.cargo/bin');
+  const cargoBin = resolve(homedir(), '.cargo', 'bin');
   const sep = process.platform === 'win32' ? ';' : ':';
   const currentPath = process.env.PATH ?? '';
   return {

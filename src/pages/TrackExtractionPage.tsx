@@ -379,7 +379,7 @@ function DesktopTrackExtractionStudio() {
                 (!engineStatus?.pythonReady
                   ? 'Install the isolated Python stem-separation environment into your Desktop data folder (one-time setup).'
                   : !engineStatus?.ffmpegReady
-                    ? 'Install FFmpeg (e.g. `brew install ffmpeg` on macOS) so MP3/MP4/WAV tracks can be decoded and encoded.'
+                    ? 'Install FFmpeg (macOS: `brew install ffmpeg`, Windows: `winget install Gyan.FFmpeg`, Linux: `sudo apt install ffmpeg`) so audio and video files can be decoded.'
                     : 'Start the local FastAPI + HT-Demucs / BS-RoFormer worker to extract stems.' )}
             </p>
           </div>

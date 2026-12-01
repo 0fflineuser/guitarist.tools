@@ -221,7 +221,7 @@ pub fn resolve_stream_spec(
     Ok(ResolvedStreamSpec {
         config: StreamConfig {
             channels: default_channels,
-            sample_rate: SampleRate(default_sr.max(44_100)),
+            sample_rate: SampleRate(default_sr),
             buffer_size,
         },
         sample_format: default_fmt,

@@ -305,6 +305,44 @@ export function WidgetConfigFields({
             }
           />
         </label>
+
+        <label className={styles.cagedInlineField}>
+          <span>Section (optional)</span>
+          <input
+            type="text"
+            value={widget.sectionQuery ?? ''}
+            onChange={(e) => {
+              const nextSection = e.target.value;
+              const trimmed = nextSection.trim();
+              onChange({
+                ...widget,
+                sectionQuery: nextSection || undefined,
+                autoLoop: trimmed ? (widget.autoLoop ?? true) : false,
+                autoCountIn: trimmed ? (widget.autoCountIn ?? true) : widget.autoCountIn,
+              });
+            }}
+            placeholder="e.g. Solo, Intro, Chorus"
+          />
+        </label>
+
+        <div className={styles.checkRow}>
+          <label className={styles.checkLabel}>
+            <input
+              type="checkbox"
+              checked={Boolean(widget.autoLoop)}
+              onChange={(e) => onChange({ ...widget, autoLoop: e.target.checked })}
+            />
+            Auto-Loop Section
+          </label>
+          <label className={styles.checkLabel}>
+            <input
+              type="checkbox"
+              checked={Boolean(widget.autoCountIn)}
+              onChange={(e) => onChange({ ...widget, autoCountIn: e.target.checked })}
+            />
+            Enable Count-In
+          </label>
+        </div>
       </div>
     </fieldset>
   );

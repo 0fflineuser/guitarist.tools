@@ -132,6 +132,7 @@ export interface TracksEngineStatus {
   readonly apiUrl: string | null;
   readonly pythonReady: boolean;
   readonly beatTrackerReady?: boolean;
+  readonly sttReady?: boolean;
   readonly ffmpegReady: boolean;
   readonly pythonPath: string | null;
   readonly engineDir: string | null;

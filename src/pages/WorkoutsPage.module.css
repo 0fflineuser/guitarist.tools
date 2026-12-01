@@ -136,38 +136,39 @@
 
   .canvasHeader {
     display: flex;
-    flex-wrap: wrap;
-    align-items: flex-start;
-    justify-content: space-between;
-    gap: var(--space-3);
+    flex-direction: column;
+    gap: 0.45rem;
     padding-block-end: var(--space-3);
     border-block-end: 1px solid var(--border-subtle);
   }
 
-  .titleBlock {
-    flex: 1 1 14rem;
-    min-inline-size: 0;
+  .canvasTopRow {
     display: flex;
-    flex-direction: column;
-    gap: 0.35rem;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-3);
   }
 
   .titleInputWrap {
     position: relative;
+    flex: 1 1 13rem;
+    min-inline-size: 0;
     display: flex;
     align-items: center;
   }
 
   .titleInput {
     inline-size: 100%;
-    font-size: var(--text-lg);
+    block-size: 2.15rem;
+    font-size: var(--text-md);
     font-weight: var(--weight-semibold);
     letter-spacing: -0.02em;
     color: var(--text-primary);
     background: var(--surface-sunken);
     border: 1px solid var(--border-subtle);
     border-radius: var(--radius-sm);
-    padding: 0.35rem 2.1rem 0.35rem 0.65rem;
+    padding: 0 2.1rem 0 0.65rem;
     transition: border-color var(--duration-fast) var(--ease-standard),
       background-color var(--duration-fast) var(--ease-standard);
   }
@@ -184,7 +185,7 @@
   .titleEditIcon {
     position: absolute;
     inset-inline-end: 0.55rem;
-    font-size: 1rem;
+    font-size: 0.95rem;
     color: var(--text-muted);
     pointer-events: none;
   }
@@ -194,6 +195,7 @@
     flex-wrap: wrap;
     align-items: center;
     gap: 0.5rem;
+    min-block-size: 1.35rem;
     font-size: var(--text-xs);
     color: var(--text-muted);
   }

@@ -2,7 +2,7 @@
   .bar {
     display: flex;
     flex-direction: column;
-    gap: var(--space-3);
+    gap: 0.55rem;
     padding: var(--space-3) var(--space-4);
     border-radius: var(--radius-md);
     border: 1px solid var(--border-subtle);
@@ -18,30 +18,45 @@
 
   .topRow {
     display: flex;
-    flex-wrap: wrap;
     align-items: center;
     gap: var(--space-3);
+    min-block-size: 2.15rem;
+  }
+
+  .talkBtn {
+    flex-shrink: 0;
+    min-inline-size: 7.75rem;
+    justify-content: center;
   }
 
   .statusCluster {
-    flex: 1 1 12rem;
+    flex: 1 1 0;
     min-inline-size: 0;
     display: flex;
     flex-direction: column;
+    justify-content: center;
     gap: 0.35rem;
   }
 
   .statusLine {
     display: flex;
-    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
     gap: var(--space-2);
+    block-size: 1.1rem;
     font-size: var(--text-xs);
     color: var(--text-secondary);
   }
 
+  .statusCopy {
+    min-inline-size: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
   .livePill {
+    flex-shrink: 0;
     display: inline-flex;
     align-items: center;
     gap: 0.35rem;
@@ -59,13 +74,14 @@
   }
 
   .syncBadge {
+    flex-shrink: 0;
     font-family: var(--font-mono);
     font-size: var(--text-2xs);
     color: var(--accent-primary);
   }
 
   .meterTrack {
-    block-size: 0.35rem;
+    block-size: 0.28rem;
     border-radius: var(--radius-pill);
     background: var(--border-subtle);
     overflow: hidden;
@@ -82,19 +98,13 @@
     background: var(--status-danger);
   }
 
-  .transcriptRow {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: flex-end;
-    gap: var(--space-2);
-  }
-
+  /* Strict fixed height prevents layout shifts as live speech streams in */
   .transcriptInput {
-    flex: 1 1 18rem;
-    min-inline-size: 0;
-    min-block-size: 2.75rem;
-    max-block-size: 8rem;
-    resize: vertical;
+    display: block;
+    inline-size: 100%;
+    block-size: 4.5rem;
+    resize: none;
+    overflow-y: auto;
     font: inherit;
     font-size: var(--text-sm);
     line-height: 1.45;
@@ -109,19 +119,35 @@
     border-color: var(--accent-primary);
   }
 
-  .errorText {
+  /* Reserved single-line footer row keeps Apply flush-right and prevents any vertical shift */
+  .footerRow {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-3);
+    block-size: 2rem;
+  }
+
+  .footerSlot {
+    flex: 1 1 0;
+    min-inline-size: 0;
     font-size: var(--text-xs);
+    color: var(--text-muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .footerSlotError {
     color: var(--status-danger);
     font-weight: var(--weight-medium);
   }
 
-  .missingKeyRow {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--space-2);
-    font-size: var(--text-xs);
-    color: var(--text-secondary);
+  .applyBtn {
+    flex-shrink: 0;
+  }
+
+  .inlineAction {
+    flex-shrink: 0;
   }
 }

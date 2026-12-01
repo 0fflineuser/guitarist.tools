@@ -81,6 +81,20 @@ export function parseBackup(raw: string, fallback: PracticeData): BackupParseRes
         ? payload.savedRigs
         : fallback.savedRigs,
     activeRigId: typeof payload.activeRigId === 'string' ? payload.activeRigId : fallback.activeRigId,
+    localAi:
+      payload.localAi && typeof payload.localAi === 'object'
+        ? {
+            speechToRoutineEnabled: Boolean(payload.localAi.speechToRoutineEnabled),
+            ollamaBaseUrl:
+              typeof payload.localAi.ollamaBaseUrl === 'string' && payload.localAi.ollamaBaseUrl.trim()
+                ? payload.localAi.ollamaBaseUrl.trim()
+                : fallback.localAi.ollamaBaseUrl,
+            ollamaModel:
+              typeof payload.localAi.ollamaModel === 'string' && payload.localAi.ollamaModel.trim()
+                ? payload.localAi.ollamaModel.trim()
+                : fallback.localAi.ollamaModel,
+          }
+        : fallback.localAi,
     metronomeSound:
       payload.metronomeSound === 'synth' || payload.metronomeSound === 'cowbell'
         ? payload.metronomeSound

@@ -11,7 +11,6 @@ import { TabSheetView } from '../tabs/TabSheetView';
 import { Badge, Button, Card } from '../ui/Primitives';
 import styles from './SyncedTabPreview.module.css';
 
-const BARS_PER_LINE = 4;
 const EMPTY_MATCH_MAP: Record<string, 'hit' | 'miss'> = {};
 const NOOP_LOOP_CHANGE = () => {};
 
@@ -26,6 +25,11 @@ interface SyncedTabPreviewProps {
   readonly onSelectKey: (key: string) => void;
   readonly onSeekSong: (timeSeconds: number) => void;
   readonly onClose: () => void;
+  readonly onSyncReady?: (
+    sync: TabSyncResult,
+    tab: SyncedTabCandidate,
+    userOffsetSec: number,
+  ) => void;
 }
 
 interface SyncedTabSheetContentProps {
@@ -33,9 +37,7 @@ interface SyncedTabSheetContentProps {
   readonly activeBar: number;
   readonly activeStep: number;
   readonly isPlaying: boolean;
-  readonly viewMode: 'two-line' | 'full';
-  readonly manualLineIdx: number;
-  readonly onManualLineChange: (nextLineIdx: number) => void;
+  readonly expanded: boolean;
   readonly onJumpToPos: (pos: TabPos) => void;
 }
 
@@ -45,181 +47,56 @@ function formatOffsetMs(offsetSec: number): string {
   return `${ms > 0 ? '+' : ''}${ms} ms`;
 }
 
-function formatLineBarRange(bars: readonly { readonly barNumber?: number; readonly index: number }[]): string {
-  if (bars.length === 0) return '';
-  const first = bars[0]!;
-  const last = bars[bars.length - 1]!;
-  const startNo = first.barNumber ?? first.index + 1;
-  const endNo = last.barNumber ?? last.index + 1;
-  return startNo === endNo ? `Bar ${startNo}` : `Bars ${startNo}–${endNo}`;
-}
-
 /**
- * Strictly memoized tab sheet renderer that ONLY re-renders when primitive `activeBar` or
- * `activeStep` actually advances (never on 60fps `currentTime` ticks between notes!).
+ * Strictly memoized fixed-size compact tab sheet renderer that ONLY re-renders when
+ * primitive `activeBar` or `activeStep` advances (never on 60fps `currentTime` ticks).
+ * Displays 3 compact rows by default with as many fixed-size measures per row as fit.
  */
 const SyncedTabSheetContent = memo(function SyncedTabSheetContent({
   tab,
   activeBar,
   activeStep,
   isPlaying,
-  viewMode,
-  manualLineIdx,
-  onManualLineChange,
+  expanded,
   onJumpToPos,
 }: SyncedTabSheetContentProps) {
-  const totalLines = Math.max(1, Math.ceil(tab.bars.length / BARS_PER_LINE));
   const activeCursor = useMemo(
     () => (activeBar >= 0 && activeStep >= 0 ? { bar: activeBar, step: activeStep } : null),
     [activeBar, activeStep],
   );
 
-  const activeLineIdx = activeBar >= 0 ? Math.floor(activeBar / BARS_PER_LINE) : -1;
-  const displayedLineIdx =
-    activeLineIdx >= 0
-      ? Math.min(totalLines - 1, activeLineIdx)
-      : Math.max(0, Math.min(totalLines - 1, manualLineIdx));
-
-  const currentLineBars = useMemo(
-    () => tab.bars.slice(displayedLineIdx * BARS_PER_LINE, (displayedLineIdx + 1) * BARS_PER_LINE),
-    [tab.bars, displayedLineIdx],
-  );
-
-  const nextLineBars = useMemo(
-    () =>
-      displayedLineIdx + 1 < totalLines
-        ? tab.bars.slice(
-            (displayedLineIdx + 1) * BARS_PER_LINE,
-            (displayedLineIdx + 2) * BARS_PER_LINE,
-          )
-        : [],
-    [tab.bars, displayedLineIdx, totalLines],
-  );
-
-  const currentSection = currentLineBars.find((b) => b.section)?.section;
-  const nextSection = nextLineBars.find((b) => b.section)?.section;
-
-  if (viewMode === 'full') {
-    return (
-      <>
-        <div
-          className={styles.viewportFull}
-          data-tab-scroll-viewport="true"
-          aria-label="Full synchronized guitar tablature viewport"
-        >
-          <TabSheetView
-            bars={tab.bars}
-            bpm={tab.bpm}
-            tuning={tab.tuning}
-            activeCursor={activeCursor}
-            matchMap={EMPTY_MATCH_MAP}
-            loopEnabled={false}
-            loopRange={null}
-            isPlaying={isPlaying}
-            autoScrollMode="container-top"
-            onLoopRangeChange={NOOP_LOOP_CHANGE}
-            onJumpToPos={onJumpToPos}
-          />
-        </div>
-        <div className={styles.hintFooter}>
-          <span>
-            Visual follow-along only (no synthetic guitar audio) — click any bar or note to seek
-            the song.
-          </span>
-          {activeCursor && (
-            <span>
-              Bar {tab.bars[activeCursor.bar]?.barNumber ?? activeCursor.bar + 1} /{' '}
-              {tab.bars.length}
-            </span>
-          )}
-        </div>
-      </>
-    );
-  }
-
   return (
     <>
-      <div className={styles.twoLineStage} aria-label="Current and upcoming tablature lines">
-        <div className={`${styles.lineCard} ${styles.lineCardActive}`}>
-          <div className={styles.lineCardHeader}>
-            <span className={styles.lineTagActive}>
-              {activeLineIdx >= 0 ? 'Current Line' : 'Starting Line'}
-              {currentSection ? ` · ${currentSection}` : ''}
-            </span>
-            <span className={styles.lineRangeMeta}>
-              Line {displayedLineIdx + 1}/{totalLines} · {formatLineBarRange(currentLineBars)}
-            </span>
-          </div>
-          <TabSheetView
-            bars={currentLineBars}
-            bpm={tab.bpm}
-            tuning={tab.tuning}
-            activeCursor={activeCursor}
-            matchMap={EMPTY_MATCH_MAP}
-            loopEnabled={false}
-            loopRange={null}
-            isPlaying={isPlaying}
-            showTopMeta={false}
-            autoScrollMode="none"
-            onLoopRangeChange={NOOP_LOOP_CHANGE}
-            onJumpToPos={onJumpToPos}
-          />
-        </div>
-
-        {nextLineBars.length > 0 && (
-          <div className={`${styles.lineCard} ${styles.lineCardNext}`}>
-            <div className={styles.lineCardHeader}>
-              <span className={styles.lineTagNext}>
-                Next Line{nextSection ? ` · ${nextSection}` : ''}
-              </span>
-              <span className={styles.lineRangeMeta}>
-                Line {displayedLineIdx + 2}/{totalLines} · {formatLineBarRange(nextLineBars)}
-              </span>
-            </div>
-            <TabSheetView
-              bars={nextLineBars}
-              bpm={tab.bpm}
-              tuning={tab.tuning}
-              activeCursor={null}
-              matchMap={EMPTY_MATCH_MAP}
-              loopEnabled={false}
-              loopRange={null}
-              isPlaying={false}
-              showTopMeta={false}
-              autoScrollMode="none"
-              onLoopRangeChange={NOOP_LOOP_CHANGE}
-              onJumpToPos={onJumpToPos}
-            />
-          </div>
-        )}
+      <div
+        className={expanded ? styles.viewportExpanded : styles.viewportCompact}
+        data-tab-scroll-viewport="true"
+        aria-label="Synchronized guitar tablature viewport"
+      >
+        <TabSheetView
+          bars={tab.bars}
+          bpm={tab.bpm}
+          tuning={tab.tuning}
+          activeCursor={activeCursor}
+          matchMap={EMPTY_MATCH_MAP}
+          loopEnabled={false}
+          loopRange={null}
+          isPlaying={isPlaying}
+          showTopMeta={false}
+          autoScrollMode="container-top"
+          onLoopRangeChange={NOOP_LOOP_CHANGE}
+          onJumpToPos={onJumpToPos}
+        />
       </div>
-
       <div className={styles.hintFooter}>
         <span>
-          Visual follow-along only (no synthetic guitar audio) — click any bar or note to seek the
-          song.
+          Click any bar or note to seek the song · Fixed-size compact layout
         </span>
-        <div className={styles.linePager}>
-          <button
-            type="button"
-            className={styles.nudgeBtn}
-            disabled={displayedLineIdx <= 0}
-            onClick={() => onManualLineChange(Math.max(0, displayedLineIdx - 1))}
-          >
-            Prev Line
-          </button>
-          <span className={styles.lineRangeMeta}>
-            Line {displayedLineIdx + 1} / {totalLines}
+        {activeCursor && (
+          <span>
+            Bar {tab.bars[activeCursor.bar]?.barNumber ?? activeCursor.bar + 1} /{' '}
+            {tab.bars.length}
           </span>
-          <button
-            type="button"
-            className={styles.nudgeBtn}
-            disabled={displayedLineIdx >= totalLines - 1}
-            onClick={() => onManualLineChange(Math.min(totalLines - 1, displayedLineIdx + 1))}
-          >
-            Next Line
-          </button>
-        </div>
+        )}
       </div>
     </>
   );
@@ -236,6 +113,7 @@ export const SyncedTabPreview = memo(function SyncedTabPreview({
   onSelectKey,
   onSeekSong,
   onClose,
+  onSyncReady,
 }: SyncedTabPreviewProps) {
   const selectId = useId();
   const [syncResult, setSyncResult] = useState<TabSyncResult | null>(null);
@@ -243,8 +121,7 @@ export const SyncedTabPreview = memo(function SyncedTabPreview({
   const [syncError, setSyncError] = useState<string | null>(null);
   const [isSyncing, setIsSyncing] = useState(false);
   const [userOffsetSec, setUserOffsetSec] = useState(0);
-  const [viewMode, setViewMode] = useState<'two-line' | 'full'>('two-line');
-  const [manualLineIdx, setManualLineIdx] = useState(0);
+  const [expanded, setExpanded] = useState(false);
 
   const selectedTab = useMemo(
     () => candidates.find((c) => c.key === selectedKey) ?? null,
@@ -308,6 +185,12 @@ export const SyncedTabPreview = memo(function SyncedTabPreview({
   const activeSync = syncedForKey === selectedTab?.key ? syncResult : null;
   const isPendingSync = Boolean(selectedTab && !activeSync && !syncError) || isSyncing;
 
+  useEffect(() => {
+    if (activeSync && selectedTab && onSyncReady) {
+      onSyncReady(activeSync, selectedTab, userOffsetSec);
+    }
+  }, [activeSync, selectedTab, userOffsetSec, onSyncReady]);
+
   // Compute primitive bar & step indices so memoized SyncedTabSheetContent skips 60fps no-op renders
   const resolvedCursor =
     selectedTab && activeSync
@@ -341,12 +224,12 @@ export const SyncedTabPreview = memo(function SyncedTabPreview({
           <span className={`material-symbols-outlined ${styles.titleIcon}`} aria-hidden="true">
             library_music
           </span>
-          <h2 className={styles.heading}>Synced Tablature Preview</h2>
+          <h2 className={styles.heading}>Synced Tabs</h2>
           {isPendingSync ? (
             <Badge tone="info">Syncing with guitar stem…</Badge>
           ) : activeSync ? (
             <Badge tone="success">
-              Synced · {confidencePct}% match ({activeSync.stem_used})
+              Synced · {confidencePct}% ({activeSync.stem_used})
             </Badge>
           ) : selectedTab ? (
             <Badge tone="neutral">Ready</Badge>
@@ -362,10 +245,10 @@ export const SyncedTabPreview = memo(function SyncedTabPreview({
           <Button
             variant="ghost"
             size="sm"
-            icon={viewMode === 'full' ? 'view_agenda' : 'unfold_more'}
-            onClick={() => setViewMode((prev) => (prev === 'two-line' ? 'full' : 'two-line'))}
+            icon={expanded ? 'unfold_less' : 'unfold_more'}
+            onClick={() => setExpanded((prev) => !prev)}
           >
-            {viewMode === 'full' ? '2-Line Follow' : 'Full Sheet'}
+            {expanded ? '3-Row View' : 'Expand'}
           </Button>
           {selectedTab && (
             <Button
@@ -383,7 +266,7 @@ export const SyncedTabPreview = memo(function SyncedTabPreview({
             variant="ghost"
             size="sm"
             icon="close"
-            aria-label="Close Synced Tablature Preview"
+            aria-label="Close Synced Tabs"
             onClick={onClose}
           >
             Close
@@ -403,7 +286,6 @@ export const SyncedTabPreview = memo(function SyncedTabPreview({
             onChange={(e) => {
               setSyncError(null);
               setUserOffsetSec(0);
-              setManualLineIdx(0);
               onSelectKey(e.target.value);
             }}
           >
@@ -470,9 +352,7 @@ export const SyncedTabPreview = memo(function SyncedTabPreview({
           activeBar={activeBar}
           activeStep={activeStep}
           isPlaying={isPlaying}
-          viewMode={viewMode}
-          manualLineIdx={manualLineIdx}
-          onManualLineChange={setManualLineIdx}
+          expanded={expanded}
           onJumpToPos={handleJumpToPos}
         />
       ) : (

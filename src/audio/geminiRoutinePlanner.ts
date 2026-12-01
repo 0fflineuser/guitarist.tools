@@ -12,12 +12,16 @@ import {
 } from '../domain/routineWidgets';
 import { clampSongPlaybackRate, DEFAULT_SONG_PLAYBACK_RATE } from '../domain/trackStudioPrefs';
 import type { ScaleType, Workout, WorkoutBlock } from '../domain/types';
+import { inferSectionFromTitle } from '../tracks/songSectionMath';
 
 /** Ordered fast Gemini models for audio transcription & JSON routine planning. */
 export const GEMINI_ROUTINE_MODELS = [
   'gemini-3.8-flash',
+  'gemini-3.8-flash-lite',
   'gemini-2.5-flash',
+  'gemini-2.5-flash-lite',
   'gemini-4-neon',
+  'gemini-4-carbon',
   'gemini-4-hydrogen',
 ] as const;
 
@@ -61,6 +65,9 @@ interface RawGeminiExercise {
     songQuery?: unknown;
     artist?: unknown;
     playbackRate?: unknown;
+    sectionQuery?: unknown;
+    autoLoop?: unknown;
+    autoCountIn?: unknown;
   };
 }
 
@@ -182,6 +189,9 @@ const ROUTINE_RESPONSE_SCHEMA = {
               songQuery: { type: 'STRING' },
               artist: { type: 'STRING' },
               playbackRate: { type: 'NUMBER' },
+              sectionQuery: { type: 'STRING' },
+              autoLoop: { type: 'BOOLEAN' },
+              autoCountIn: { type: 'BOOLEAN' },
             },
           },
         },
@@ -365,6 +375,17 @@ function buildWidgetFromRaw(
       Number.isFinite(rawRate) && rawRate > 0
         ? clampSongPlaybackRate(rawRate > 2 ? rawRate / 100 : rawRate)
         : DEFAULT_SONG_PLAYBACK_RATE;
+    const explicitSection =
+      typeof raw.song?.sectionQuery === 'string' && raw.song.sectionQuery.trim()
+        ? raw.song.sectionQuery.trim()
+        : undefined;
+    const sectionQuery =
+      explicitSection ??
+      (typeof raw.title === 'string' ? inferSectionFromTitle(raw.title) : undefined);
+    const autoLoop =
+      typeof raw.song?.autoLoop === 'boolean' ? raw.song.autoLoop : Boolean(sectionQuery);
+    const autoCountIn =
+      typeof raw.song?.autoCountIn === 'boolean' ? raw.song.autoCountIn : Boolean(sectionQuery);
     return {
       type: 'song',
       trackJobId: matched?.source === 'extracted' ? matched.id : undefined,
@@ -381,6 +402,9 @@ function buildWidgetFromRaw(
           ? raw.song.artist.trim()
           : undefined),
       playbackRate,
+      ...(sectionQuery ? { sectionQuery } : {}),
+      ...(autoLoop ? { autoLoop: true } : {}),
+      ...(autoCountIn ? { autoCountIn: true } : {}),
     } satisfies SongWidgetConfig;
   }
 
@@ -506,7 +530,7 @@ export function buildRoutinePlannerPrompt(
 - "gallop": { patternId: "gallop"|"reverse-gallop"|"downpicking"|"sixteenths", bpm: 40-260 }
 - "bending": { mode: "regular"|"unison", intervalId: "quarter"|"half"|"full"|"one-half"|"two-step"|"mix", precision: "standard"|"studio" }
 - "legato": { drillId: ${VALID_LEGATO_IDS.join('|')}, baseFret: 5|7|9|12, stringIndex: 0-5 }
-- "song": { trackJobId (match AVAILABLE SONGS when possible), songQuery, artist, playbackRate: 0.5-1.25 }
+- "song": { trackJobId (match AVAILABLE SONGS when possible), songQuery, artist, playbackRate: 0.5-1.25, sectionQuery (e.g. "Solo", "Intro", "Chorus", "Verse", "Bridge", "Outro" when user asks to play a specific part of a song), autoLoop: true (set true when sectionQuery is set), autoCountIn: true (set true when sectionQuery is set) }
 - "timer": general drill
 
 AVAILABLE SONGS:

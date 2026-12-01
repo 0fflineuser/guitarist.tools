@@ -13,8 +13,6 @@ from pydantic import BaseModel, ConfigDict
 
 from app.config import AppSettings
 from app.engines.beat_tracker import BeatTracker
-from app.engines.tab_extractor import ExtractionConfig, extract_tab_from_track_dir
-from app.engines.tab_extractor.tab_sync import sync_tab_to_track_dir
 from app.engines.tab_extractor.types import ExtractionStrategy
 from app.errors import FileTooLargeError
 from app.models import (
@@ -174,6 +172,8 @@ def build_jobs_router(
         job_id: str, body: TabExtractionRequest | None = None
     ) -> dict[str, object]:
         """Experimental: extract playable guitar tablature from an extracted track's guitar stem."""
+        from app.engines.tab_extractor import ExtractionConfig, extract_tab_from_track_dir
+
         req = body or TabExtractionRequest()
         store.get_job(job_id)  # Ensure job exists
         track_dir = settings.storage_dir / job_id
@@ -189,6 +189,8 @@ def build_jobs_router(
     @router.post("/jobs/{job_id}/sync-tab")
     def sync_job_tab(job_id: str, body: TabSyncRequest) -> dict[str, object]:
         """Synchronize an existing guitar tab's bars against this track's real audio timeline."""
+        from app.engines.tab_extractor.tab_sync import sync_tab_to_track_dir
+
         store.get_job(job_id)  # Ensure job exists
         track_dir = settings.storage_dir / job_id
         result = sync_tab_to_track_dir(

@@ -148,6 +148,9 @@ def mix_stems_to_wav(
 def _run_subprocess(
     command: list[str], timeout_seconds: int, error_prefix: str
 ) -> subprocess.CompletedProcess[str]:
+    import sys
+
+    creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
     try:
         completed = subprocess.run(
             command,
@@ -155,6 +158,7 @@ def _run_subprocess(
             text=True,
             timeout=timeout_seconds,
             check=False,
+            creationflags=creationflags,
         )
     except subprocess.TimeoutExpired as exc:
         raise MediaProcessingError(f"{error_prefix}: operation timed out.") from exc

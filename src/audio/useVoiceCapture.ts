@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { GeminiLiveTranscriber } from './geminiLiveTranscriber';
-import { transcribeVoiceWithGemini } from './geminiRoutinePlanner';
+import {
+  ensureLocalSttApiUrl,
+  fetchLocalSttStatus,
+  transcribeWithLocalWhisper,
+} from './localWhisperStt';
 import {
   computePcmPeak,
   downsampleFloat32ToInt16Pcm,
@@ -8,10 +11,12 @@ import {
   GEMINI_PCM_SAMPLE_RATE,
 } from './pcmAudioEncoder';
 
-export type VoiceSttMode = 'idle' | 'connecting' | 'live-ws' | 'rolling-wav';
+export type VoiceSttMode = 'idle' | 'starting' | 'whisper-live';
 
-const ROLLING_POLL_MS = 2200;
+const WHISPER_SAMPLE_RATE = GEMINI_PCM_SAMPLE_RATE; // 16 kHz mono PCM
+const ROLLING_POLL_MS = 1300;
 const MIN_VOICE_PEAK_THRESHOLD = 0.015;
+
 const PCM_WORKLET_SOURCE = `
 class PcmCaptureProcessor extends AudioWorkletProcessor {
   constructor() {
@@ -40,6 +45,10 @@ class PcmCaptureProcessor extends AudioWorkletProcessor {
 registerProcessor('gt-pcm-capture', PcmCaptureProcessor);
 `;
 
+export interface UseVoiceCaptureOptions {
+  readonly vocabularyHint?: string;
+}
+
 export interface VoiceCaptureState {
   readonly isRecording: boolean;
   readonly isFinalizing: boolean;
@@ -48,21 +57,109 @@ export interface VoiceCaptureState {
   readonly elapsedSec: number;
   readonly micLevel: number;
   readonly liveTranscript: string;
-  readonly interimTranscript: string;
   readonly error: string | null;
+  readonly needsSttInstall: boolean;
   readonly startRecording: () => Promise<void>;
   readonly stopRecording: () => Promise<{ audioBlob: Blob | null; transcript: string }>;
   readonly clearTranscript: () => void;
 }
 
+interface AudioCaptureHandles {
+  stream: MediaStream;
+  ctx: AudioContext;
+  workletNode: AudioWorkletNode | null;
+  scriptNode: ScriptProcessorNode | null;
+  workletUrl: string | null;
+}
+
+function isAbortError(err: unknown): boolean {
+  return err instanceof DOMException && err.name === 'AbortError';
+}
+
+async function createPcmCaptureGraph(
+  onSamples: (samples: Float32Array, sampleRate: number) => void,
+): Promise<AudioCaptureHandles> {
+  const stream = await navigator.mediaDevices.getUserMedia({
+    audio: {
+      echoCancellation: true,
+      noiseSuppression: true,
+      autoGainControl: true,
+      channelCount: 1,
+    },
+  });
+
+  const ctx = new AudioContext();
+  if (ctx.state === 'suspended') {
+    await ctx.resume();
+  }
+
+  const source = ctx.createMediaStreamSource(stream);
+  const silentGain = ctx.createGain();
+  silentGain.gain.value = 0;
+  silentGain.connect(ctx.destination);
+
+  let workletNode: AudioWorkletNode | null = null;
+  let scriptNode: ScriptProcessorNode | null = null;
+  let workletUrl: string | null = null;
+
+  if (ctx.audioWorklet && typeof AudioWorkletNode !== 'undefined') {
+    try {
+      workletUrl = URL.createObjectURL(
+        new Blob([PCM_WORKLET_SOURCE], { type: 'application/javascript' }),
+      );
+      await ctx.audioWorklet.addModule(workletUrl);
+      workletNode = new AudioWorkletNode(ctx, 'gt-pcm-capture');
+      workletNode.port.onmessage = (event: MessageEvent<Float32Array>) => {
+        if (event.data instanceof Float32Array) {
+          onSamples(event.data, ctx.sampleRate);
+        }
+      };
+      source.connect(workletNode);
+      workletNode.connect(silentGain);
+    } catch {
+      if (workletUrl) {
+        URL.revokeObjectURL(workletUrl);
+        workletUrl = null;
+      }
+      workletNode = null;
+    }
+  }
+
+  if (!workletNode) {
+    scriptNode = ctx.createScriptProcessor(4096, 1, 1);
+    scriptNode.onaudioprocess = (event) => {
+      onSamples(new Float32Array(event.inputBuffer.getChannelData(0)), ctx.sampleRate);
+    };
+    source.connect(scriptNode);
+    scriptNode.connect(silentGain);
+  }
+
+  return { stream, ctx, workletNode, scriptNode, workletUrl };
+}
+
+function releaseAudioCaptureGraph(handles: AudioCaptureHandles | null): void {
+  if (!handles) return;
+  if (handles.workletNode) {
+    handles.workletNode.port.onmessage = null;
+    handles.workletNode.disconnect();
+  }
+  if (handles.scriptNode) {
+    handles.scriptNode.onaudioprocess = null;
+    handles.scriptNode.disconnect();
+  }
+  if (handles.workletUrl) {
+    URL.revokeObjectURL(handles.workletUrl);
+  }
+  void handles.ctx.close().catch(() => {});
+  handles.stream.getTracks().forEach((track) => track.stop());
+}
+
 /**
- * Real-time streaming voice capture hook powered by 16 kHz Web Audio PCM:
- * 1. Primary: Streams live 16 kHz PCM over Gemini's `BidiGenerateContent` WebSocket
- *    (`gemini-3.8-live`) for real-time word-by-word `inputTranscription` as you talk.
- * 2. Automatic fallback: If the Live WebSocket handshake is unavailable, streams rolling
- *    16 kHz PCM WAV snapshots to `gemini-3.8-flash` every ~2.2s so active text still appears live.
+ * 100% local offline live voice-to-text hook powered by 16 kHz Web Audio PCM
+ * and `faster-whisper` (`base.en` int8) running in the local `tracks-engine` sidecar.
+ * Streams rolling WAV snapshots every ~1.3s while speaking and runs one final flush on Stop.
  */
-export function useVoiceCapture(apiKey: string): VoiceCaptureState {
+export function useVoiceCapture(options: UseVoiceCaptureOptions = {}): VoiceCaptureState {
   const [isRecording, setIsRecording] = useState(false);
   const [isFinalizing, setIsFinalizing] = useState(false);
   const [mode, setMode] = useState<VoiceSttMode>('idle');
@@ -70,117 +167,99 @@ export function useVoiceCapture(apiKey: string): VoiceCaptureState {
   const [elapsedSec, setElapsedSec] = useState(0);
   const [micLevel, setMicLevel] = useState(0);
   const [liveTranscript, setLiveTranscript] = useState('');
-  const [interimTranscript, setInterimTranscript] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const [needsSttInstall, setNeedsSttInstall] = useState(false);
 
-  const streamRef = useRef<MediaStream | null>(null);
-  const audioCtxRef = useRef<AudioContext | null>(null);
-  const workletNodeRef = useRef<AudioWorkletNode | null>(null);
-  const scriptNodeRef = useRef<ScriptProcessorNode | null>(null);
-  const workletUrlRef = useRef<string | null>(null);
-  const liveTranscriberRef = useRef<GeminiLiveTranscriber | null>(null);
+  const handlesRef = useRef<AudioCaptureHandles | null>(null);
+  const apiBaseUrlRef = useRef<string | null>(null);
   const pcmChunksRef = useRef<Int16Array[]>([]);
   const timerRef = useRef<number | null>(null);
   const rollingTimerRef = useRef<number | null>(null);
+  const rollingAbortRef = useRef<AbortController | null>(null);
   const rollingInFlightRef = useRef(false);
   const lastTranscribedCountRef = useRef(0);
   const sawSpeechSinceLastPollRef = useRef(false);
   const liveTextRef = useRef('');
-  const interimTextRef = useRef('');
-  const modeRef = useRef<VoiceSttMode>('idle');
   const isRecordingRef = useRef(false);
-  const apiKeyRef = useRef(apiKey.trim());
+  const vocabularyHintRef = useRef(options.vocabularyHint ?? '');
 
   useEffect(() => {
-    apiKeyRef.current = apiKey.trim();
-  }, [apiKey]);
+    vocabularyHintRef.current = options.vocabularyHint ?? '';
+  }, [options.vocabularyHint]);
 
   const stopRollingLoop = useCallback(() => {
     if (rollingTimerRef.current !== null) {
       window.clearInterval(rollingTimerRef.current);
       rollingTimerRef.current = null;
     }
+    rollingAbortRef.current?.abort();
+    rollingAbortRef.current = null;
     rollingInFlightRef.current = false;
   }, []);
 
-  const cleanupAudioHardware = useCallback(() => {
+  const cleanupHardware = useCallback(() => {
     isRecordingRef.current = false;
     stopRollingLoop();
     if (timerRef.current !== null) {
       window.clearInterval(timerRef.current);
       timerRef.current = null;
     }
-    if (workletNodeRef.current) {
-      workletNodeRef.current.port.onmessage = null;
-      workletNodeRef.current.disconnect();
-      workletNodeRef.current = null;
-    }
-    if (scriptNodeRef.current) {
-      scriptNodeRef.current.onaudioprocess = null;
-      scriptNodeRef.current.disconnect();
-      scriptNodeRef.current = null;
-    }
-    if (workletUrlRef.current) {
-      URL.revokeObjectURL(workletUrlRef.current);
-      workletUrlRef.current = null;
-    }
-    if (audioCtxRef.current) {
-      void audioCtxRef.current.close().catch(() => {});
-      audioCtxRef.current = null;
-    }
-    if (streamRef.current) {
-      streamRef.current.getTracks().forEach((track) => track.stop());
-      streamRef.current = null;
-    }
+    releaseAudioCaptureGraph(handlesRef.current);
+    handlesRef.current = null;
     setMicLevel(0);
     setIsRecording(false);
   }, [stopRollingLoop]);
 
-  const disposeAll = useCallback(() => {
-    liveTranscriberRef.current?.dispose();
-    liveTranscriberRef.current = null;
-    cleanupAudioHardware();
-    modeRef.current = 'idle';
-    setMode('idle');
-  }, [cleanupAudioHardware]);
+  useEffect(() => cleanupHardware, [cleanupHardware]);
 
-  useEffect(() => disposeAll, [disposeAll]);
+  const handleFloatChunk = useCallback((samples: Float32Array, sampleRate: number) => {
+    if (!isRecordingRef.current) return;
+    const peak = computePcmPeak(samples);
+    setMicLevel(Math.min(1, peak * 3.0));
+    if (peak >= MIN_VOICE_PEAK_THRESHOLD) {
+      sawSpeechSinceLastPollRef.current = true;
+    }
+    const pcm16 = downsampleFloat32ToInt16Pcm(samples, sampleRate, WHISPER_SAMPLE_RATE);
+    if (pcm16.length > 0) {
+      pcmChunksRef.current.push(pcm16);
+    }
+  }, []);
 
-  const startRollingWavTranscription = useCallback(() => {
-    if (!isRecordingRef.current || rollingTimerRef.current !== null) return;
-    modeRef.current = 'rolling-wav';
-    setMode('rolling-wav');
-    setActiveModel('gemini-3.8-flash');
-
+  const startRollingWhisperLoop = useCallback((apiBaseUrl: string) => {
     const runSnapshot = async () => {
       if (!isRecordingRef.current || rollingInFlightRef.current) return;
-      const key = apiKeyRef.current;
-      if (!key) return;
-      const currentCount = pcmChunksRef.current.length;
-      if (currentCount === 0 || currentCount === lastTranscribedCountRef.current) return;
+      const chunkCount = pcmChunksRef.current.length;
+      if (chunkCount === 0 || chunkCount === lastTranscribedCountRef.current) return;
       if (!sawSpeechSinceLastPollRef.current) return;
 
       rollingInFlightRef.current = true;
       sawSpeechSinceLastPollRef.current = false;
-      const snapshotChunks = pcmChunksRef.current.slice();
-      lastTranscribedCountRef.current = snapshotChunks.length;
+      const snapshot = pcmChunksRef.current.slice();
+      lastTranscribedCountRef.current = snapshot.length;
+      const controller = new AbortController();
+      rollingAbortRef.current = controller;
 
       try {
-        const wavBlob = encodeInt16PcmToWavBlob(snapshotChunks, GEMINI_PCM_SAMPLE_RATE);
-        const result = await transcribeVoiceWithGemini({ apiKey: key, audioBlob: wavBlob });
+        const wavBlob = encodeInt16PcmToWavBlob(snapshot, WHISPER_SAMPLE_RATE);
+        const result = await transcribeWithLocalWhisper({
+          apiBaseUrl,
+          audioBlob: wavBlob,
+          prompt: vocabularyHintRef.current,
+          signal: controller.signal,
+        });
         if (isRecordingRef.current && result.transcript) {
           liveTextRef.current = result.transcript;
-          interimTextRef.current = '';
           setLiveTranscript(result.transcript);
-          setInterimTranscript('');
           setActiveModel(result.model);
           setError(null);
         }
       } catch (err) {
-        if (isRecordingRef.current) {
-          setError(err instanceof Error ? err.message : 'Live transcription error.');
-        }
+        if (isAbortError(err) || !isRecordingRef.current) return;
+        setError(err instanceof Error ? err.message : 'Local Whisper transcription failed.');
       } finally {
+        if (rollingAbortRef.current === controller) {
+          rollingAbortRef.current = null;
+        }
         rollingInFlightRef.current = false;
       }
     };
@@ -190,207 +269,98 @@ export function useVoiceCapture(apiKey: string): VoiceCaptureState {
     }, ROLLING_POLL_MS);
   }, []);
 
-  const handleFloatChunk = useCallback((samples: Float32Array, sampleRate: number) => {
-    if (!isRecordingRef.current) return;
-    const peak = computePcmPeak(samples);
-    setMicLevel(Math.min(1, peak * 3.0));
-    if (peak >= MIN_VOICE_PEAK_THRESHOLD) {
-      sawSpeechSinceLastPollRef.current = true;
-    }
-
-    const pcm16 = downsampleFloat32ToInt16Pcm(samples, sampleRate, GEMINI_PCM_SAMPLE_RATE);
-    if (pcm16.length === 0) return;
-    pcmChunksRef.current.push(pcm16);
-    liveTranscriberRef.current?.pushPcm16(pcm16);
-  }, []);
-
   const startRecording = useCallback(async () => {
     setError(null);
+    setNeedsSttInstall(false);
     liveTextRef.current = '';
-    interimTextRef.current = '';
     setLiveTranscript('');
-    setInterimTranscript('');
     setElapsedSec(0);
     setActiveModel(null);
     pcmChunksRef.current = [];
     lastTranscribedCountRef.current = 0;
     sawSpeechSinceLastPollRef.current = false;
 
-    const cleanKey = apiKeyRef.current;
-    if (!cleanKey) {
-      setError('Add your Gemini API key in Settings first.');
-      return;
-    }
     if (!navigator.mediaDevices?.getUserMedia) {
       setError('Microphone capture is unavailable here. Type your routine below instead.');
       return;
     }
 
+    setMode('starting');
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true,
-          channelCount: 1,
-        },
-      });
-      streamRef.current = stream;
-
-      const ctx = new AudioContext();
-      if (ctx.state === 'suspended') {
-        await ctx.resume();
+      const apiBaseUrl = await ensureLocalSttApiUrl(true);
+      const status = await fetchLocalSttStatus(false);
+      if (!status.available) {
+        setNeedsSttInstall(true);
+        setMode('idle');
+        setError('Local Whisper is not installed yet. Click Install Whisper or open Settings.');
+        return;
       }
-      audioCtxRef.current = ctx;
 
-      const source = ctx.createMediaStreamSource(stream);
-      const silentGain = ctx.createGain();
-      silentGain.gain.value = 0;
-      silentGain.connect(ctx.destination);
-
+      apiBaseUrlRef.current = apiBaseUrl;
+      const handles = await createPcmCaptureGraph(handleFloatChunk);
+      handlesRef.current = handles;
       isRecordingRef.current = true;
       setIsRecording(true);
-      modeRef.current = 'connecting';
-      setMode('connecting');
+      setMode('whisper-live');
+      setActiveModel(`whisper-${status.model}`);
 
-      let workletAttached = false;
-      if (ctx.audioWorklet && typeof AudioWorkletNode !== 'undefined') {
-        try {
-          const blobUrl = URL.createObjectURL(
-            new Blob([PCM_WORKLET_SOURCE], { type: 'application/javascript' }),
-          );
-          workletUrlRef.current = blobUrl;
-          await ctx.audioWorklet.addModule(blobUrl);
-          const worklet = new AudioWorkletNode(ctx, 'gt-pcm-capture');
-          worklet.port.onmessage = (event: MessageEvent<Float32Array>) => {
-            if (event.data instanceof Float32Array) {
-              handleFloatChunk(event.data, ctx.sampleRate);
-            }
-          };
-          source.connect(worklet);
-          worklet.connect(silentGain);
-          workletNodeRef.current = worklet;
-          workletAttached = true;
-        } catch {
-          // Fall back to ScriptProcessorNode below
-        }
-      }
-
-      if (!workletAttached) {
-        const processor = ctx.createScriptProcessor(4096, 1, 1);
-        processor.onaudioprocess = (event) => {
-          const input = event.inputBuffer.getChannelData(0);
-          handleFloatChunk(new Float32Array(input), ctx.sampleRate);
-        };
-        source.connect(processor);
-        processor.connect(silentGain);
-        scriptNodeRef.current = processor;
-      }
-
-      const transcriber = new GeminiLiveTranscriber(cleanKey, {
-        onReady: (model) => {
-          if (!isRecordingRef.current) return;
-          modeRef.current = 'live-ws';
-          setMode('live-ws');
-          setActiveModel(model);
-          setError(null);
-        },
-        onTranscript: (committed, interim) => {
-          if (!isRecordingRef.current) return;
-          liveTextRef.current = committed;
-          interimTextRef.current = interim;
-          setLiveTranscript(committed);
-          setInterimTranscript(interim);
-        },
-        onFallback: () => {
-          if (!isRecordingRef.current) return;
-          liveTranscriberRef.current = null;
-          startRollingWavTranscription();
-        },
-      });
-      liveTranscriberRef.current = transcriber;
-      transcriber.connect();
+      startRollingWhisperLoop(apiBaseUrl);
 
       const startedAt = Date.now();
       timerRef.current = window.setInterval(() => {
         setElapsedSec(Math.floor((Date.now() - startedAt) / 1000));
       }, 250);
     } catch (err) {
-      disposeAll();
-      const detail = err instanceof Error ? err.message : 'Microphone permission denied.';
-      setError(`Could not access microphone: ${detail}`);
+      cleanupHardware();
+      setMode('idle');
+      setError(err instanceof Error ? err.message : 'Could not start local voice capture.');
     }
-  }, [disposeAll, handleFloatChunk, startRollingWavTranscription]);
+  }, [cleanupHardware, handleFloatChunk, startRollingWhisperLoop]);
 
   const stopRecording = useCallback(async (): Promise<{
     audioBlob: Blob | null;
     transcript: string;
   }> => {
-    const activeMode = modeRef.current;
-    const transcriber = liveTranscriberRef.current;
-    liveTranscriberRef.current = null;
-
-    cleanupAudioHardware();
+    cleanupHardware();
     setIsFinalizing(true);
 
     const chunks = pcmChunksRef.current.slice();
     const wavBlob =
-      chunks.length > 0 ? encodeInt16PcmToWavBlob(chunks, GEMINI_PCM_SAMPLE_RATE) : null;
-
-    let finalTranscript = [liveTextRef.current.trim(), interimTextRef.current.trim()]
-      .filter(Boolean)
-      .join(' ')
-      .trim();
+      chunks.length > 0 ? encodeInt16PcmToWavBlob(chunks, WHISPER_SAMPLE_RATE) : null;
+    let finalTranscript = liveTextRef.current.trim();
+    const apiBaseUrl = apiBaseUrlRef.current;
 
     try {
-      if (transcriber && activeMode === 'live-ws') {
-        const flushed = await transcriber.finish();
-        if (flushed) finalTranscript = flushed;
-      } else {
-        transcriber?.dispose();
-      }
-
-      // If we ran in rolling-WAV fallback (or live WS produced nothing), do one clean final WAV pass
-      const needsFinalWavPass =
-        wavBlob &&
-        wavBlob.size > 44 &&
-        apiKeyRef.current &&
-        (activeMode === 'rolling-wav' || activeMode === 'connecting' || !finalTranscript);
-
-      if (needsFinalWavPass) {
-        const res = await transcribeVoiceWithGemini({
-          apiKey: apiKeyRef.current,
+      if (wavBlob && wavBlob.size > 44 && apiBaseUrl) {
+        const result = await transcribeWithLocalWhisper({
+          apiBaseUrl,
           audioBlob: wavBlob,
+          prompt: vocabularyHintRef.current,
         });
-        if (res.transcript) {
-          finalTranscript = res.transcript;
-          setActiveModel(res.model);
+        if (result.transcript) {
+          finalTranscript = result.transcript;
+          setActiveModel(result.model);
           setError(null);
         }
       }
     } catch (err) {
       if (!finalTranscript) {
-        setError(err instanceof Error ? err.message : 'Final transcription failed.');
+        setError(err instanceof Error ? err.message : 'Final local transcription failed.');
       }
     } finally {
       liveTextRef.current = finalTranscript;
-      interimTextRef.current = '';
       setLiveTranscript(finalTranscript);
-      setInterimTranscript('');
-      modeRef.current = 'idle';
       setMode('idle');
       setIsFinalizing(false);
     }
 
     return { audioBlob: wavBlob, transcript: finalTranscript };
-  }, [cleanupAudioHardware]);
+  }, [cleanupHardware]);
 
   const clearTranscript = useCallback(() => {
     liveTextRef.current = '';
-    interimTextRef.current = '';
     pcmChunksRef.current = [];
     setLiveTranscript('');
-    setInterimTranscript('');
     setError(null);
   }, []);
 
@@ -402,8 +372,8 @@ export function useVoiceCapture(apiKey: string): VoiceCaptureState {
     elapsedSec,
     micLevel,
     liveTranscript,
-    interimTranscript,
     error,
+    needsSttInstall,
     startRecording,
     stopRecording,
     clearTranscript,

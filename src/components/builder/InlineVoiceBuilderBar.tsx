@@ -1,9 +1,17 @@
-import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
+import type { AvailableSongOption } from '../../audio/geminiRoutinePlanner';
+import { installLocalWhisperRuntime } from '../../audio/localWhisperStt';
 import {
-  planRoutineWithGemini,
-  type AvailableSongOption,
-} from '../../audio/geminiRoutinePlanner';
+  DEFAULT_OLLAMA_BASE_URL,
+  getOllamaStatus,
+  planRoutineWithOllama,
+  pullOllamaModel,
+  RECOMMENDED_OLLAMA_MODEL,
+  resolveActiveOllamaModel,
+  startOllamaService,
+  type OllamaStatus,
+} from '../../audio/ollamaRoutinePlanner';
 import { useVoiceCapture, type VoiceSttMode } from '../../audio/useVoiceCapture';
 import type { Workout, WorkoutBlock } from '../../domain/types';
 import { usePractice } from '../../state/store';
@@ -36,33 +44,39 @@ function isAbortError(err: unknown): boolean {
   return err instanceof DOMException && err.name === 'AbortError';
 }
 
-function formatStatusLabel(
-  mode: VoiceSttMode,
-  activeModel: string | null,
-  isFinalizing: boolean,
-  isSyncing: boolean,
-  syncElapsedSec: number,
-  lastSyncedLabel: string,
-  hasExistingBlocks: boolean,
-): string {
-  if (isFinalizing) return 'Finalizing speech and updating routine…';
-  if (mode === 'connecting') return 'Connecting to Gemini Live speech-to-text…';
-  if (mode === 'live-ws' || mode === 'rolling-wav') {
-    const modelTag = activeModel ?? (mode === 'live-ws' ? 'gemini-3.8-live' : 'gemini-3.8-flash');
-    return isSyncing
-      ? `Live STT (${modelTag}) · Updating routine (${syncElapsedSec}s)…`
-      : `Live STT (${modelTag}) · Routine updates live as you speak`;
+interface StatusLabelArgs {
+  readonly mode: VoiceSttMode;
+  readonly sttModel: string | null;
+  readonly llmModel: string;
+  readonly isFinalizing: boolean;
+  readonly isSyncing: boolean;
+  readonly syncElapsedSec: number;
+  readonly setupBusyLabel: string | null;
+  readonly lastSyncedLabel: string;
+  readonly hasExistingBlocks: boolean;
+}
+
+function formatStatusLabel(args: StatusLabelArgs): string {
+  if (args.setupBusyLabel) return args.setupBusyLabel;
+  if (args.isFinalizing) return 'Finalizing local Whisper transcript and updating routine…';
+  if (args.mode === 'starting') return 'Starting local Whisper speech-to-text…';
+  if (args.mode === 'whisper-live') {
+    const sttTag = args.sttModel ?? 'whisper-base.en';
+    return args.isSyncing
+      ? `Local Whisper (${sttTag}) · Updating via ${args.llmModel} (${args.syncElapsedSec}s)…`
+      : `Local Whisper (${sttTag}) · Routine updates live via ${args.llmModel}`;
   }
-  if (isSyncing) return `Updating routine with Gemini (${syncElapsedSec}s)…`;
-  if (lastSyncedLabel) return lastSyncedLabel;
-  return hasExistingBlocks
-    ? 'Click Talk to Edit to modify this routine by voice (e.g. change BPM, add, remove, or reorder).'
-    : 'Click Talk to Build and speak your routine — exercises appear live below.';
+  if (args.isSyncing) return `Updating routine via ${args.llmModel} (${args.syncElapsedSec}s)…`;
+  if (args.lastSyncedLabel) return args.lastSyncedLabel;
+  return args.hasExistingBlocks
+    ? `Offline AI (${args.llmModel}) · Click Talk to Edit or type changes below.`
+    : `Offline AI (${args.llmModel}) · Click Talk to Build — runs 100% locally.`;
 }
 
 /**
- * Inline live voice-to-routine bar mounted directly inside the Routine Builder canvas.
- * Streams active speech-to-text while talking and updates the routine via Gemini on a non-starving cadence.
+ * Fixed-height, zero-CLS live voice-to-routine bar mounted inside the Routine Builder canvas.
+ * Runs 100% locally: `faster-whisper` (`base.en`) for live speech-to-text + Ollama (`qwen3:4b`)
+ * with native JSON Schema enforcement for live routine building and natural-language edits.
  */
 export function InlineVoiceBuilderBar({
   activeWorkout,
@@ -71,38 +85,70 @@ export function InlineVoiceBuilderBar({
 }: InlineVoiceBuilderBarProps) {
   const navigate = useNavigate();
   const { data } = usePractice();
-  const apiKey = data.geminiApiKey?.trim() ?? '';
-  const hasApiKey = apiKey.length > 0;
-  const voice = useVoiceCapture(apiKey);
+  const ollamaBaseUrl = data.localAi?.ollamaBaseUrl || DEFAULT_OLLAMA_BASE_URL;
+  const preferredModel = data.localAi?.ollamaModel || RECOMMENDED_OLLAMA_MODEL;
 
+  const vocabularyHint = useMemo(() => {
+    const names = songOptions.map((s) => s.title).slice(0, 12);
+    return names.length > 0 ? `Songs: ${names.join(', ')}.` : undefined;
+  }, [songOptions]);
+
+  const voice = useVoiceCapture({ vocabularyHint });
+
+  const [ollamaStatus, setOllamaStatus] = useState<OllamaStatus | null>(null);
+  const [setupBusyLabel, setSetupBusyLabel] = useState<string | null>(null);
   const [manualText, setManualText] = useState('');
   const [isSyncing, setIsSyncing] = useState(false);
   const [syncElapsedSec, setSyncElapsedSec] = useState(0);
   const [syncError, setSyncError] = useState<string | null>(null);
   const [lastSyncedLabel, setLastSyncedLabel] = useState('');
-  const [showTextBox, setShowTextBox] = useState(false);
   const inputId = useId();
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 
   const snapshotRef = useRef<Pick<Workout, 'name' | 'blocks'> | null>(null);
   const lastPlannedTextRef = useRef('');
   const inFlightRef = useRef(false);
   const syncAbortRef = useRef<AbortController | null>(null);
   const requestSeqRef = useRef(0);
-  const liveStreamTextRef = useRef('');
+  const liveTextRef = useRef('');
   const isRecordingRef = useRef(false);
-
-  const latestPropsRef = useRef({ activeWorkout, songOptions, onApplyLivePatch, apiKey });
-
-  const liveStreamText = [voice.liveTranscript, voice.interimTranscript]
-    .filter(Boolean)
-    .join(' ')
-    .trim();
+  const ollamaStatusRef = useRef<OllamaStatus | null>(null);
+  const latestPropsRef = useRef({
+    activeWorkout,
+    songOptions,
+    onApplyLivePatch,
+    ollamaBaseUrl,
+    preferredModel,
+  });
 
   useEffect(() => {
-    latestPropsRef.current = { activeWorkout, songOptions, onApplyLivePatch, apiKey };
-    liveStreamTextRef.current = liveStreamText;
+    latestPropsRef.current = {
+      activeWorkout,
+      songOptions,
+      onApplyLivePatch,
+      ollamaBaseUrl,
+      preferredModel,
+    };
+    liveTextRef.current = voice.liveTranscript;
     isRecordingRef.current = voice.isRecording;
+    ollamaStatusRef.current = ollamaStatus;
   });
+
+  useEffect(() => {
+    let active = true;
+    void getOllamaStatus(ollamaBaseUrl).then((status) => {
+      if (active) setOllamaStatus(status);
+    });
+    return () => {
+      active = false;
+    };
+  }, [ollamaBaseUrl, preferredModel]);
+
+  // Auto-scroll the fixed-height transcript box to newest spoken words (zero box expansion)
+  useEffect(() => {
+    if (!voice.isRecording || !textareaRef.current) return;
+    textareaRef.current.scrollTop = textareaRef.current.scrollHeight;
+  }, [voice.liveTranscript, voice.isRecording]);
 
   useEffect(() => {
     if (!isSyncing) return;
@@ -119,26 +165,42 @@ export function InlineVoiceBuilderBar({
     };
   }, []);
 
-  const displayedText = voice.isRecording ? liveStreamText : manualText;
-
-  const runGeminiSync = useCallback(
-    async (transcript: string, audioBlob: Blob | null, isFinal: boolean) => {
-      const cleanText = transcript.trim();
-      const {
-        apiKey: key,
-        songOptions: songs,
-        onApplyLivePatch: applyPatch,
-        activeWorkout: current,
-      } = latestPropsRef.current;
-
-      if (!key) {
-        setSyncError('Add your Gemini API key in Settings first.');
-        return;
+  const ensureOllamaReady = useCallback(async (): Promise<{
+    baseUrl: string;
+    model: string;
+  }> => {
+    const { ollamaBaseUrl: baseUrl, preferredModel: preferred } = latestPropsRef.current;
+    let status = ollamaStatusRef.current;
+    if (!status || !status.running) {
+      status = await getOllamaStatus(baseUrl);
+      if (status.installed && !status.running) {
+        status = await startOllamaService(baseUrl);
       }
-      if (!cleanText && (!audioBlob || audioBlob.size === 0)) return;
+      setOllamaStatus(status);
+      ollamaStatusRef.current = status;
+    }
+
+    if (!status.running) {
+      throw new Error(
+        status.installed
+          ? 'Ollama is stopped. Click Start Ollama above or open Settings.'
+          : 'Ollama is not installed. Install from ollama.com or open Settings.',
+      );
+    }
+
+    const activeModel = resolveActiveOllamaModel(status.models, preferred);
+    if (!activeModel) {
+      throw new Error(`No Ollama model installed yet. Click Pull ${preferred} above.`);
+    }
+    return { baseUrl: status.baseUrl, model: activeModel };
+  }, []);
+
+  const runOllamaSync = useCallback(
+    async (transcript: string, isFinal: boolean) => {
+      const cleanText = transcript.trim();
+      if (!cleanText) return;
       if (!isFinal && inFlightRef.current) return;
 
-      // On final stop/apply, abort any slow interim request so the authoritative final pass runs immediately
       if (isFinal && syncAbortRef.current) {
         syncAbortRef.current.abort();
       }
@@ -150,14 +212,21 @@ export function InlineVoiceBuilderBar({
       setSyncElapsedSec(0);
       setSyncError(null);
       const seq = ++requestSeqRef.current;
-      if (cleanText) lastPlannedTextRef.current = cleanText;
+      lastPlannedTextRef.current = cleanText;
 
       try {
-        const result = await planRoutineWithGemini({
-          apiKey: key,
+        const { baseUrl, model } = await ensureOllamaReady();
+        const {
+          songOptions: songs,
+          onApplyLivePatch: applyPatch,
+          activeWorkout: current,
+        } = latestPropsRef.current;
+
+        const result = await planRoutineWithOllama({
+          baseUrl,
+          model,
           availableSongs: songs,
-          transcriptText: cleanText || undefined,
-          audioBlob: cleanText ? null : audioBlob,
+          transcriptText: cleanText,
           existingWorkout: snapshotRef.current ?? { name: current.name, blocks: current.blocks },
           allowEmpty: !isFinal,
           signal: controller.signal,
@@ -176,12 +245,12 @@ export function InlineVoiceBuilderBar({
             `Updated ${result.workout.blocks.length} ${result.workout.blocks.length === 1 ? 'exercise' : 'exercises'} in ${secStr}s via ${result.model}.`,
           );
         }
-        if (result.transcript && !isRecordingRef.current) {
-          setManualText(result.transcript);
+        if (!isRecordingRef.current) {
+          setManualText(cleanText);
         }
       } catch (err) {
         if (isAbortError(err) || seq !== requestSeqRef.current) return;
-        setSyncError(err instanceof Error ? err.message : 'Could not update routine with Gemini.');
+        setSyncError(err instanceof Error ? err.message : 'Could not update routine with Ollama.');
       } finally {
         if (seq === requestSeqRef.current) {
           inFlightRef.current = false;
@@ -192,51 +261,42 @@ export function InlineVoiceBuilderBar({
         }
       }
     },
-    [],
+    [ensureOllamaReady],
   );
 
-  // Non-starving live cadence: checks every 1.8s while speaking so continuous speech still triggers live updates
+  // Non-starving live cadence while speaking
   useEffect(() => {
-    if (!voice.isRecording || !hasApiKey) return;
+    if (!voice.isRecording) return;
     const intervalId = window.setInterval(() => {
-      const text = liveStreamTextRef.current;
+      const text = liveTextRef.current.trim();
       if (!text || text === lastPlannedTextRef.current || inFlightRef.current) return;
       const wordCount = text.split(/\s+/).filter(Boolean).length;
       if (wordCount < MIN_WORDS_FOR_LIVE_SYNC) return;
-      void runGeminiSync(text, null, false);
+      void runOllamaSync(text, false);
     }, LIVE_SYNC_CADENCE_MS);
 
     return () => window.clearInterval(intervalId);
-  }, [hasApiKey, runGeminiSync, voice.isRecording]);
+  }, [runOllamaSync, voice.isRecording]);
 
   const handleToggleTalk = async () => {
     setSyncError(null);
     if (!voice.isRecording) {
       syncAbortRef.current?.abort();
-      snapshotRef.current = {
-        name: activeWorkout.name,
-        blocks: activeWorkout.blocks,
-      };
+      snapshotRef.current = { name: activeWorkout.name, blocks: activeWorkout.blocks };
       lastPlannedTextRef.current = '';
       setManualText('');
       setLastSyncedLabel('');
-      setShowTextBox(true);
       await voice.startRecording();
       return;
     }
 
-    const { audioBlob, transcript } = await voice.stopRecording();
+    const { transcript } = await voice.stopRecording();
     const finalTranscript = transcript.trim();
     if (finalTranscript) {
       setManualText(finalTranscript);
-    }
-
-    if (finalTranscript && finalTranscript !== lastPlannedTextRef.current) {
-      await runGeminiSync(finalTranscript, null, true);
-    } else if (!finalTranscript && audioBlob && audioBlob.size > 44) {
-      await runGeminiSync('', audioBlob, true);
-    } else if (finalTranscript && activeWorkout.blocks.length === 0) {
-      await runGeminiSync(finalTranscript, null, true);
+      if (finalTranscript !== lastPlannedTextRef.current || activeWorkout.blocks.length === 0) {
+        await runOllamaSync(finalTranscript, true);
+      }
     }
     snapshotRef.current = null;
   };
@@ -244,141 +304,200 @@ export function InlineVoiceBuilderBar({
   const handleApplyTypedPrompt = async () => {
     const clean = manualText.trim();
     if (!clean) return;
-    snapshotRef.current = {
-      name: activeWorkout.name,
-      blocks: activeWorkout.blocks,
-    };
+    snapshotRef.current = { name: activeWorkout.name, blocks: activeWorkout.blocks };
     lastPlannedTextRef.current = '';
-    await runGeminiSync(clean, null, true);
+    await runOllamaSync(clean, true);
     snapshotRef.current = null;
   };
 
+  const handleQuickSetup = async (action: 'start-ollama' | 'pull-model' | 'install-whisper') => {
+    setSyncError(null);
+    try {
+      if (action === 'start-ollama') {
+        setSetupBusyLabel('Starting local Ollama service…');
+        const next = await startOllamaService(ollamaBaseUrl);
+        setOllamaStatus(next);
+        if (!next.running) setSyncError(next.error ?? 'Could not start Ollama.');
+      } else if (action === 'pull-model') {
+        setSetupBusyLabel(`Pulling ${preferredModel} (~2.5 GB, one-time download)…`);
+        const next = await pullOllamaModel(preferredModel, ollamaBaseUrl);
+        setOllamaStatus(next);
+      } else {
+        setSetupBusyLabel('Installing local Whisper (faster-whisper)…');
+        await installLocalWhisperRuntime();
+        voice.clearTranscript();
+      }
+    } catch (err) {
+      setSyncError(err instanceof Error ? err.message : 'Local AI setup failed.');
+    } finally {
+      setSetupBusyLabel(null);
+    }
+  };
+
+  const resolvedModel =
+    (ollamaStatus ? resolveActiveOllamaModel(ollamaStatus.models, preferredModel) : null) ??
+    preferredModel;
+  const displayedText = voice.isRecording ? voice.liveTranscript : manualText;
   const activeError = syncError ?? voice.error;
   const hasExistingBlocks = activeWorkout.blocks.length > 0;
+  const needsStartOllama = Boolean(ollamaStatus?.installed && !ollamaStatus.running);
+  const needsPullModel = Boolean(ollamaStatus?.running && !resolveActiveOllamaModel(ollamaStatus.models, preferredModel));
+  const needsInstallOllama = Boolean(ollamaStatus && !ollamaStatus.installed && !ollamaStatus.running);
+
+  const footerHint = needsInstallOllama
+    ? 'Install Ollama from ollama.com, then pull qwen3:4b in Settings for 100% offline building.'
+    : needsPullModel
+      ? `Click Pull ${preferredModel} above (one-time download) to translate speech into routines offline.`
+      : hasExistingBlocks
+        ? 'Tip: Say or type edits like “make galloping 145 BPM”, “add 15m of The Trooper”, or “remove bending”.'
+        : 'Tip: Mention durations, CAGED heatmap/shapes, galloping, legato, bending, or a song from Songs.';
 
   return (
     <section
       className={`${styles.bar} ${voice.isRecording ? styles.barLive : ''}`}
-      aria-label="Talk to Build with Gemini"
+      aria-label="Talk to Build with Local Whisper and Ollama"
     >
-      {!hasApiKey ? (
-        <div className={styles.missingKeyRow}>
-          <span>Add your Gemini API key in Settings to enable Talk to Build.</span>
+      <div className={styles.topRow}>
+        <Button
+          variant={voice.isRecording ? 'danger' : 'primary'}
+          size="sm"
+          className={styles.talkBtn}
+          icon={voice.isRecording ? 'stop_circle' : 'mic'}
+          disabled={voice.isFinalizing || voice.mode === 'starting' || Boolean(setupBusyLabel)}
+          onClick={() => void handleToggleTalk()}
+        >
+          {voice.isRecording
+            ? `Stop (${formatElapsed(voice.elapsedSec)})`
+            : hasExistingBlocks
+              ? 'Talk to Edit'
+              : 'Talk to Build'}
+        </Button>
+
+        <div className={styles.statusCluster}>
+          <div className={styles.statusLine} role="status" aria-live="polite">
+            <span className={styles.statusCopy}>
+              {formatStatusLabel({
+                mode: voice.mode,
+                sttModel: voice.activeModel,
+                llmModel: resolvedModel,
+                isFinalizing: voice.isFinalizing,
+                isSyncing,
+                syncElapsedSec,
+                setupBusyLabel,
+                lastSyncedLabel,
+                hasExistingBlocks,
+              })}
+            </span>
+            {voice.isRecording ? (
+              <span className={styles.livePill}>
+                <span className={styles.liveDot} aria-hidden="true" />
+                LIVE
+              </span>
+            ) : isSyncing ? (
+              <span className={styles.syncBadge}>Syncing…</span>
+            ) : null}
+          </div>
+
+          <div className={styles.meterTrack} aria-hidden="true">
+            <div
+              className={`${styles.meterFill} ${voice.isRecording ? styles.meterFillLive : ''}`}
+              style={{
+                inlineSize: `${voice.isRecording ? Math.round(voice.micLevel * 100) : 0}%`,
+              }}
+            />
+          </div>
+        </div>
+
+        {!voice.isRecording && !setupBusyLabel && voice.needsSttInstall ? (
           <Button
             variant="secondary"
             size="sm"
+            className={styles.inlineAction}
+            icon="download"
+            onClick={() => void handleQuickSetup('install-whisper')}
+          >
+            Install Whisper
+          </Button>
+        ) : !voice.isRecording && !setupBusyLabel && needsStartOllama ? (
+          <Button
+            variant="secondary"
+            size="sm"
+            className={styles.inlineAction}
+            icon="play_arrow"
+            onClick={() => void handleQuickSetup('start-ollama')}
+          >
+            Start Ollama
+          </Button>
+        ) : !voice.isRecording && !setupBusyLabel && needsPullModel ? (
+          <Button
+            variant="secondary"
+            size="sm"
+            className={styles.inlineAction}
+            icon="download"
+            onClick={() => void handleQuickSetup('pull-model')}
+          >
+            Pull {preferredModel}
+          </Button>
+        ) : !voice.isRecording && !setupBusyLabel && needsInstallOllama ? (
+          <Button
+            variant="secondary"
+            size="sm"
+            className={styles.inlineAction}
             icon="settings"
             onClick={() => navigate('/settings')}
           >
-            Open Settings
+            Setup AI
           </Button>
+        ) : null}
+      </div>
+
+      <label htmlFor={inputId} className="sr-only">
+        Live routine transcript or prompt
+      </label>
+      <textarea
+        ref={textareaRef}
+        id={inputId}
+        className={`${styles.transcriptInput} ${voice.isRecording ? styles.transcriptInputLive : ''}`}
+        value={displayedText}
+        readOnly={voice.isRecording}
+        aria-live="polite"
+        onChange={(e) => setManualText(e.target.value)}
+        onKeyDown={(e) => {
+          if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && !voice.isRecording && !isSyncing) {
+            e.preventDefault();
+            void handleApplyTypedPrompt();
+          }
+        }}
+        placeholder={
+          voice.isRecording
+            ? hasExistingBlocks
+              ? 'Listening… propose edits like “make galloping 145 BPM” or “add 15m of The Trooper”.'
+              : 'Listening… speak your drills, durations, BPM, key, or songs.'
+            : hasExistingBlocks
+              ? 'Speak with Talk to Edit or type changes here and click Apply…'
+              : 'Speak with Talk to Build or type your routine here and click Apply…'
+        }
+      />
+
+      <div className={styles.footerRow}>
+        <div
+          className={`${styles.footerSlot} ${activeError ? styles.footerSlotError : ''}`}
+          role={activeError ? 'alert' : 'status'}
+          title={activeError ?? footerHint}
+        >
+          {activeError ?? footerHint}
         </div>
-      ) : (
-        <>
-          <div className={styles.topRow}>
-            <Button
-              variant={voice.isRecording ? 'danger' : 'primary'}
-              size="sm"
-              icon={voice.isRecording ? 'stop_circle' : 'mic'}
-              disabled={voice.isFinalizing}
-              onClick={() => void handleToggleTalk()}
-            >
-              {voice.isRecording
-                ? `Stop (${formatElapsed(voice.elapsedSec)})`
-                : hasExistingBlocks
-                  ? 'Talk to Edit'
-                  : 'Talk to Build'}
-            </Button>
-
-            <div className={styles.statusCluster}>
-              <div className={styles.statusLine} role="status" aria-live="polite">
-                <span>
-                  {formatStatusLabel(
-                    voice.mode,
-                    voice.activeModel,
-                    voice.isFinalizing,
-                    isSyncing,
-                    syncElapsedSec,
-                    lastSyncedLabel,
-                    hasExistingBlocks,
-                  )}
-                </span>
-                {voice.isRecording ? (
-                  <span className={styles.livePill}>
-                    <span className={styles.liveDot} aria-hidden="true" />
-                    LIVE
-                  </span>
-                ) : isSyncing ? (
-                  <span className={styles.syncBadge}>Syncing…</span>
-                ) : null}
-              </div>
-
-              {voice.isRecording && (
-                <div className={styles.meterTrack} aria-hidden="true">
-                  <div
-                    className={`${styles.meterFill} ${styles.meterFillLive}`}
-                    style={{ inlineSize: `${Math.round(voice.micLevel * 100)}%` }}
-                  />
-                </div>
-              )}
-            </div>
-
-            {!voice.isRecording && (
-              <Button
-                variant="ghost"
-                size="sm"
-                icon={showTextBox ? 'expand_less' : 'keyboard'}
-                onClick={() => setShowTextBox((v) => !v)}
-              >
-                {showTextBox ? 'Hide Prompt' : 'Type'}
-              </Button>
-            )}
-          </div>
-
-          {(voice.isRecording || showTextBox) && (
-            <div className={styles.transcriptRow}>
-              <label htmlFor={inputId} className="sr-only">
-                Live routine transcript or prompt
-              </label>
-              <textarea
-                id={inputId}
-                rows={2}
-                className={`${styles.transcriptInput} ${voice.isRecording ? styles.transcriptInputLive : ''}`}
-                value={displayedText}
-                readOnly={voice.isRecording}
-                aria-live="polite"
-                onChange={(e) => setManualText(e.target.value)}
-                placeholder={
-                  voice.isRecording
-                    ? hasExistingBlocks
-                      ? 'Listening… propose edits like “make galloping 145 BPM”, “add 15m of The Trooper”, or “remove bending”.'
-                      : 'Listening… speak your drills, durations, BPM, key, or songs — the routine updates live below.'
-                    : hasExistingBlocks
-                      ? 'Propose edits in plain English (e.g. “change gallop to 145 BPM, remove bending, add 15m The Trooper at 80%”)…'
-                      : 'Type or edit instructions (e.g. “10m CAGED heatmap in A minor, 10m galloping at 130 BPM, 15m The Trooper at 85%”)…'
-                }
-              />
-              {!voice.isRecording && (
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  icon="auto_awesome"
-                  disabled={isSyncing || !manualText.trim()}
-                  onClick={() => void handleApplyTypedPrompt()}
-                >
-                  Apply
-                </Button>
-              )}
-            </div>
-          )}
-
-          {activeError && (
-            <div className={styles.errorText} role="alert">
-              {activeError}
-            </div>
-          )}
-        </>
-      )}
+        <Button
+          variant="secondary"
+          size="sm"
+          className={styles.applyBtn}
+          icon="auto_awesome"
+          disabled={voice.isRecording || isSyncing || Boolean(setupBusyLabel) || !manualText.trim()}
+          onClick={() => void handleApplyTypedPrompt()}
+        >
+          Apply
+        </Button>
+      </div>
     </section>
   );
 }

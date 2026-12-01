@@ -188,6 +188,9 @@ def _build_extract_command(
 
 
 def _run_quiet(command: list[str]) -> subprocess.CompletedProcess[str]:
+    import sys
+
+    creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
     try:
         return subprocess.run(
             command,
@@ -195,6 +198,7 @@ def _run_quiet(command: list[str]) -> subprocess.CompletedProcess[str]:
             text=True,
             timeout=ARTWORK_TIMEOUT_SECONDS,
             check=False,
+            creationflags=creationflags,
         )
     except (subprocess.TimeoutExpired, OSError) as exc:
         logger.debug("Artwork command failed: %s", exc)

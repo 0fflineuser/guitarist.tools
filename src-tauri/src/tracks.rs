@@ -1,3 +1,4 @@
+use std::fs::OpenOptions;
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -9,8 +10,18 @@ use tauri::{AppHandle, Emitter, Manager};
 
 use crate::storage::DesktopStorage;
 
-const STARTUP_TIMEOUT_SECS: u64 = 15;
+const STARTUP_TIMEOUT_SECS: u64 = 30;
 const STARTUP_POLL_MS: u64 = 150;
+
+const LIGHTWEIGHT_STT_DEPS: &[&str] = &[
+    "fastapi>=0.115.0",
+    "uvicorn[standard]>=0.32.0",
+    "python-multipart>=0.12.0",
+    "soundfile>=0.12.1",
+    "scipy>=1.14.0",
+    "numpy>=1.26.0",
+    "faster-whisper>=1.1.0",
+];
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -19,6 +30,7 @@ pub struct TracksEngineStatus {
     pub api_url: Option<String>,
     pub python_ready: bool,
     pub beat_tracker_ready: bool,
+    pub stt_ready: bool,
     pub ffmpeg_ready: bool,
     pub python_path: Option<String>,
     pub engine_dir: Option<String>,
@@ -42,7 +54,7 @@ struct ManagerState {
     last_error: Option<String>,
 }
 
-/// Manages the lifecycle of the local Python FastAPI stem-separation sidecar.
+/// Manages the lifecycle of the local Python FastAPI stem-separation & Whisper STT sidecar.
 pub struct TracksEngineManager {
     state: Mutex<ManagerState>,
 }
@@ -64,12 +76,15 @@ impl TracksEngineManager {
         prune_exited_process(&mut guard);
 
         if let Some(proc) = &guard.process {
+            let python_ready = is_python_with_tracks_deps(&proc.python_path);
             let beat_tracker_ready = is_python_with_beat_this(&proc.python_path);
+            let stt_ready = is_python_with_stt_server(&proc.python_path);
             return TracksEngineStatus {
                 running: true,
                 api_url: Some(format!("http://127.0.0.1:{}/api", proc.port)),
-                python_ready: true,
+                python_ready,
                 beat_tracker_ready,
+                stt_ready,
                 ffmpeg_ready,
                 python_path: Some(proc.python_path.to_string_lossy().to_string()),
                 engine_dir: engine_dir.map(|p| p.to_string_lossy().to_string()),
@@ -80,18 +95,26 @@ impl TracksEngineManager {
             };
         }
 
-        let detected_python = find_ready_python(storage, engine_dir.as_deref());
-        let beat_tracker_ready = detected_python
+        let detected_tracks = find_ready_python(storage, engine_dir.as_deref());
+        let detected_stt = detected_tracks
+            .clone()
+            .or_else(|| find_stt_ready_python(storage, engine_dir.as_deref()));
+        let beat_tracker_ready = detected_tracks
             .as_deref()
             .map(is_python_with_beat_this)
+            .unwrap_or(false);
+        let stt_ready = detected_stt
+            .as_deref()
+            .map(is_python_with_stt_server)
             .unwrap_or(false);
         TracksEngineStatus {
             running: false,
             api_url: None,
-            python_ready: detected_python.is_some(),
+            python_ready: detected_tracks.is_some(),
             beat_tracker_ready,
+            stt_ready,
             ffmpeg_ready,
-            python_path: detected_python.map(|p| p.to_string_lossy().to_string()),
+            python_path: detected_stt.map(|p| p.to_string_lossy().to_string()),
             engine_dir: engine_dir.map(|p| p.to_string_lossy().to_string()),
             storage_dir: storage_dir.to_string_lossy().to_string(),
             models_cache_dir: models_dir.to_string_lossy().to_string(),
@@ -122,17 +145,26 @@ impl TracksEngineManager {
             }
         }
 
-        // Stop if running against an older data directory
         self.stop();
 
-        let python_path = find_ready_python(storage, Some(&engine_dir)).ok_or_else(|| {
-            "Python stem separation runtime is not installed yet. Click 'Install Extraction Engine' to set it up automatically.".to_string()
-        })?;
+        let python_path = find_ready_python(storage, Some(&engine_dir))
+            .or_else(|| find_stt_ready_python(storage, Some(&engine_dir)))
+            .ok_or_else(|| {
+                "Local Python runtime is not installed yet. Click 'Install Extraction Engine' in Songs or enable Smart speech to text features in Settings.".to_string()
+            })?;
 
         let port = pick_ephemeral_port()?;
-        let mut child = spawn_uvicorn(&python_path, &engine_dir, &storage_dir, &models_dir, port)?;
+        let log_path = storage_dir.join("engine.log");
+        let mut child = spawn_uvicorn(
+            &python_path,
+            &engine_dir,
+            &storage_dir,
+            &models_dir,
+            &log_path,
+            port,
+        )?;
 
-        if let Err(err) = wait_for_port_ready(&mut child, port) {
+        if let Err(err) = wait_for_port_ready(&mut child, port, &log_path) {
             let _ = child.kill();
             let _ = child.wait();
             if let Ok(mut guard) = self.state.lock() {
@@ -172,7 +204,6 @@ impl TracksEngineManager {
             guard.last_error = None;
         }
 
-        // Stop any running sidecar before installing or upgrading its Python environment
         self.stop();
         let result = run_venv_setup(app, storage, &engine_dir);
 
@@ -188,6 +219,36 @@ impl TracksEngineManager {
         self.ensure_started(app, storage)
     }
 
+    /// Installs lightweight Whisper STT runtime (bootstrapping a venv if needed) and starts the sidecar.
+    pub fn install_stt(
+        &self,
+        app: &AppHandle,
+        storage: &DesktopStorage,
+    ) -> Result<TracksEngineStatus, String> {
+        let engine_dir = resolve_engine_dir(app);
+        let python_path = match find_ready_python(storage, engine_dir.as_deref())
+            .or_else(|| find_stt_ready_python(storage, engine_dir.as_deref()))
+        {
+            Some(existing) => existing,
+            None => ensure_venv_created(app, storage)?,
+        };
+
+        if !is_python_with_stt_server(&python_path) {
+            let mut args = vec!["-m", "pip", "install", "--quiet"];
+            args.extend_from_slice(LIGHTWEIGHT_STT_DEPS);
+            let venv_dir = storage.tracks_venv_dir();
+            run_checked_step(
+                &python_path,
+                &args,
+                &venv_dir,
+                "Installing local Whisper runtime failed",
+            )?;
+        }
+
+        self.stop();
+        self.ensure_started(app, storage)
+    }
+
     pub fn stop(&self) {
         let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(mut proc) = guard.process.take() {
@@ -200,6 +261,19 @@ impl TracksEngineManager {
 impl Drop for TracksEngineManager {
     fn drop(&mut self) {
         self.stop();
+    }
+}
+
+fn apply_no_window(cmd: &mut Command) {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = cmd;
     }
 }
 
@@ -242,7 +316,7 @@ fn venv_python_path(venv_dir: &Path) -> PathBuf {
     }
 }
 
-fn find_ready_python(storage: &DesktopStorage, engine_dir: Option<&Path>) -> Option<PathBuf> {
+fn candidate_pythons(storage: &DesktopStorage, engine_dir: Option<&Path>) -> Vec<PathBuf> {
     let mut candidates: Vec<PathBuf> = Vec::new();
 
     if let Ok(explicit) = std::env::var("GUITARIST_TOOLS_TRACKS_PYTHON") {
@@ -266,113 +340,244 @@ fn find_ready_python(storage: &DesktopStorage, engine_dir: Option<&Path>) -> Opt
     }
 
     candidates.extend(system_python_candidates());
-
     candidates
+}
+
+fn find_ready_python(storage: &DesktopStorage, engine_dir: Option<&Path>) -> Option<PathBuf> {
+    candidate_pythons(storage, engine_dir)
         .into_iter()
         .find(|candidate| is_python_with_tracks_deps(candidate))
+}
+
+fn find_stt_ready_python(storage: &DesktopStorage, engine_dir: Option<&Path>) -> Option<PathBuf> {
+    candidate_pythons(storage, engine_dir)
+        .into_iter()
+        .find(|candidate| is_python_with_stt_server(candidate))
+}
+
+#[cfg(target_os = "windows")]
+fn is_windows_store_stub(path: &Path) -> bool {
+    path.to_string_lossy()
+        .to_ascii_lowercase()
+        .contains("\\microsoft\\windowsapps\\")
+}
+
+#[cfg(target_os = "windows")]
+fn resolve_windows_py_launcher(ver_flag: &str) -> Option<PathBuf> {
+    let mut cmd = Command::new("py");
+    cmd.args([ver_flag, "-c", "import sys; print(sys.executable)"])
+        .env("PATH", augmented_path_env())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    apply_no_window(&mut cmd);
+    let output = cmd.output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let resolved = PathBuf::from(String::from_utf8_lossy(&output.stdout).trim());
+    if resolved.is_file() && !is_windows_store_stub(&resolved) {
+        Some(resolved)
+    } else {
+        None
+    }
 }
 
 fn system_python_candidates() -> Vec<PathBuf> {
     #[cfg(target_os = "windows")]
     {
-        vec![PathBuf::from("python"), PathBuf::from("python3")]
+        let mut list = Vec::new();
+        for flag in ["-3.12", "-3.11", "-3.13"] {
+            if let Some(exe) = resolve_windows_py_launcher(flag) {
+                list.push(exe);
+            }
+        }
+        for env_key in ["LOCALAPPDATA", "ProgramFiles"] {
+            if let Ok(base) = std::env::var(env_key) {
+                for ver in ["Python312", "Python311", "Python313"] {
+                    let p = PathBuf::from(&base)
+                        .join("Programs")
+                        .join("Python")
+                        .join(ver)
+                        .join("python.exe");
+                    if p.is_file() {
+                        list.push(p);
+                    }
+                    let direct = PathBuf::from(&base).join(ver).join("python.exe");
+                    if direct.is_file() {
+                        list.push(direct);
+                    }
+                }
+            }
+        }
+        list.push(PathBuf::from("python"));
+        list.push(PathBuf::from("python3"));
+        list
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
     {
         vec![
             PathBuf::from("/opt/homebrew/bin/python3.12"),
-            PathBuf::from("/opt/homebrew/bin/python3.13"),
+            PathBuf::from("/usr/local/bin/python3.12"),
+            PathBuf::from("/Library/Frameworks/Python.framework/Versions/3.12/bin/python3"),
             PathBuf::from("/opt/homebrew/bin/python3.11"),
+            PathBuf::from("/usr/local/bin/python3.11"),
+            PathBuf::from("/Library/Frameworks/Python.framework/Versions/3.11/bin/python3"),
+            PathBuf::from("/opt/homebrew/bin/python3.13"),
+            PathBuf::from("/usr/local/bin/python3.13"),
+            PathBuf::from("/Library/Frameworks/Python.framework/Versions/3.13/bin/python3"),
+            PathBuf::from("python3.12"),
+            PathBuf::from("python3.11"),
+            PathBuf::from("python3.13"),
             PathBuf::from("/opt/homebrew/bin/python3"),
             PathBuf::from("/usr/local/bin/python3"),
             PathBuf::from("python3"),
             PathBuf::from("python"),
         ]
     }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        vec![
+            PathBuf::from("python3.12"),
+            PathBuf::from("/usr/bin/python3.12"),
+            PathBuf::from("/usr/local/bin/python3.12"),
+            PathBuf::from("python3.11"),
+            PathBuf::from("/usr/bin/python3.11"),
+            PathBuf::from("/usr/local/bin/python3.11"),
+            PathBuf::from("python3.13"),
+            PathBuf::from("/usr/bin/python3.13"),
+            PathBuf::from("/usr/local/bin/python3.13"),
+            PathBuf::from("python3"),
+            PathBuf::from("python"),
+        ]
+    }
+}
+
+fn probe_python_expr(python: &Path, expr: &str) -> bool {
+    if python.is_absolute() && !python.is_file() {
+        return false;
+    }
+    #[cfg(target_os = "windows")]
+    if is_windows_store_stub(python) {
+        return false;
+    }
+    let mut cmd = Command::new(python);
+    cmd.args(["-c", expr])
+        .env("PATH", augmented_path_env())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    apply_no_window(&mut cmd);
+    cmd.status().map(|s| s.success()).unwrap_or(false)
 }
 
 fn is_python_with_tracks_deps(python: &Path) -> bool {
-    if python.is_absolute() && !python.is_file() {
-        return false;
-    }
-    Command::new(python)
-        .args(["-c", "import fastapi, uvicorn, audio_separator, soundfile, scipy"])
-        .env("PATH", augmented_path_env())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
+    probe_python_expr(
+        python,
+        "import fastapi, uvicorn, multipart, audio_separator, demucs, soundfile, scipy, librosa, onnxruntime",
+    )
 }
 
 fn is_python_with_beat_this(python: &Path) -> bool {
-    if python.is_absolute() && !python.is_file() {
-        return false;
-    }
-    Command::new(python)
-        .args(["-c", "import beat_this"])
-        .env("PATH", augmented_path_env())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
+    probe_python_expr(python, "import beat_this")
+}
+
+fn is_python_with_stt_server(python: &Path) -> bool {
+    probe_python_expr(
+        python,
+        "import fastapi, uvicorn, multipart, soundfile, scipy, faster_whisper",
+    )
 }
 
 fn find_base_python() -> Option<PathBuf> {
     system_python_candidates().into_iter().find(|candidate| {
-        if candidate.is_absolute() && !candidate.is_file() {
-            return false;
-        }
-        Command::new(candidate)
-            .args([
-                "-c",
-                "import sys; assert (3, 11) <= sys.version_info[:2] < (3, 14)",
-            ])
-            .env("PATH", augmented_path_env())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false)
+        probe_python_expr(
+            candidate,
+            "import sys; assert (3, 11) <= sys.version_info[:2] < (3, 14)",
+        )
     })
 }
 
 fn has_ffmpeg() -> bool {
     let path_env = augmented_path_env();
     let check = |bin: &str| {
-        Command::new(bin)
-            .arg("-version")
+        let mut cmd = Command::new(bin);
+        cmd.arg("-version")
             .env("PATH", &path_env)
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false)
+            .stderr(Stdio::null());
+        apply_no_window(&mut cmd);
+        cmd.status().map(|s| s.success()).unwrap_or(false)
     };
     check("ffmpeg") && check("ffprobe")
+}
+
+fn append_path_entries(base: &str, extras: &[String], sep: char) -> String {
+    let mut parts: Vec<String> = if base.is_empty() {
+        Vec::new()
+    } else {
+        vec![base.to_string()]
+    };
+    for extra in extras {
+        if extra.is_empty() {
+            continue;
+        }
+        if !parts
+            .iter()
+            .any(|p| p.split(sep).any(|seg| seg.eq_ignore_ascii_case(extra)))
+        {
+            parts.push(extra.clone());
+        }
+    }
+    parts.join(&sep.to_string())
 }
 
 fn augmented_path_env() -> String {
     let base = std::env::var("PATH").unwrap_or_default();
     #[cfg(target_os = "macos")]
     {
-        let extras = ["/opt/homebrew/bin", "/usr/local/bin"];
-        let mut parts: Vec<String> = if base.is_empty() {
-            Vec::new()
-        } else {
-            vec![base]
-        };
-        for extra in extras {
-            if !parts.iter().any(|p| p.split(':').any(|seg| seg == extra)) {
-                parts.push(extra.to_string());
-            }
-        }
-        parts.join(":")
+        let extras = vec![
+            "/opt/homebrew/bin".to_string(),
+            "/usr/local/bin".to_string(),
+            "/Library/Frameworks/Python.framework/Versions/3.12/bin".to_string(),
+        ];
+        append_path_entries(&base, &extras, ':')
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
     {
-        base
+        let mut extras = vec![
+            r"C:\ProgramData\chocolatey\bin".to_string(),
+            r"C:\ffmpeg\bin".to_string(),
+        ];
+        if let Ok(local_app) = std::env::var("LOCALAPPDATA") {
+            extras.push(format!(r"{local_app}\Microsoft\WinGet\Links"));
+            extras.push(format!(r"{local_app}\Programs\Ollama"));
+        }
+        if let Ok(profile) = std::env::var("USERPROFILE") {
+            extras.push(format!(r"{profile}\scoop\shims"));
+        }
+        append_path_entries(&base, &extras, ';')
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let mut extras = vec!["/usr/local/bin".to_string()];
+        if let Ok(home) = std::env::var("HOME") {
+            extras.push(format!("{home}/.local/bin"));
+        }
+        append_path_entries(&base, &extras, ':')
+    }
+}
+
+fn python_install_hint() -> &'static str {
+    #[cfg(target_os = "windows")]
+    {
+        "Python 3.11–3.13 was not found. Install Python 3.12 via `winget install Python.Python.3.12` (or from python.org) and try again."
+    }
+    #[cfg(target_os = "macos")]
+    {
+        "Python 3.11–3.13 was not found. Install Python 3.12 via `brew install python@3.12` (or from python.org) and try again."
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        "Python 3.11–3.13 was not found. Install Python 3.12 and venv (e.g. `sudo apt install python3.12 python3.12-venv`) and try again."
     }
 }
 
@@ -391,38 +596,60 @@ fn spawn_uvicorn(
     engine_dir: &Path,
     storage_dir: &Path,
     models_dir: &Path,
+    log_path: &Path,
     port: u16,
 ) -> Result<Child, String> {
     let db_path = storage_dir.join("jobs.sqlite3");
-    Command::new(python_path)
-        .args([
-            "-m",
-            "uvicorn",
-            "app.main:app",
-            "--host",
-            "127.0.0.1",
-            "--port",
-            &port.to_string(),
-            "--log-level",
-            "warning",
-        ])
-        .current_dir(engine_dir)
-        .env("PATH", augmented_path_env())
-        .env("TRACKS_STORAGE_DIR", storage_dir)
-        .env("TRACKS_DB_PATH", db_path)
-        .env("TRACKS_MODELS_DIR", models_dir)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|e| format!("Failed to launch Track Extraction engine: {e}"))
+    let stderr_stdio = OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .open(log_path)
+        .map(Stdio::from)
+        .unwrap_or_else(|_| Stdio::null());
+
+    let mut cmd = Command::new(python_path);
+    cmd.args([
+        "-m",
+        "uvicorn",
+        "app.main:app",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        &port.to_string(),
+        "--log-level",
+        "warning",
+    ])
+    .current_dir(engine_dir)
+    .env("PATH", augmented_path_env())
+    .env("TRACKS_STORAGE_DIR", storage_dir)
+    .env("TRACKS_DB_PATH", db_path)
+    .env("TRACKS_MODELS_DIR", models_dir)
+    .stdout(Stdio::null())
+    .stderr(stderr_stdio);
+    apply_no_window(&mut cmd);
+    cmd.spawn()
+        .map_err(|e| format!("Failed to launch local Python engine: {e}"))
 }
 
-fn wait_for_port_ready(child: &mut Child, port: u16) -> Result<(), String> {
+fn read_last_log_line(log_path: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(log_path).ok()?;
+    text.lines()
+        .rev()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .map(str::to_string)
+}
+
+fn wait_for_port_ready(child: &mut Child, port: u16, log_path: &Path) -> Result<(), String> {
     let deadline = Instant::now() + Duration::from_secs(STARTUP_TIMEOUT_SECS);
     while Instant::now() < deadline {
         if let Ok(Some(exit)) = child.try_wait() {
+            let detail = read_last_log_line(log_path)
+                .map(|line| format!(" — {line}"))
+                .unwrap_or_default();
             return Err(format!(
-                "Track Extraction engine exited during startup (status: {exit})."
+                "Local Python engine exited during startup (status: {exit}){detail}"
             ));
         }
         if TcpStream::connect_timeout(
@@ -435,7 +662,42 @@ fn wait_for_port_ready(child: &mut Child, port: u16) -> Result<(), String> {
         }
         std::thread::sleep(Duration::from_millis(STARTUP_POLL_MS));
     }
-    Err("Track Extraction engine timed out waiting to listen on localhost.".to_string())
+    let detail = read_last_log_line(log_path)
+        .map(|line| format!(" ({line})"))
+        .unwrap_or_default();
+    Err(format!(
+        "Local Python engine timed out waiting to listen on localhost{detail}."
+    ))
+}
+
+fn ensure_venv_created(app: &AppHandle, storage: &DesktopStorage) -> Result<PathBuf, String> {
+    let venv_dir = storage.tracks_venv_dir();
+    let venv_python = venv_python_path(&venv_dir);
+
+    if !venv_python.is_file() {
+        let base_python = find_base_python().ok_or_else(|| python_install_hint().to_string())?;
+        let _ = app.emit(
+            "tracks:setup-log",
+            format!("Creating local Python environment in {}...", venv_dir.display()),
+        );
+        let parent_dir = venv_dir.parent().unwrap_or(venv_dir.as_path());
+        if let Err(err) = run_checked_step(
+            &base_python,
+            &["-m", "venv", &venv_dir.to_string_lossy()],
+            parent_dir,
+            "Creating virtual environment failed",
+        ) {
+            #[cfg(all(unix, not(target_os = "macos")))]
+            if err.contains("ensurepip") || err.contains("venv") {
+                return Err(format!(
+                    "{err}. On Debian/Ubuntu, install `python3-venv` (e.g. `sudo apt install python3-venv`) and try again."
+                ));
+            }
+            return Err(err);
+        }
+    }
+
+    Ok(venv_python)
 }
 
 fn run_venv_setup(
@@ -444,40 +706,37 @@ fn run_venv_setup(
     engine_dir: &Path,
 ) -> Result<(), String> {
     let venv_dir = storage.tracks_venv_dir();
-    let venv_python = venv_python_path(&venv_dir);
-
-    if !venv_python.is_file() {
-        let base_python = find_base_python().ok_or_else(|| {
-            "Python 3.11–3.13 was not found on this machine. Install Python 3.12 (e.g. `brew install python@3.12`) and try again.".to_string()
-        })?;
-        let _ = app.emit(
-            "tracks:setup-log",
-            format!("Creating local Python environment in {}...", venv_dir.display()),
-        );
-        run_checked_step(
-            &base_python,
-            &["-m", "venv", &venv_dir.to_string_lossy()],
-            engine_dir,
-            "Creating virtual environment failed",
-        )?;
-    }
+    let venv_python = ensure_venv_created(app, storage)?;
 
     let _ = app.emit(
         "tracks:setup-log",
-        "Installing FastAPI, HT-Demucs, BS-RoFormer, Beat This! (final0), and DSP dependencies...",
+        "Installing FastAPI, HT-Demucs, BS-RoFormer, Beat This!, Whisper, and DSP dependencies...",
     );
     run_checked_step(
         &venv_python,
         &["-m", "pip", "install", "--upgrade", "pip"],
-        engine_dir,
+        &venv_dir,
         "Upgrading pip failed",
     )?;
-    run_checked_step(
-        &venv_python,
-        &["-m", "pip", "install", "."],
-        engine_dir,
-        "Installing Track Extraction dependencies failed",
-    )?;
+
+    // Prefer installing from requirements.txt so read-only app bundles never receive *.egg-info writes
+    let req_file = engine_dir.join("requirements.txt");
+    if req_file.is_file() {
+        let req_str = req_file.to_string_lossy().to_string();
+        run_checked_step(
+            &venv_python,
+            &["-m", "pip", "install", "-r", &req_str],
+            &venv_dir,
+            "Installing Track Extraction dependencies failed",
+        )?;
+    } else {
+        run_checked_step(
+            &venv_python,
+            &["-m", "pip", "install", "."],
+            engine_dir,
+            "Installing Track Extraction dependencies failed",
+        )?;
+    }
 
     let _ = app.emit("tracks:setup-log", "Extraction engine ready — starting service...");
     Ok(())
@@ -489,16 +748,23 @@ fn run_checked_step(
     cwd: &Path,
     error_prefix: &str,
 ) -> Result<(), String> {
-    let output = Command::new(bin)
-        .args(args)
+    let mut cmd = Command::new(bin);
+    cmd.args(args)
         .current_dir(cwd)
-        .env("PATH", augmented_path_env())
+        .env("PATH", augmented_path_env());
+    apply_no_window(&mut cmd);
+
+    let output = cmd
         .output()
         .map_err(|e| format!("{error_prefix}: {e}"))?;
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
-        let detail = stderr.lines().last().unwrap_or("unknown error");
+        let detail = stderr
+            .lines()
+            .rev()
+            .find(|l| !l.trim().is_empty())
+            .unwrap_or("unknown error");
         return Err(format!("{error_prefix}: {detail}"));
     }
     Ok(())
@@ -522,5 +788,15 @@ mod tests {
         assert!(rendered.ends_with("Scripts\\python.exe"));
         #[cfg(not(target_os = "windows"))]
         assert!(rendered.ends_with("bin/python"));
+    }
+
+    #[test]
+    fn deduplicates_augmented_path_entries() {
+        let out = append_path_entries(
+            "/usr/bin:/opt/homebrew/bin",
+            &["/opt/homebrew/bin".to_string(), "/usr/local/bin".to_string()],
+            ':',
+        );
+        assert_eq!(out, "/usr/bin:/opt/homebrew/bin:/usr/local/bin");
     }
 }
