@@ -6,6 +6,7 @@ import {
   useState,
   type CSSProperties,
   type KeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
 } from 'react';
 import {
@@ -250,6 +251,7 @@ export function TabBuilderCanvas({
 }: TabBuilderCanvasProps) {
   const stringLabels = getTuningStringLabels(tuning);
   const surfaceRef = useRef<HTMLDivElement | null>(null);
+  const lastPointerUpAtRef = useRef(0);
   const [isDragging, setIsDragging] = useState(false);
 
   const dragRef = useRef<{
@@ -286,7 +288,7 @@ export function TabBuilderCanvas({
     (e: ReactPointerEvent<HTMLButtonElement>, cell: TabCursor) => {
       if (e.button !== 0 || e.ctrlKey) return;
       e.preventDefault();
-      surfaceRef.current?.focus();
+      surfaceRef.current?.focus({ preventScroll: true });
 
       // Snapshot all measure staff bounding boxes ONCE at drag start (zero layout reads during move)
       const boxes: CachedBarBox[] = [];
@@ -377,6 +379,7 @@ export function TabBuilderCanvas({
         } else {
           onSelectCellRef.current(d.anchor, shiftHeld);
         }
+        lastPointerUpAtRef.current = performance.now();
       };
 
       window.addEventListener('pointermove', onWindowMove, { passive: true });
@@ -385,6 +388,12 @@ export function TabBuilderCanvas({
     },
     [],
   );
+
+  const handleCellClick = useCallback((e: ReactMouseEvent<HTMLButtonElement>, cell: TabCursor) => {
+    surfaceRef.current?.focus({ preventScroll: true });
+    if (performance.now() - lastPointerUpAtRef.current < 80) return;
+    onSelectCellRef.current(cell, e.shiftKey);
+  }, []);
 
   const systems: TabBar[][] = [];
   for (let i = 0; i < bars.length; i += barsPerSystem) {
@@ -615,6 +624,13 @@ export function TabBuilderCanvas({
                                     .join(' ')}
                                   onPointerDown={(e) =>
                                     handleCellPointerDown(e, {
+                                      barIndex: bar.index,
+                                      stepInBar: col.stepInBar,
+                                      stringIndex: sIdx,
+                                    })
+                                  }
+                                  onClick={(e) =>
+                                    handleCellClick(e, {
                                       barIndex: bar.index,
                                       stepInBar: col.stepInBar,
                                       stringIndex: sIdx,

@@ -18,6 +18,7 @@ import {
 import { usePractice } from '../../state/store';
 import { useTabLibrary } from '../../state/tabLibraryDb';
 import { Button, ModalDialog } from '../ui/Primitives';
+import { showAppToast } from '../ui/AppToast';
 import { TabTuningControl } from '../tabs/TabTuningControl';
 import { TabBuilderEditor } from '../tabBuilder/TabBuilderEditor';
 import styles from './BlockEditorModal.module.css';
@@ -82,19 +83,16 @@ export function BlockEditorModal({ block, onClose, onSave }: BlockEditorModalPro
     initializeBlockBars(block, resolveInitialBlockTuning(block, data.guitarTuning)),
   );
   const [linkedTabId, setLinkedTabId] = useState<string>(block?.tabId ?? '');
-  const [savedToast, setSavedToast] = useState<string | null>(null);
 
   if (!block) return null;
 
   const handleChangeTabTuning = (nextTuning: GuitarTuningConfig) => {
     setTabTuning(nextTuning);
     setTabBars((prev) => recomputeBarsMidiForTuning(prev, nextTuning));
-    if (savedToast) setSavedToast(null);
   };
 
   const handleLoadFromLibrary = (tabId: string) => {
     setLinkedTabId(tabId);
-    setSavedToast(null);
     if (!tabId) return;
     const found = library.tabs.find((t) => t.id === tabId);
     if (!found) return;
@@ -123,7 +121,7 @@ export function BlockEditorModal({ block, onClose, onSave }: BlockEditorModalPro
       updatedAt: now,
     });
     setLinkedTabId(docId);
-    setSavedToast('Saved to My Tabs library');
+    showAppToast({ tone: 'success', message: 'Saved to My Tabs library' });
   };
 
   const handleSubmit = () => {
@@ -165,7 +163,8 @@ export function BlockEditorModal({ block, onClose, onSave }: BlockEditorModalPro
     if (!t) return '';
     const crumbs = getFolderBreadcrumbs(library.folders, t.folderId);
     const prefix = crumbs.length > 0 ? `${crumbs.map((f) => f.name).join(' / ')} / ` : '';
-    return `${prefix}${t.title} (${t.bars.length} bars · ${t.bpm} BPM)`;
+    const barLabel = t.bars.length === 1 ? 'bar' : 'bars';
+    return `${prefix}${t.title} (${t.bars.length} ${barLabel} · ${t.bpm} BPM)`;
   };
 
   return (
@@ -234,48 +233,55 @@ export function BlockEditorModal({ block, onClose, onSave }: BlockEditorModalPro
         </label>
       </div>
 
-      {mode === 'caged-stepper' && (
-        <div className={styles.cagedBox}>
-          <div className={styles.gridTwo}>
-            <label className={styles.field}>
-              <span>Key</span>
-              <select value={keyIndex} onChange={(e) => setKeyIndex(Number(e.target.value))}>
-                {NOTES.map((n, idx) => (
-                  <option key={n} value={idx}>
-                    {n}
-                  </option>
-                ))}
-              </select>
-            </label>
+      <fieldset
+        className={`${styles.cagedBox} ${mode !== 'caged-stepper' ? styles.cagedBoxDisabled : ''}`}
+        disabled={mode !== 'caged-stepper'}
+      >
+        <div className={styles.cagedHeaderRow}>
+          <span className={styles.cagedHeading}>CAGED 5-Shape Fretboard Options</span>
+          <span className={styles.cagedModeTag}>
+            {mode === 'caged-stepper' ? 'Active' : 'Switch Practice Mode to CAGED Stepper to enable'}
+          </span>
+        </div>
+        <div className={styles.cagedCompactRow}>
+          <label className={styles.cagedInlineField}>
+            <span>Key</span>
+            <select value={keyIndex} onChange={(e) => setKeyIndex(Number(e.target.value))}>
+              {NOTES.map((n, idx) => (
+                <option key={n} value={idx}>
+                  {n}
+                </option>
+              ))}
+            </select>
+          </label>
 
-            <label className={styles.field}>
-              <span>Scale</span>
-              <select value={scaleType} onChange={(e) => setScaleType(e.target.value as ScaleType)}>
-                {(Object.keys(SCALE_DEFINITIONS) as ScaleType[]).map((key) => (
-                  <option key={key} value={key}>
-                    {SCALE_DEFINITIONS[key].label}
-                  </option>
-                ))}
-              </select>
-            </label>
-          </div>
+          <label className={styles.cagedInlineField}>
+            <span>Scale</span>
+            <select value={scaleType} onChange={(e) => setScaleType(e.target.value as ScaleType)}>
+              {(Object.keys(SCALE_DEFINITIONS) as ScaleType[]).map((key) => (
+                <option key={key} value={key}>
+                  {SCALE_DEFINITIONS[key].label}
+                </option>
+              ))}
+            </select>
+          </label>
 
           <div className={styles.checkRow}>
             <label className={styles.checkLabel}>
               <input type="checkbox" checked={showPentatonic} onChange={(e) => setShowPentatonic(e.target.checked)} />
-              Highlight Pentatonic
+              Pentatonic
             </label>
             <label className={styles.checkLabel}>
               <input type="checkbox" checked={showChord} onChange={(e) => setShowChord(e.target.checked)} />
-              Highlight Triads
+              Triads
             </label>
             <label className={styles.checkLabel}>
               <input type="checkbox" checked={showBluesNote} onChange={(e) => setShowBluesNote(e.target.checked)} />
-              Show b5 Blue Note
+              b5 Blue Note
             </label>
           </div>
         </div>
-      )}
+      </fieldset>
 
       <label className={styles.field}>
         <span>Coaching Cues (one per line)</span>
@@ -363,7 +369,6 @@ export function BlockEditorModal({ block, onClose, onSave }: BlockEditorModalPro
                 onClick={() => {
                   setTabBars([createEmptyBar(0, 4, 16), createEmptyBar(1, 4, 16)]);
                   setLinkedTabId('');
-                  setSavedToast(null);
                 }}
               >
                 Clear
@@ -372,12 +377,6 @@ export function BlockEditorModal({ block, onClose, onSave }: BlockEditorModalPro
           </div>
         </div>
 
-        {savedToast && (
-          <div className={styles.savedNotice} role="status">
-            {savedToast}
-          </div>
-        )}
-
         <TabBuilderEditor
           bars={tabBars}
           bpm={defaultBpm}
@@ -385,7 +384,6 @@ export function BlockEditorModal({ block, onClose, onSave }: BlockEditorModalPro
           compact
           onChangeBars={(next) => {
             setTabBars(next);
-            if (savedToast) setSavedToast(null);
           }}
           onChangeBpm={setDefaultBpm}
         />

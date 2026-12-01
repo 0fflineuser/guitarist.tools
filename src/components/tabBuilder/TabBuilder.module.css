@@ -132,10 +132,8 @@
 
   .measureBarRow {
     display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--space-2);
+    flex-direction: column;
+    gap: 0.4rem;
     padding-block-start: var(--space-2);
     border-block-start: 1px solid var(--border-subtle);
   }
@@ -709,9 +707,18 @@
 
   .statusPills {
     display: flex;
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
     align-items: center;
     gap: var(--space-2);
+    block-size: 2.3rem;
+    min-block-size: 2.3rem;
+    overflow-x: auto;
+  }
+
+  .statusIdleHint {
+    font-size: var(--text-2xs);
+    color: var(--text-muted);
+    white-space: nowrap;
   }
 
   .loopPill {

@@ -208,7 +208,7 @@ export function CagedStepper({ config, autoListen = false, onAllShapesCompleted 
               <Badge tone={pitch.noteName ? (liveIsWrong ? 'danger' : 'success') : 'neutral'}>
                 {pitch.noteName
                   ? `Playing ${pitch.noteName} (${pitch.frequency.toFixed(1)} Hz) · ${liveIsWrong ? 'Outside Shape' : 'In Shape ✓'}`
-                  : 'Play a note on your guitar…'}
+                  : 'Listening…'}
               </Badge>
               <Badge tone={playedCanonical.size >= targetMidiSet.size ? 'success' : 'accent'}>
                 {playedCanonical.size}/{targetMidiSet.size} notes hit

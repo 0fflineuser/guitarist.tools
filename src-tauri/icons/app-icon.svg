@@ -1,11 +1,11 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none">
   <defs>
-    <linearGradient id="tileBg" x1="512" y1="42" x2="512" y2="982" gradientUnits="userSpaceOnUse">
+    <linearGradient id="tileBg" x1="512" y1="0" x2="512" y2="1024" gradientUnits="userSpaceOnUse">
       <stop offset="0%" stop-color="#17171f" />
       <stop offset="55%" stop-color="#0d0d12" />
       <stop offset="100%" stop-color="#070709" />
     </linearGradient>
-    <radialGradient id="topSheen" cx="512" cy="140" r="560" gradientUnits="userSpaceOnUse">
+    <radialGradient id="topSheen" cx="512" cy="120" r="620" gradientUnits="userSpaceOnUse">
       <stop offset="0%" stop-color="#ffffff" stop-opacity="0.08" />
       <stop offset="100%" stop-color="#ffffff" stop-opacity="0" />
     </radialGradient>
@@ -21,17 +21,11 @@
       <stop offset="0%" stop-color="#a5adff" />
       <stop offset="100%" stop-color="#6673ff" />
     </linearGradient>
-    <linearGradient id="rimStroke" x1="512" y1="42" x2="512" y2="982" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.22" />
-      <stop offset="50%" stop-color="#ffffff" stop-opacity="0.08" />
-      <stop offset="100%" stop-color="#ffffff" stop-opacity="0.04" />
-    </linearGradient>
   </defs>
 
-  <!-- Minimalist obsidian squircle tile -->
-  <rect x="42" y="42" width="940" height="940" rx="216" fill="url(#tileBg)" />
-  <rect x="42" y="42" width="940" height="940" rx="216" fill="url(#topSheen)" />
-  <rect x="46" y="46" width="932" height="932" rx="212" stroke="url(#rimStroke)" stroke-width="8" />
+  <!-- Full-bleed obsidian canvas so macOS/iOS/PWA apply native squircle masking with zero outer outline -->
+  <rect x="0" y="0" width="1024" height="1024" fill="url(#tileBg)" />
+  <rect x="0" y="0" width="1024" height="1024" fill="url(#topSheen)" />
 
   <!-- Clean geometric guitar pick silhouette -->
   <path

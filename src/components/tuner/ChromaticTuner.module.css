@@ -38,6 +38,9 @@
     padding-inline: var(--space-3);
     font-size: var(--text-xs);
     max-inline-size: 14rem;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .errorBanner {

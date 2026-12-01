@@ -91,9 +91,27 @@ def _sanitize_sorted_times(times: Sequence[float], duration_seconds: float) -> l
         for t in times
         if np.isfinite(t) and 0.0 <= float(t) <= max(duration_seconds + 0.05, 0.0)
     )
-    deduped: list[float] = []
-    for timestamp in valid:
-        if not deduped or timestamp - deduped[-1] >= MIN_BEAT_INTERVAL_SEC:
+    if len(valid) < 3:
+        deduped: list[float] = []
+        for timestamp in valid:
+            if not deduped or timestamp - deduped[-1] >= MIN_BEAT_INTERVAL_SEC:
+                deduped.append(timestamp)
+        return deduped
+
+    raw_diffs = np.diff(np.asarray(valid, dtype=np.float64))
+    plausible = raw_diffs[(raw_diffs >= 0.2) & (raw_diffs <= 2.0)]
+    median_interval = float(np.median(plausible)) if len(plausible) > 0 else 0.5
+    min_interval = max(0.18, median_interval * 0.56)
+    max_leading_gap = max(1.8, median_interval * 3.5)
+
+    start_idx = 0
+    for idx in range(min(4, len(valid) - 2)):
+        if valid[idx + 1] - valid[idx] > max_leading_gap:
+            start_idx = idx + 1
+
+    deduped = [valid[start_idx]]
+    for timestamp in valid[start_idx + 1 :]:
+        if timestamp - deduped[-1] >= min_interval:
             deduped.append(timestamp)
     return deduped
 

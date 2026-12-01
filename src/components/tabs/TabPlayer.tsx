@@ -26,7 +26,7 @@ import {
 import { getRuntimeCapabilities } from '../../audio/runtimeCapabilities';
 import { useLivePitch } from '../../state/useLivePitch';
 import { usePractice } from '../../state/store';
-import { Badge, Button, Card } from '../ui/Primitives';
+import { Badge, Button, Card, ModalDialog } from '../ui/Primitives';
 import { RigPresetPicker } from '../rig/RigPresetPicker';
 import { MetronomePopoverControl } from './MetronomePopoverControl';
 import { PedalboardModal } from './PedalboardModal';
@@ -381,12 +381,15 @@ export function TabPlayer({
             <button
               type="button"
               className={`${styles.toolBtn} ${styles.toolBtnGhost} ${isEditingAscii ? styles.toolBtnActive : ''}`}
-              onClick={() => setIsEditingAscii((v) => !v)}
+              onClick={() => {
+                setAsciiDraft(track.rawAscii);
+                setIsEditingAscii(true);
+              }}
             >
               <span className="material-symbols-outlined" aria-hidden="true">
                 edit_note
               </span>
-              <span>{isEditingAscii ? 'Close Editor' : 'Edit Tab'}</span>
+              <span>Edit Tab</span>
             </button>
           </div>
         </div>
@@ -457,36 +460,25 @@ export function TabPlayer({
                 aria-label="Guitar playback volume"
               />
             </div>
-            {loopEnabled && (
-              <p className={styles.loopHint}>
-                {loopRange
-                  ? `Looping Bar ${loopRange.startBar + 1}.${loopRange.startStep + 1} → Bar ${loopRange.endBar + 1}.${loopRange.endStep + 1} · Click to move cursor (before for lead-in), or drag to change.`
-                  : 'Loop active — drag across notes to set loop, or click anywhere to move cursor.'}
-              </p>
-            )}
+            <p
+              className={`${styles.loopHint} ${loopEnabled ? styles.loopHintActive : ''}`}
+              title={
+                loopEnabled
+                  ? loopRange
+                    ? `Looping Bar ${loopRange.startBar + 1}.${loopRange.startStep + 1} → Bar ${loopRange.endBar + 1}.${loopRange.endStep + 1} · Click to move cursor (before for lead-in), or drag to change.`
+                    : 'Loop active — drag across notes to set loop, or click anywhere to move cursor.'
+                  : 'Click any beat to seek, or enable Loop to drag-select a bar range.'
+              }
+            >
+              {loopEnabled
+                ? loopRange
+                  ? `Looping Bar ${loopRange.startBar + 1}.${loopRange.startStep + 1} → Bar ${loopRange.endBar + 1}.${loopRange.endStep + 1} · Drag to adjust.`
+                  : 'Loop active — drag across notes to set loop range.'
+                : 'Click any beat to seek, or enable Loop to drag-select a range.'}
+            </p>
           </div>
         </div>
       </Card>
-
-      {isEditingAscii && (
-        <Card className={styles.editorCard}>
-          <div className={styles.editorHead}>
-            <h3>Edit ASCII Tab ({track.name})</h3>
-            <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 'var(--space-2)' }}>
-              <TabTuningControl value={trackTuning} onChange={handleChangeTuning} showLabel />
-              <Button variant="primary" size="sm" icon="save" onClick={handleSaveAscii}>
-                Apply &amp; Re-Parse
-              </Button>
-            </div>
-          </div>
-          <textarea
-            rows={10}
-            className={`${styles.asciiTextarea} mono-tabular`}
-            value={asciiDraft}
-            onChange={(e) => setAsciiDraft(e.target.value)}
-          />
-        </Card>
-      )}
 
       <Card className={styles.scoreCard}>
         <TabSheetView
@@ -502,6 +494,37 @@ export function TabPlayer({
           onJumpToPos={handleJumpToPos}
         />
       </Card>
+
+      <ModalDialog
+        open={isEditingAscii}
+        size="xl"
+        title={`Edit ASCII Tab — ${track.name}`}
+        onClose={() => setIsEditingAscii(false)}
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setIsEditingAscii(false)}>
+              Cancel
+            </Button>
+            <Button variant="primary" icon="save" onClick={handleSaveAscii}>
+              Apply &amp; Re-Parse
+            </Button>
+          </>
+        }
+      >
+        <div className={styles.editorHead}>
+          <span className={styles.emptyMsg}>
+            Edit raw ASCII tablature directly or adjust tuning before re-parsing.
+          </span>
+          <TabTuningControl value={trackTuning} onChange={handleChangeTuning} showLabel />
+        </div>
+        <textarea
+          rows={12}
+          className={`${styles.asciiTextarea} mono-tabular`}
+          value={asciiDraft}
+          onChange={(e) => setAsciiDraft(e.target.value)}
+          aria-label={`ASCII tablature for ${track.name}`}
+        />
+      </ModalDialog>
       <PedalboardModal
         open={pedalboardOpen}
         board={data.pedalboard}

@@ -143,7 +143,19 @@ export function resolvePlayStartPos(
 interface ActiveVoiceHandle {
   env: GainNode;
   src: AudioBufferSourceNode;
+  startTime: number;
   extraNodes?: AudioNode[];
+}
+
+function fadeOutGainSmoothly(param: AudioParam, now: number, fadeSec: number): void {
+  const paramWithHold = param as AudioParam & { cancelAndHoldAtTime?: (t: number) => AudioParam };
+  if (typeof paramWithHold.cancelAndHoldAtTime === 'function') {
+    paramWithHold.cancelAndHoldAtTime(now);
+  } else {
+    param.cancelScheduledValues(now);
+    param.setValueAtTime(param.value, now);
+  }
+  param.linearRampToValueAtTime(0, now + Math.max(0.003, fadeSec));
 }
 
 /**
@@ -157,6 +169,7 @@ export class TabPlaybackEngine {
   private sampleBank: GuitarDiSampleBank | null = null;
   private pluckCache = new Map<string, AudioBuffer>();
   private activeStringVoices = new Map<number, ActiveVoiceHandle[]>();
+  private liveVoices = new Set<ActiveVoiceHandle>();
   private pickStrokeCount = 0;
   private lastBoardSig = '';
 
@@ -263,6 +276,7 @@ export class TabPlaybackEngine {
       this.curStep = Math.max(0, Math.min(maxStep, startPos.step));
       this.loopIteration = 0;
       this.isPlaying = true;
+      this.chain?.setOutputGate(true, 0.008);
       const t0 = this.ctx.currentTime + 0.05;
       const countInTotal = this.metronome.enabled ? this.metronome.countInBeats : 0;
 
@@ -314,22 +328,30 @@ export class TabPlaybackEngine {
     }
     this.uiTimers.forEach((id) => window.clearTimeout(id));
     this.uiTimers.clear();
+    // Smoothly fade the pedalboard output gate before choking voices so NAM / reverb tails never pop
+    this.chain?.setOutputGate(false, 0.018);
     this.chokeAllStrings();
   }
 
   private chokeAllStrings(): void {
     const now = this.ctx?.currentTime ?? 0;
-    for (const voices of this.activeStringVoices.values()) {
-      for (const voice of voices) {
-        try {
+    for (const voice of this.liveVoices) {
+      try {
+        if (voice.startTime > now + 0.002) {
+          // Future lookahead note that hasn't started yet: silence and cancel cleanly before onset
           voice.env.gain.cancelScheduledValues(now);
-          voice.env.gain.setTargetAtTime(0.0001, now, 0.004);
+          voice.env.gain.setValueAtTime(0, now);
+          voice.src.stop(now);
+          voice.env.disconnect();
+        } else {
+          fadeOutGainSmoothly(voice.env.gain, now, 0.014);
           voice.src.stop(now + 0.02);
-        } catch {
-          // Ignore already-stopped source
         }
+      } catch {
+        // Ignore already-stopped source
       }
     }
+    this.liveVoices.clear();
     this.activeStringVoices.clear();
   }
 
@@ -346,7 +368,8 @@ export class TabPlaybackEngine {
     void (async () => {
       if (this.ctx?.state === 'suspended') await this.ctx.resume();
       await Promise.all([this.chain?.waitUntilReady(), this.sampleBank?.preload()]);
-      if (!this.ctx) return;
+      if (!this.ctx || !this.chain) return;
+      this.chain.setOutputGate(true, 0.006);
       this.pluckMidi(note.midiNote, this.ctx.currentTime + 0.015, 1.15, note.technique);
     })();
   }
@@ -358,7 +381,8 @@ export class TabPlaybackEngine {
     void (async () => {
       if (this.ctx?.state === 'suspended') await this.ctx.resume();
       await Promise.all([this.chain?.waitUntilReady(), this.sampleBank?.preload()]);
-      if (!this.ctx) return;
+      if (!this.ctx || !this.chain) return;
+      this.chain.setOutputGate(true, 0.006);
       const t0 = this.ctx.currentTime + 0.02;
       const emStrings = [40, 47, 52, 55, 59, 64]; // E2, B2, E3, G3, B3, E4
       emStrings.forEach((midi, idx) => {
@@ -374,7 +398,8 @@ export class TabPlaybackEngine {
     void (async () => {
       if (this.ctx?.state === 'suspended') await this.ctx.resume();
       await Promise.all([this.chain?.waitUntilReady(), this.sampleBank?.preload()]);
-      if (!this.ctx) return;
+      if (!this.ctx || !this.chain) return;
+      this.chain.setOutputGate(true, 0.006);
       const t0 = this.ctx.currentTime + 0.02;
       const step = 0.125;
       const events: Array<{ at: number; notes: Array<{ midi: number; str: number }>; dur: number; pm?: boolean }> = [
@@ -647,8 +672,7 @@ export class TabPlaybackEngine {
       if (prevVoices) {
         for (const prev of prevVoices) {
           try {
-            prev.env.gain.cancelScheduledValues(time);
-            prev.env.gain.setTargetAtTime(0.0001, time, 0.0025);
+            fadeOutGainSmoothly(prev.env.gain, time, 0.009);
             prev.src.stop(time + 0.015);
           } catch {
             // Ignore already-stopped voice
@@ -755,10 +779,12 @@ export class TabPlaybackEngine {
     const releaseStart = Math.max(time + 0.025, time + holdDur - releaseDur);
 
     const env = this.ctx.createGain();
-    env.gain.setValueAtTime(0.0005, time);
-    env.gain.linearRampToValueAtTime(gainLevel, time + (isLegato ? 0.008 : 0.0018));
+    env.gain.setValueAtTime(0, this.ctx.currentTime);
+    env.gain.setValueAtTime(0, time);
+    env.gain.linearRampToValueAtTime(gainLevel, time + (isLegato ? 0.008 : 0.002));
     env.gain.setValueAtTime(gainLevel, releaseStart);
     env.gain.exponentialRampToValueAtTime(0.0005, time + holdDur + 0.018);
+    env.gain.linearRampToValueAtTime(0, time + holdDur + 0.026);
 
     const extraNodes: AudioNode[] = [];
     let tail: AudioNode = src;
@@ -822,7 +848,13 @@ export class TabPlaybackEngine {
       );
     }
 
-    return { env, src, extraNodes };
+    const handle: ActiveVoiceHandle = { env, src, startTime: time, extraNodes };
+    this.liveVoices.add(handle);
+    src.addEventListener('ended', () => {
+      this.liveVoices.delete(handle);
+    });
+
+    return handle;
   }
 
   private triggerAuxDiNoise(
@@ -835,16 +867,24 @@ export class TabPlaybackEngine {
     const src = this.ctx.createBufferSource();
     src.buffer = buffer;
     const g = this.ctx.createGain();
-    g.gain.setValueAtTime(gainAmt, time);
+    g.gain.setValueAtTime(0, time);
+    g.gain.linearRampToValueAtTime(gainAmt, time + 0.002);
     src.connect(g);
+    const extraNodes: AudioNode[] = [];
     if (pan !== 0 && typeof this.ctx.createStereoPanner === 'function') {
       const p = this.ctx.createStereoPanner();
       p.pan.value = pan;
       g.connect(p);
       p.connect(this.chain.input);
+      extraNodes.push(p);
     } else {
       g.connect(this.chain.input);
     }
+    const handle: ActiveVoiceHandle = { env: g, src, startTime: time, extraNodes };
+    this.liveVoices.add(handle);
+    src.addEventListener('ended', () => {
+      this.liveVoices.delete(handle);
+    });
     src.start(time);
   }
 

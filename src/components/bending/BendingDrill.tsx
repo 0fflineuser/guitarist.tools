@@ -221,11 +221,6 @@ export function BendingDrill() {
           ? `Tends Flat (${avgSignedError.toFixed(1)}¢)`
           : `Tends Sharp (+${avgSignedError.toFixed(1)}¢)`;
 
-  const visibleIntervals =
-    mode === 'unison' ? BEND_INTERVALS.filter((b) => b.supportedInUnison) : BEND_INTERVALS;
-  const visibleStrings =
-    mode === 'unison' ? STRING_FILTERS.filter((s) => s.unisonAllowed) : STRING_FILTERS;
-
   const { inputShortLabel } = getRuntimeCapabilities();
   const statusText = !listenEnabled
     ? `Click Listen to connect ${inputShortLabel}`
@@ -311,18 +306,23 @@ export function BendingDrill() {
 
         <div className={styles.filterRow}>
           <div className={styles.chipCluster} role="group" aria-label="Bend distance">
-            {visibleIntervals.map((spec) => (
-              <button
-                key={spec.id}
-                type="button"
-                className={`${styles.chipBtn} ${intervalId === spec.id ? styles.chipBtnActive : ''}`}
-                aria-pressed={intervalId === spec.id}
-                onClick={() => handleIntervalChange(spec.id)}
-              >
-                <span>{spec.label}</span>
-                <span className={`${styles.chipSub} mono-tabular`}>+{spec.cents}¢</span>
-              </button>
-            ))}
+            {BEND_INTERVALS.map((spec) => {
+              const unavailable = mode === 'unison' && !spec.supportedInUnison;
+              return (
+                <button
+                  key={spec.id}
+                  type="button"
+                  disabled={unavailable}
+                  title={unavailable ? 'Not available in Unison Bend mode' : undefined}
+                  className={`${styles.chipBtn} ${intervalId === spec.id ? styles.chipBtnActive : ''}`}
+                  aria-pressed={intervalId === spec.id}
+                  onClick={() => handleIntervalChange(spec.id)}
+                >
+                  <span>{spec.label}</span>
+                  <span className={`${styles.chipSub} mono-tabular`}>+{spec.cents}¢</span>
+                </button>
+              );
+            })}
             <button
               type="button"
               className={`${styles.chipBtn} ${intervalId === 'mix' ? styles.chipBtnActive : ''}`}
@@ -335,7 +335,8 @@ export function BendingDrill() {
 
           <div className={styles.secondaryFilters}>
             <div className={styles.chipCluster} role="group" aria-label="Target string">
-              {visibleStrings.map((sf) => {
+              {STRING_FILTERS.map((sf) => {
+                const unavailable = mode === 'unison' && !sf.unisonAllowed;
                 const label =
                   sf.value === 'all'
                     ? sf.label
@@ -344,6 +345,8 @@ export function BendingDrill() {
                   <button
                     key={String(sf.value)}
                     type="button"
+                    disabled={unavailable}
+                    title={unavailable ? 'Not available in Unison Bend mode' : undefined}
                     className={`${styles.chipBtn} ${stringFilter === sf.value ? styles.chipBtnActive : ''}`}
                     aria-pressed={stringFilter === sf.value}
                     onClick={() => handleStringChange(sf.value)}
@@ -380,15 +383,19 @@ export function BendingDrill() {
           </div>
         </div>
 
-        {listenEnabled && (
-          <div className={styles.driverMetaRow}>
-            {pitch.driverLabel && <Badge tone="neutral">{pitch.driverLabel}</Badge>}
-            <Badge tone={pitch.noteName ? 'info' : 'neutral'}>
-              {pitch.noteName ? `Live: ${pitch.noteName} (${pitch.frequency.toFixed(1)} Hz)` : 'Waiting for guitar…'}
-            </Badge>
-            {pitch.error && <Badge tone="danger">{pitch.error}</Badge>}
-          </div>
-        )}
+        <div className={styles.driverMetaRow}>
+          {listenEnabled ? (
+            <>
+              {pitch.driverLabel && <Badge tone="neutral">{pitch.driverLabel}</Badge>}
+              <Badge tone={pitch.noteName ? 'info' : 'neutral'}>
+                {pitch.noteName ? `Live: ${pitch.noteName} (${pitch.frequency.toFixed(1)} Hz)` : 'Waiting for guitar…'}
+              </Badge>
+              {pitch.error && <Badge tone="danger">{pitch.error}</Badge>}
+            </>
+          ) : (
+            <Badge tone="neutral">Audio idle — click Start Listening to track bends</Badge>
+          )}
+        </div>
       </Card>
 
       <div className={styles.arenaGrid}>

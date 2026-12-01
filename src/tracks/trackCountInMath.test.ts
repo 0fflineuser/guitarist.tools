@@ -101,4 +101,16 @@ describe('trackCountInMath', () => {
     expect(p2Play.songTime).toBeCloseTo(11.25, 5);
     expect(p2Play.countInState).toBeNull();
   });
+
+  it('phase-locks count-in leadInOffsetSec to the song first beat so beat 1 lands cleanly after beat 4', () => {
+    const beats: EffectiveBeat[] = [
+      makeBeat(0.18, 120, 4, 0),
+      makeBeat(0.68, 120, 4, 0),
+    ];
+    const plan = buildCountInPlan(beats, 0)!;
+    expect(plan.leadInOffsetSec).toBeCloseTo(0.18, 4);
+    // Count-in clicks at 0.0, 0.5, 1.0, 1.5; song starts at 2.0 - 0.18 = 1.82 -> Beat 1 (0.18) lands at exact 2.00!
+    const songStartAt = plan.totalDurationSec - plan.leadInOffsetSec;
+    expect(songStartAt + 0.18).toBeCloseTo(plan.totalDurationSec, 5);
+  });
 });

@@ -8,6 +8,7 @@ import { TabPlaybackEngine } from '../audio/guitarSynth';
 import { usePractice } from '../state/store';
 import { RigBoardView } from '../components/rig/RigBoardView';
 import { Badge, Button, Card, ModalDialog } from '../components/ui/Primitives';
+import { showAppToast } from '../components/ui/AppToast';
 import styles from '../components/rig/RigBuilder.module.css';
 
 export default function RigBuilderPage() {
@@ -21,7 +22,6 @@ export default function RigBuilderPage() {
   const activeSavedRig = data.savedRigs.find((r) => r.id === data.activeRigId) ?? data.savedRigs[0] ?? null;
   const [rigNameDraft, setRigNameDraft] = useState(activeSavedRig?.name ?? 'My Custom Rig');
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
-  const [saveFeedback, setSaveFeedback] = useState<string | null>(null);
 
   useEffect(() => {
     const engine = new TabPlaybackEngine();
@@ -49,7 +49,6 @@ export default function RigBuilderPage() {
     selectRigPreset(rigId);
     const chosen = data.savedRigs.find((r) => r.id === rigId);
     if (chosen) setRigNameDraft(chosen.name);
-    setSaveFeedback(null);
   };
 
   const handleSaveCurrent = () => {
@@ -64,7 +63,10 @@ export default function RigBuilderPage() {
       updatedAt: new Date().toISOString(),
     };
     saveRigPreset(next);
-    setSaveFeedback(`Saved "${trimmed}" — available across Tab Builder and Tab Player.`);
+    showAppToast({
+      tone: 'success',
+      message: `Saved "${trimmed}" — available across Tab Builder and Tab Player.`,
+    });
   };
 
   const handleSaveAsNew = () => {
@@ -82,7 +84,7 @@ export default function RigBuilderPage() {
     };
     saveRigPreset(next);
     setRigNameDraft(uniqueName);
-    setSaveFeedback(`Created new rig "${uniqueName}".`);
+    showAppToast({ tone: 'success', message: `Created new rig "${uniqueName}".` });
   };
 
   const handleConfirmDelete = () => {
@@ -95,7 +97,7 @@ export default function RigBuilderPage() {
       setRigNameDraft(remaining[0].name);
     }
     setConfirmDeleteOpen(false);
-    setSaveFeedback(`Deleted rig "${deletedName}".`);
+    showAppToast({ tone: 'info', message: `Deleted rig "${deletedName}".` });
   };
 
   return (
@@ -191,20 +193,6 @@ export default function RigBuilderPage() {
             </Button>
           </div>
         </div>
-
-        {saveFeedback && (
-          <p
-            role="status"
-            style={{
-              marginBlockStart: 'var(--space-2)',
-              fontSize: 'var(--text-xs)',
-              color: 'var(--status-success)',
-              fontWeight: 500,
-            }}
-          >
-            {saveFeedback}
-          </p>
-        )}
       </Card>
 
       <RigBoardView

@@ -9,6 +9,7 @@ import { loadTabLibrary, saveTabLibrary } from '../state/tabLibraryDb';
 import { usePractice } from '../state/store';
 import { useTheme } from '../state/useTheme';
 import { Badge, Button, Card, ModalDialog, SegmentedControl } from '../components/ui/Primitives';
+import { showAppToast } from '../components/ui/AppToast';
 import { BpmSparkline } from '../components/ui/BpmSparkline';
 import { AudioInterfaceSettingsCard } from '../components/settings/AudioInterfaceSettingsCard';
 import { DesktopStorageCard } from '../components/settings/DesktopStorageCard';
@@ -20,7 +21,6 @@ export default function SettingsPage() {
   const { preference, systemPrefersDark, setPreference } = useTheme();
   const { isDesktopApp } = getRuntimeCapabilities();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const [statusMessage, setStatusMessage] = useState<{ tone: 'success' | 'danger'; text: string } | null>(null);
   const [confirmResetOpen, setConfirmResetOpen] = useState(false);
 
   const handleExport = async () => {
@@ -34,9 +34,9 @@ export default function SettingsPage() {
     link.download = `guitarist-tools-backup-${dateStamp}.json`;
     link.click();
     URL.revokeObjectURL(url);
-    setStatusMessage({
+    showAppToast({
       tone: 'success',
-      text: `Backup downloaded as JSON (includes practice data + ${tabLibrary.tabs.length} custom Tab Builder tabs).`,
+      message: `Backup downloaded as JSON (includes practice data + ${tabLibrary.tabs.length} custom Tab Builder tabs).`,
     });
   };
 
@@ -45,16 +45,16 @@ export default function SettingsPage() {
     const text = await file.text();
     const result = parseBackup(text, createInitialPracticeData());
     if (!result.ok) {
-      setStatusMessage({ tone: 'danger', text: result.error });
+      showAppToast({ tone: 'danger', message: result.error });
       return;
     }
     replaceAllData(result.data);
     if (result.tabLibrary) {
       await saveTabLibrary(result.tabLibrary);
     }
-    setStatusMessage({
+    showAppToast({
       tone: 'success',
-      text: result.tabLibrary
+      message: result.tabLibrary
         ? `Backup restored successfully (including ${result.tabLibrary.tabs.length} Tab Builder tabs & folders)!`
         : 'Backup restored successfully!',
     });
@@ -128,12 +128,6 @@ export default function SettingsPage() {
             />
           </div>
         </div>
-
-        {statusMessage && (
-          <div className={`${styles.banner} ${styles[`banner_${statusMessage.tone}`]}`} role="status">
-            {statusMessage.text}
-          </div>
-        )}
       </Card>
 
       <Card className={styles.section}>
@@ -204,7 +198,7 @@ export default function SettingsPage() {
               onClick={() => {
                 resetAllData();
                 setConfirmResetOpen(false);
-                setStatusMessage({ tone: 'success', text: 'All practice data reset to defaults.' });
+                showAppToast({ tone: 'success', message: 'All practice data reset to defaults.' });
               }}
             >
               Reset Data

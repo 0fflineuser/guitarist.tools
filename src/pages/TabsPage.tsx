@@ -4,7 +4,8 @@ import { exportTabDocumentToPdf } from '../domain/pdf/exportTabPdf';
 import { uploadedSongToPdfDocument } from '../domain/pdf/types';
 import { getRuntimeCapabilities } from '../audio/runtimeCapabilities';
 import { usePractice } from '../state/store';
-import { Badge, Button, Card } from '../components/ui/Primitives';
+import { Badge, Button, Card, ModalDialog } from '../components/ui/Primitives';
+import { showAppToast } from '../components/ui/AppToast';
 import { TabPlayer } from '../components/tabs/TabPlayer';
 import { UploadTabModal } from '../components/tabs/UploadTabModal';
 import styles from './TabsPage.module.css';
@@ -18,6 +19,8 @@ export default function TabsPage() {
   const [selectedTrackId, setSelectedTrackId] = useState<string | null>(null);
   const [uploadModalOpen, setUploadModalOpen] = useState(false);
   const [uploadTargetSongId, setUploadTargetSongId] = useState<string | null>(null);
+  const [pendingDeleteSong, setPendingDeleteSong] = useState<UploadedTabSong | null>(null);
+  const [pendingDeleteTrack, setPendingDeleteTrack] = useState<TabTrack | null>(null);
 
   const activeSong: UploadedTabSong | null = selectedSongId
     ? songs.find((s) => s.id === selectedSongId) ?? null
@@ -40,11 +43,26 @@ export default function TabsPage() {
     });
   };
 
-  const handleDeleteTrack = (trackId: string) => {
-    if (!activeSong) return;
-    const remaining = activeSong.tracks.filter((t) => t.id !== trackId);
+  const confirmDeleteSong = () => {
+    if (!pendingDeleteSong) return;
+    const title = pendingDeleteSong.title;
+    deleteTabSong(pendingDeleteSong.id);
+    if (selectedSongId === pendingDeleteSong.id) {
+      setSelectedSongId(null);
+      setSelectedTrackId(null);
+    }
+    setPendingDeleteSong(null);
+    showAppToast({ tone: 'info', message: `Deleted "${title}".` });
+  };
+
+  const confirmDeleteTrack = () => {
+    if (!activeSong || !pendingDeleteTrack) return;
+    const name = pendingDeleteTrack.name;
+    const remaining = activeSong.tracks.filter((t) => t.id !== pendingDeleteTrack.id);
     upsertTabSong({ ...activeSong, tracks: remaining });
     setSelectedTrackId(remaining[0]?.id ?? null);
+    setPendingDeleteTrack(null);
+    showAppToast({ tone: 'info', message: `Removed track "${name}".` });
   };
 
   const handleOpenUpload = (forSongId: string | null) => {
@@ -159,7 +177,7 @@ export default function TabsPage() {
                     size="sm"
                     icon="delete"
                     aria-label={`Delete ${song.title}`}
-                    onClick={() => deleteTabSong(song.id)}
+                    onClick={() => setPendingDeleteSong(song)}
                   />
                 </div>
 
@@ -240,7 +258,7 @@ export default function TabsPage() {
                         type="button"
                         className={styles.removeTrackBtn}
                         aria-label={`Remove ${trk.name}`}
-                        onClick={() => handleDeleteTrack(trk.id)}
+                        onClick={() => setPendingDeleteTrack(trk)}
                       >
                         <span className="material-symbols-outlined" aria-hidden="true">
                           close
@@ -275,6 +293,47 @@ export default function TabsPage() {
           onImported={(song, trackId) => openSong(song, trackId)}
         />
       )}
+
+      <ModalDialog
+        open={Boolean(pendingDeleteSong)}
+        title="Delete song from library?"
+        onClose={() => setPendingDeleteSong(null)}
+        footer={
+          <>
+            <Button variant="danger" onClick={confirmDeleteSong}>
+              Delete Song
+            </Button>
+            <Button variant="secondary" autoFocus onClick={() => setPendingDeleteSong(null)}>
+              Cancel
+            </Button>
+          </>
+        }
+      >
+        <p className={styles.subtitle}>
+          Remove <strong>{pendingDeleteSong?.title}</strong> and all {pendingDeleteSong?.tracks.length ?? 0} of its
+          tracks from your Tabs Library?
+        </p>
+      </ModalDialog>
+
+      <ModalDialog
+        open={Boolean(pendingDeleteTrack)}
+        title="Remove tab track?"
+        onClose={() => setPendingDeleteTrack(null)}
+        footer={
+          <>
+            <Button variant="danger" onClick={confirmDeleteTrack}>
+              Remove Track
+            </Button>
+            <Button variant="secondary" autoFocus onClick={() => setPendingDeleteTrack(null)}>
+              Cancel
+            </Button>
+          </>
+        }
+      >
+        <p className={styles.subtitle}>
+          Remove <strong>{pendingDeleteTrack?.name}</strong> from <strong>{activeSong?.title}</strong>?
+        </p>
+      </ModalDialog>
     </div>
   );
 }

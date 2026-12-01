@@ -32,6 +32,43 @@ const MIN_SUBDIVISION_INTERVAL_SEC = 0.08;
 const MAX_SUBDIVISION_INTERVAL_SEC = 3.0;
 
 /**
+ * Filters spurious neural beat-tracker artifacts from persisted or fresh beat arrays:
+ * 1. Drops isolated intro orphan beats separated from the real groove by a long silence gap.
+ * 2. Drops clustered double-hit / ghost beats closer than 56% of the song's median beat interval.
+ */
+export function sanitizeRawBeatMarkers(
+  beats: readonly BeatMarker[],
+  medianBpm: number,
+): readonly BeatMarker[] {
+  if (beats.length < 3) return beats;
+  const safeBpm = Number.isFinite(medianBpm) && medianBpm >= MIN_BPM ? Math.min(MAX_BPM, medianBpm) : 120;
+  const expectedInterval = 60 / safeBpm;
+  const minInterval = Math.max(0.18, expectedInterval * 0.56);
+  const maxLeadingGap = Math.max(1.8, expectedInterval * 3.5);
+
+  // Drop isolated leading intro beats before a large silence gap (e.g. 1–3 clicks in quiet intro)
+  let startIdx = 0;
+  const maxIntroScan = Math.min(4, beats.length - 2);
+  for (let i = 0; i < maxIntroScan; i++) {
+    const gap = beats[i + 1]!.time - beats[i]!.time;
+    if (gap > maxLeadingGap) {
+      startIdx = i + 1;
+    }
+  }
+
+  const kept: BeatMarker[] = [beats[startIdx]!];
+  for (let i = startIdx + 1; i < beats.length; i++) {
+    const candidate = beats[i]!;
+    const prev = kept[kept.length - 1]!;
+    if (candidate.time - prev.time < minInterval) {
+      continue;
+    }
+    kept.push(candidate);
+  }
+  return kept;
+}
+
+/**
  * Applies tempo multiplier (1/2x, 1x, 2x), downbeat phase shift, and millisecond offset
  * to a raw BeatMap to produce the playback-ready beat sequence.
  */
@@ -41,9 +78,10 @@ export function buildEffectiveBeats(
 ): readonly EffectiveBeat[] {
   if (!beatMap || beatMap.beats.length === 0) return [];
 
+  const sanitized = sanitizeRawBeatMarkers(beatMap.beats, beatMap.median_bpm);
   const resolved = overrides ?? beatMap.overrides;
   const scaled = applyTempoMultiplier(
-    beatMap.beats,
+    sanitized,
     resolved.tempo_multiplier,
     beatMap.dominant_beats_per_bar,
   );

@@ -1,6 +1,7 @@
 import { useEffect, useId, type ReactNode } from 'react';
 import { NavLink, useLocation } from 'react-router-dom';
 import { getRuntimeCapabilities } from '../../audio/runtimeCapabilities';
+import { AppToastHost } from '../ui/AppToastHost';
 import styles from './AppShell.module.css';
 
 function BrandLogoMark({ size }: { size: number }) {
@@ -226,6 +227,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           </NavLink>
         ))}
       </nav>
+      <AppToastHost />
     </div>
   );
 }

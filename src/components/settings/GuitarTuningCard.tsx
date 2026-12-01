@@ -1,3 +1,4 @@
+import type { CSSProperties } from 'react';
 import {
   changeTuningStringCount,
   DEFAULT_GUITAR_TUNING_CONFIG,
@@ -95,19 +96,24 @@ export function GuitarTuningCard() {
           </strong>
         </div>
 
-        {!isDefault && (
-          <Button
-            variant="ghost"
-            size="sm"
-            icon="restart_alt"
-            onClick={() => setGuitarTuning(DEFAULT_GUITAR_TUNING_CONFIG)}
-          >
-            Reset to 6-Str Standard E
-          </Button>
-        )}
+        <Button
+          variant="ghost"
+          size="sm"
+          icon="restart_alt"
+          disabled={isDefault}
+          title={isDefault ? 'Already using 6-String Standard E' : 'Reset to 6-String Standard E'}
+          onClick={() => setGuitarTuning(DEFAULT_GUITAR_TUNING_CONFIG)}
+        >
+          Reset Default
+        </Button>
       </div>
 
-      <div className={styles.stringsGrid} role="group" aria-label="Per-string open pitch adjustments">
+      <div
+        className={styles.stringsGrid}
+        style={{ '--string-count': tuning.stringCount } as CSSProperties}
+        role="group"
+        aria-label="Per-string open pitch adjustments"
+      >
         {stringsLowToHigh.map((str) => (
           <div key={`${tuning.stringCount}-${str.stringIndex}`} className={styles.stringTile}>
             <span className={styles.stringOrd}>{str.name}</span>

@@ -37,6 +37,7 @@ import {
   type TabMetronomeConfig,
 } from '../../audio/guitarSynth';
 import { usePractice } from '../../state/store';
+import { showAppToast } from '../ui/AppToast';
 import { PedalboardModal } from '../tabs/PedalboardModal';
 import { BarContextMenu, type BarContextMenuState } from './BarContextMenu';
 import { TabBuilderToolbar } from './TabBuilderToolbar';
@@ -249,6 +250,7 @@ export function TabBuilderEditor({
 
   const handleDeleteBarAt = useCallback(
     (barIndex: number) => {
+      const previousBars = bars;
       const next = deleteMeasure(bars, barIndex);
       commitBars(next, `Deleted bar ${barIndex + 1}`);
       setSelection(null);
@@ -257,8 +259,19 @@ export function TabBuilderEditor({
         barIndex: Math.max(0, Math.min(next.length - 1, barIndex >= next.length ? next.length - 1 : barIndex)),
         stepInBar: 0,
       }));
+      showAppToast({
+        tone: 'info',
+        message: `Deleted bar ${barIndex + 1}`,
+        action: {
+          label: 'Undo',
+          onClick: () => {
+            onChangeBars(previousBars);
+            setStatusMessage('Restored deleted bar');
+          },
+        },
+      });
     },
-    [bars, commitBars],
+    [bars, commitBars, onChangeBars],
   );
 
   const handleCopyBarAt = useCallback(
@@ -267,6 +280,7 @@ export function TabBuilderEditor({
       if (!target) return;
       setCopiedBar(cloneMeasure(target, false));
       setStatusMessage(`Copied bar ${barIndex + 1} to clipboard`);
+      showAppToast({ tone: 'info', message: `Copied bar ${barIndex + 1}` });
     },
     [bars],
   );

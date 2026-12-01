@@ -157,6 +157,11 @@
     color: var(--text-secondary);
   }
 
+  .progressLine > span {
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+
   .songPairing {
     display: flex;
     align-items: center;

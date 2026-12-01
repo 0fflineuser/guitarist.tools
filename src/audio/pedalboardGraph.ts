@@ -868,6 +868,17 @@ function buildNamPostEqAndCabNodes(
   };
 }
 
+function rampGainSmoothly(param: AudioParam, now: number, targetValue: number, rampSec: number): void {
+  const paramWithHold = param as AudioParam & { cancelAndHoldAtTime?: (t: number) => AudioParam };
+  if (typeof paramWithHold.cancelAndHoldAtTime === 'function') {
+    paramWithHold.cancelAndHoldAtTime(now);
+  } else {
+    param.cancelScheduledValues(now);
+    param.setValueAtTime(param.value, now);
+  }
+  param.linearRampToValueAtTime(targetValue, now + Math.max(0.002, rampSec));
+}
+
 /**
  * Manages the live Web Audio DSP signal chain for a configured guitar Pedalboard + NAM WASM + Cab IR.
  */
@@ -875,9 +886,13 @@ export class PedalboardAudioChain {
   private readonly ctx: AudioContext;
   public readonly input: GainNode;
   public readonly masterGain: GainNode;
+  private readonly outputGate: GainNode;
   private readonly limiter: DynamicsCompressorNode;
   private readonly namController: NamNodeController;
   private activeDisposables: Array<() => void> = [];
+  private isDisposed = false;
+  private isGateOpen = false;
+  private gateDipTimerId: number | null = null;
 
   private loadedIrId: string | null = null;
   private loadedIrBuffer: AudioBuffer | null = null;
@@ -896,10 +911,14 @@ export class PedalboardAudioChain {
     this.limiter.ratio.value = 12;
     this.limiter.attack.value = 0.002;
     this.limiter.release.value = 0.08;
+    // Output gate starts closed (0) and ramps open cleanly on playback/audition so startup/rebuild never pops
+    this.outputGate = ctx.createGain();
+    this.outputGate.gain.value = 0;
     this.masterGain = ctx.createGain();
     this.masterGain.gain.value = 0.78;
 
-    this.limiter.connect(this.masterGain);
+    this.limiter.connect(this.outputGate);
+    this.outputGate.connect(this.masterGain);
     this.masterGain.connect(ctx.destination);
     this.input.connect(this.limiter);
   }
@@ -911,7 +930,19 @@ export class PedalboardAudioChain {
   }
 
   public setVolume(volume: number): void {
+    if (this.isDisposed) return;
     this.masterGain.gain.setTargetAtTime(Math.max(0, Math.min(1, volume)) * 0.9, this.ctx.currentTime, 0.015);
+  }
+
+  /** Smoothly opens or closes the click-free output gate (eliminates start/stop & Cab IR swap pops). */
+  public setOutputGate(open: boolean, rampSec = open ? 0.008 : 0.018): void {
+    if (this.isDisposed) return;
+    this.isGateOpen = open;
+    if (this.gateDipTimerId !== null) {
+      window.clearTimeout(this.gateDipTimerId);
+      this.gateDipTimerId = null;
+    }
+    rampGainSmoothly(this.outputGate.gain, this.ctx.currentTime, open ? 1 : 0, rampSec);
   }
 
   public waitUntilReady(): Promise<void> {
@@ -919,7 +950,13 @@ export class PedalboardAudioChain {
   }
 
   public rebuild(board: PedalboardConfig): void {
+    if (this.isDisposed) return;
     this.latestBoard = board;
+    const wasOpen = this.isGateOpen;
+    if (wasOpen) {
+      // Soft-mute output across graph swap so async Cab IR / pedal rebuilds never click
+      rampGainSmoothly(this.outputGate.gain, this.ctx.currentTime, 0, 0.004);
+    }
     this.teardownChain();
 
     const stages: NodeChainPair[] = [];
@@ -983,13 +1020,23 @@ export class PedalboardAudioChain {
       this.activeDisposables.push(stage.dispose);
     }
     cursor.connect(this.limiter);
+    if (wasOpen) {
+      if (this.gateDipTimerId !== null) window.clearTimeout(this.gateDipTimerId);
+      this.gateDipTimerId = window.setTimeout(() => {
+        this.gateDipTimerId = null;
+        if (!this.isDisposed && this.isGateOpen) {
+          rampGainSmoothly(this.outputGate.gain, this.ctx.currentTime, 1, 0.012);
+        }
+      }, 14);
+    }
   }
 
   private async loadCabinetIrAndRebuild(irId: string): Promise<void> {
     const raw = await loadCabinetIrBytes(irId);
-    if (!raw) return;
+    if (!raw || this.isDisposed) return;
     try {
       const decoded = await this.ctx.decodeAudioData(raw);
+      if (this.isDisposed) return;
       this.loadedIrId = irId;
       this.loadedIrBuffer = decoded;
       if (this.latestBoard && this.latestBoard.nam.activeIrId === irId) {
@@ -1013,13 +1060,37 @@ export class PedalboardAudioChain {
   }
 
   public dispose(): void {
-    this.teardownChain();
-    this.namController.dispose();
+    if (this.isDisposed) return;
+    this.isDisposed = true;
+    this.isGateOpen = false;
+    if (this.gateDipTimerId !== null) {
+      window.clearTimeout(this.gateDipTimerId);
+      this.gateDipTimerId = null;
+    }
+
+    const now = this.ctx.currentTime;
     try {
-      this.limiter.disconnect();
-      this.masterGain.disconnect();
+      rampGainSmoothly(this.outputGate.gain, now, 0, 0.016);
     } catch {
-      // Ignore
+      // Ignore if AudioContext already closed
+    }
+
+    // Wait one render cycle after ramping to 0 before disconnecting so speakers never hear a pop
+    const finalize = () => {
+      this.teardownChain();
+      this.namController.dispose();
+      try {
+        this.limiter.disconnect();
+        this.outputGate.disconnect();
+        this.masterGain.disconnect();
+      } catch {
+        // Ignore
+      }
+    };
+    if (this.ctx.state === 'running') {
+      window.setTimeout(finalize, 28);
+    } else {
+      finalize();
     }
   }
 }

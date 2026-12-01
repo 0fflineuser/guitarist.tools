@@ -5,6 +5,7 @@ import type { SmartMetronomeSettings } from './types';
 
 const SCHEDULE_AHEAD_SEC = 0.12;
 const LOOKAHEAD_MS = 25;
+const MIN_CLICK_SPACING_SEC = 0.045;
 
 /**
  * Sample-accurate lookahead metronome scheduler locked to the multi-track stem AudioContext.
@@ -19,6 +20,7 @@ export class TrackBeatScheduler {
   private startAtAudioTime = 0;
   private startSongOffset = 0;
   private scheduledUntilElapsed = 0;
+  private lastScheduledAudioTime = -1;
   private activeLoopRange: TrackLoopRange | null = null;
   private maxSongEndTime: number | null = null;
   private isRunning = false;
@@ -33,7 +35,7 @@ export class TrackBeatScheduler {
   public setEffectiveBeats(beats: readonly EffectiveBeat[]): void {
     this.effectiveBeats = beats;
     if (this.isRunning && this.ctx) {
-      this.scheduledUntilElapsed = Math.max(0, this.ctx.currentTime - this.startAtAudioTime);
+      this.scheduledUntilElapsed = Math.max(0, this.ctx.currentTime - this.startAtAudioTime + 0.005);
     }
   }
 
@@ -45,7 +47,9 @@ export class TrackBeatScheduler {
       this.gainNode.gain.setTargetAtTime(target, this.ctx.currentTime, 0.01);
     }
     if (this.isRunning && this.ctx && !wasEnabled && next.enabled) {
-      this.scheduledUntilElapsed = Math.max(0, this.ctx.currentTime - this.startAtAudioTime);
+      // Jump cleanly to upcoming beats instead of firing any stale/past clicks on toggle-on
+      this.scheduledUntilElapsed = Math.max(0, this.ctx.currentTime - this.startAtAudioTime + 0.005);
+      this.lastScheduledAudioTime = this.ctx.currentTime;
     }
   }
 
@@ -63,10 +67,14 @@ export class TrackBeatScheduler {
     this.activeLoopRange = loopRange;
     this.maxSongEndTime = maxSongEndTime;
     this.scheduledUntilElapsed = -0.001;
+    this.lastScheduledAudioTime = -1;
     this.isRunning = true;
 
     const gainNode = ctx.createGain();
-    gainNode.gain.value = this.settings.enabled ? this.settings.volume : 0;
+    gainNode.gain.setValueAtTime(0, ctx.currentTime);
+    if (this.settings.enabled) {
+      gainNode.gain.linearRampToValueAtTime(this.settings.volume, ctx.currentTime + 0.008);
+    }
 
     // Gentle peak limiter lets the user boost metronome volume up to 200% over loud mixes without digital clipping.
     const limiter = ctx.createDynamicsCompressor();
@@ -91,23 +99,41 @@ export class TrackBeatScheduler {
       window.clearInterval(this.timerId);
       this.timerId = null;
     }
-    if (this.gainNode) {
-      try {
-        this.gainNode.disconnect();
-      } catch {
-        // Already disconnected during AudioContext teardown.
-      }
-      this.gainNode = null;
-    }
-    if (this.limiterNode) {
-      try {
-        this.limiterNode.disconnect();
-      } catch {
-        // Already disconnected during AudioContext teardown.
-      }
-      this.limiterNode = null;
-    }
+    const oldGain = this.gainNode;
+    const oldLimiter = this.limiterNode;
+    const oldCtx = this.ctx;
+    this.gainNode = null;
+    this.limiterNode = null;
     this.ctx = null;
+
+    if (!oldGain && !oldLimiter) return;
+
+    const cleanup = () => {
+      try {
+        oldGain?.disconnect();
+      } catch {
+        // Already disconnected during AudioContext teardown.
+      }
+      try {
+        oldLimiter?.disconnect();
+      } catch {
+        // Already disconnected during AudioContext teardown.
+      }
+    };
+
+    if (oldGain && oldCtx && oldCtx.state === 'running') {
+      try {
+        const now = oldCtx.currentTime;
+        oldGain.gain.cancelScheduledValues(now);
+        oldGain.gain.setValueAtTime(oldGain.gain.value, now);
+        oldGain.gain.linearRampToValueAtTime(0, now + 0.012);
+        window.setTimeout(cleanup, 24);
+        return;
+      } catch {
+        // Fall through to immediate cleanup
+      }
+    }
+    cleanup();
   }
 
   private scheduleWindow(): void {
@@ -123,7 +149,7 @@ export class TrackBeatScheduler {
       return;
     }
 
-    const windowStart = Math.max(this.scheduledUntilElapsed, nowElapsed - 0.005);
+    const windowStart = Math.max(this.scheduledUntilElapsed, nowElapsed);
     const slices = splitElapsedWindowForLoop(
       this.startSongOffset,
       windowStart,
@@ -144,14 +170,23 @@ export class TrackBeatScheduler {
       for (const event of events) {
         const eventElapsed = slice.audioElapsedStart + (event.time - slice.songStart);
         const audioTime = this.startAtAudioTime + eventElapsed;
-        if (audioTime < this.ctx.currentTime - 0.005) continue;
+        // Never retroactively compress past beats onto `now` (prevents burst clicks on start/stall)
+        if (audioTime < this.ctx.currentTime - 0.002) continue;
+        const scheduledAt = Math.max(audioTime, this.ctx.currentTime);
+        if (
+          this.lastScheduledAudioTime >= 0 &&
+          scheduledAt - this.lastScheduledAudioTime < MIN_CLICK_SPACING_SEC
+        ) {
+          continue;
+        }
+        this.lastScheduledAudioTime = scheduledAt;
 
         const isAccent = this.settings.accentDownbeat && event.isAccent;
         const relativeGain = isAccent ? 1.0 : event.isBeat ? 0.78 : 0.38;
         triggerMetronomeClick(
           this.ctx,
           this.gainNode,
-          Math.max(audioTime, this.ctx.currentTime),
+          scheduledAt,
           relativeGain,
           this.settings.soundType,
           isAccent,

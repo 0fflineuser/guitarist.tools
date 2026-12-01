@@ -76,6 +76,9 @@
   .fieldCol input[type='text'] {
     min-block-size: 1.8rem;
     font-size: var(--text-xs);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .presetActions {
@@ -488,5 +491,8 @@
     max-inline-size: 13.5rem;
     font-size: var(--text-xs);
     padding-inline: 0.45rem 1.5rem;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 }

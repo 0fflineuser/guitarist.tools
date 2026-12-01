@@ -395,6 +395,11 @@ export default function CurriculumPage() {
                 variant="secondary"
                 icon="picture_as_pdf"
                 disabled={!rhythmTabDraft.trim() && !soloTabDraft.trim()}
+                title={
+                  !rhythmTabDraft.trim() && !soloTabDraft.trim()
+                    ? 'Paste a Rhythm or Solo ASCII tab above to enable PDF export'
+                    : 'Export saved tabs and notes as PDF'
+                }
                 onClick={() =>
                   void exportTabDocumentToPdf(
                     buildSongProgressPdfDocument(

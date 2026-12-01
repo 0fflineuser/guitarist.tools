@@ -115,9 +115,14 @@
     transition: background-color 110ms ease, border-color 110ms ease, color 110ms ease;
   }
 
-  .chipBtn:hover {
+  .chipBtn:hover:not(:disabled) {
     color: var(--text-primary);
     border-color: var(--border-strong);
+  }
+
+  .chipBtn:disabled {
+    opacity: 0.38;
+    cursor: not-allowed;
   }
 
   .chipBtnActive {
@@ -164,6 +169,7 @@
     flex-wrap: wrap;
     align-items: center;
     gap: 0.45rem;
+    min-block-size: 1.65rem;
   }
 
   .arenaGrid {
@@ -178,6 +184,7 @@
     flex-direction: column;
     gap: var(--space-3);
     padding: var(--space-4);
+    min-block-size: 24rem;
   }
 
   .promptHeader {
@@ -185,6 +192,11 @@
     align-items: flex-start;
     justify-content: space-between;
     gap: var(--space-2);
+  }
+
+  .promptHeader > div {
+    min-inline-size: 0;
+    flex: 1;
   }
 
   .promptKicker {
@@ -195,11 +207,15 @@
     letter-spacing: 0.06em;
     color: var(--text-muted);
     margin-block-end: 0.2rem;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .promptTitle {
     font-size: var(--text-lg);
     line-height: 1.25;
+    min-block-size: 2.5em;
   }
 
   .targetAccent {
@@ -226,6 +242,7 @@
     font-size: var(--text-xs);
     color: var(--text-secondary);
     line-height: 1.5;
+    min-block-size: 4.5em;
   }
 
   /* Fretboard SVG */

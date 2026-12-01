@@ -1,4 +1,5 @@
 import { isTauriRuntime } from '../../audio/nativeRhythmBridge';
+import { showAppToast } from '../../components/ui/AppToast';
 import { generateTabPdf } from './tabPdfGenerator';
 import { buildPdfFilename, type TabPdfDocument } from './types';
 
@@ -25,11 +26,19 @@ export async function exportTabDocumentToPdf(
   if (isTauriRuntime()) {
     const nativePath = await trySavePdfInTauri(filename, bytes);
     if (nativePath) {
+      showAppToast({
+        tone: 'success',
+        message: `Exported ${filename} (${pageCount} ${pageCount === 1 ? 'page' : 'pages'})`,
+      });
       return { filename, pageCount, savedPath: nativePath };
     }
   }
 
   triggerBrowserPdfDownload(filename, bytes);
+  showAppToast({
+    tone: 'success',
+    message: `Exported ${filename} (${pageCount} ${pageCount === 1 ? 'page' : 'pages'})`,
+  });
   return { filename, pageCount };
 }
 

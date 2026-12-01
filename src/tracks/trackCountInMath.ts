@@ -13,6 +13,12 @@ export interface CountInPlan {
   readonly totalBeats: number;
   readonly beatDurationSec: number;
   readonly totalDurationSec: number;
+  /**
+   * Seconds between `startSongTime` and the song's first actual beat marker so song audio
+   * begins slightly early (when `leadInOffsetSec > 0`) and Beat 1 of the song lands exactly
+   * one beat after the final count-in click with zero phase jump.
+   */
+  readonly leadInOffsetSec: number;
   readonly clicks: readonly CountInClick[];
 }
 
@@ -118,6 +124,19 @@ export function buildCountInPlan(
   const totalBeats = beatsPerBar * countInBars;
   const totalDurationSec = totalBeats * beatDurationSec;
 
+  // Align count-in phase to the first beat at/after startSongTime (within 1.15 beats) so the
+  // song's beat grid enters in lockstep with the final count-in beat (no flam or phase jump).
+  let leadInOffsetSec = 0;
+  if (effectiveBeats.length > 0) {
+    const firstUpcoming = effectiveBeats.find((b) => b.time >= startSongTime - 0.005);
+    if (firstUpcoming) {
+      const delta = Math.max(0, firstUpcoming.time - startSongTime);
+      if (delta > 0.005 && delta <= beatDurationSec * 1.15 && delta < totalDurationSec - 0.05) {
+        leadInOffsetSec = delta;
+      }
+    }
+  }
+
   const clicks: CountInClick[] = [];
   for (let i = 0; i < totalBeats; i++) {
     const beatInBar = (i % beatsPerBar) + 1;
@@ -135,6 +154,7 @@ export function buildCountInPlan(
     totalBeats,
     beatDurationSec,
     totalDurationSec,
+    leadInOffsetSec,
     clicks,
   };
 }

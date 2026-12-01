@@ -51,6 +51,12 @@ class NamAudioWorkletProcessor extends AudioWorkletProcessor {
   private gateThresholdLin = 0;
   private gateEnvL = 0;
   private gateEnvR = 0;
+  private dcPrevInL = 0;
+  private dcPrevOutL = 0;
+  private dcPrevInR = 0;
+  private dcPrevOutR = 0;
+  private fadeInProgress = 0;
+  private fadeInLength = 0;
 
   private inScratch = new Float32Array(128);
   private outScratch = new Float32Array(128);
@@ -120,6 +126,8 @@ class NamAudioWorkletProcessor extends AudioWorkletProcessor {
       this.loudnessCompGain = hasLoudness
         ? Math.max(0.12, Math.min(8.0, dbToLinear(-18 - loudnessDb)))
         : 1.0;
+      this.resetFilterState();
+      this.triggerSoftFadeIn();
       this.port.postMessage({ type: 'modelLoaded', requestId, success: successL, hasLoudness, loudnessDb });
     } catch (err) {
       this.port.postMessage({
@@ -131,6 +139,21 @@ class NamAudioWorkletProcessor extends AudioWorkletProcessor {
     }
   }
 
+  private resetFilterState(): void {
+    this.dcPrevInL = 0;
+    this.dcPrevOutL = 0;
+    this.dcPrevInR = 0;
+    this.dcPrevOutR = 0;
+    this.gateEnvL = 0;
+    this.gateEnvR = 0;
+  }
+
+  private triggerSoftFadeIn(): void {
+    // 14ms fade-in prevents DC/impulse clicks when switching models or re-enabling NAM
+    this.fadeInLength = Math.max(64, Math.round(sampleRate * 0.014));
+    this.fadeInProgress = 0;
+  }
+
   private onMessage(msg: WorkletInMsg): void {
     switch (msg.type) {
       case 'loadModel':
@@ -140,18 +163,25 @@ class NamAudioWorkletProcessor extends AudioWorkletProcessor {
         if (this.nam && this.instanceL >= 0) this.nam.unloadModel(this.instanceL);
         if (this.nam && this.instanceR >= 0) this.nam.unloadModel(this.instanceR);
         this.loudnessCompGain = 1.0;
+        this.resetFilterState();
+        this.triggerSoftFadeIn();
         break;
-      case 'setParams':
+      case 'setParams': {
+        const toggledEnable = this.enabled !== msg.enabled;
         this.enabled = msg.enabled;
         this.stereoMode = msg.stereoMode;
         this.inputGain = dbToLinear(Math.max(-24, Math.min(24, msg.inputDb)));
         this.outputGain = dbToLinear(Math.max(-24, Math.min(24, msg.outputDb)));
         this.normalize = msg.normalize;
         this.gateThresholdLin = msg.gateThresholdDb <= -79 ? 0 : dbToLinear(msg.gateThresholdDb);
+        if (toggledEnable) this.triggerSoftFadeIn();
         break;
+      }
       case 'reset':
         if (this.nam && this.instanceL >= 0) this.nam.reset(this.instanceL);
         if (this.nam && this.instanceR >= 0) this.nam.reset(this.instanceR);
+        this.resetFilterState();
+        this.triggerSoftFadeIn();
         break;
     }
   }
@@ -187,9 +217,33 @@ class NamAudioWorkletProcessor extends AudioWorkletProcessor {
     this.nam!.process(instanceId, inView, outView);
 
     const totalOut = this.outputGain * (this.normalize ? this.loudnessCompGain : 1.0);
+    // 1st-order DC blocker (~28 Hz @ 48 kHz) eliminates neural-net bias offsets that cause start/stop pops
+    let prevIn = isRight ? this.dcPrevInR : this.dcPrevInL;
+    let prevOut = isRight ? this.dcPrevOutR : this.dcPrevOutL;
+    const dcAlpha = 0.996;
+    const fadeLen = this.fadeInLength;
+    let fadePos = this.fadeInProgress;
+
     for (let i = 0; i < n; i++) {
-      const y = outView[i]! * totalOut;
-      dst[i] = Number.isFinite(y) ? Math.max(-2.5, Math.min(2.5, y)) : 0;
+      const raw = outView[i]! * totalOut;
+      const clamped = Number.isFinite(raw) ? Math.max(-2.5, Math.min(2.5, raw)) : 0;
+      const blocked = clamped - prevIn + dcAlpha * prevOut;
+      prevIn = clamped;
+      prevOut = blocked;
+      const fadeGain = fadeLen > 0 && fadePos < fadeLen ? fadePos / fadeLen : 1;
+      if (fadePos < fadeLen) fadePos++;
+      dst[i] = blocked * fadeGain;
+    }
+
+    if (isRight) {
+      this.dcPrevInR = prevIn;
+      this.dcPrevOutR = prevOut;
+    } else {
+      this.dcPrevInL = prevIn;
+      this.dcPrevOutL = prevOut;
+    }
+    if (!isRight || !this.stereoMode) {
+      this.fadeInProgress = fadePos;
     }
   }
 

@@ -346,12 +346,19 @@ export function RhythmSyncMonitor({ initialPatternId = 'gallop' }: RhythmSyncMon
       <div className={styles.controlGrid}>
         <Card className={styles.controlCard}>
           <div className={styles.cardTop}>
-            <div>
+            <div className={styles.cardHeadCopy}>
               <h3 className={styles.cardHeading}>Guitar Audio Input</h3>
-              <p className={styles.cardHint}>
+              <p
+                className={styles.cardHint}
+                title={
+                  isConnected
+                    ? `${inputSnap.engineMode === 'worklet' ? 'AudioWorklet 2.7ms' : 'Analyser'} · ${(inputSnap.sampleRate / 1000).toFixed(1)}kHz · ${inputSnap.detectedChannelCount}ch${inputSnap.hardwareLatencyMs > 0 ? ` · OS ~${inputSnap.hardwareLatencyMs}ms` : ''}`
+                    : 'Connect USB-C interface (e.g. Fractal AM4) or mic to view live waveform.'
+                }
+              >
                 {isConnected
                   ? `${inputSnap.engineMode === 'worklet' ? 'AudioWorklet 2.7ms' : 'Analyser'} · ${(inputSnap.sampleRate / 1000).toFixed(1)}kHz · ${inputSnap.detectedChannelCount}ch${inputSnap.hardwareLatencyMs > 0 ? ` · OS ~${inputSnap.hardwareLatencyMs}ms` : ''}`
-                  : 'Connect USB-C interface (e.g. Fractal AM4) or mic to view live waveform.'}
+                  : 'Connect USB-C interface or mic to view live waveform.'}
               </p>
             </div>
             <Button
@@ -370,21 +377,24 @@ export function RhythmSyncMonitor({ initialPatternId = 'gallop' }: RhythmSyncMon
             </div>
           )}
 
-          {inputSnap.devices.length > 1 && (
-            <label className={styles.inlineField}>
-              <span>Input Device</span>
-              <select
-                value={inputSnap.selectedDeviceId}
-                onChange={(e) => rhythmInput.selectDevice(e.target.value)}
-              >
-                {inputSnap.devices.map((d, i) => (
+          <label className={styles.inlineField}>
+            <span>Input Device</span>
+            <select
+              value={inputSnap.selectedDeviceId}
+              disabled={inputSnap.devices.length <= 1}
+              onChange={(e) => rhythmInput.selectDevice(e.target.value)}
+            >
+              {inputSnap.devices.length === 0 ? (
+                <option value="">Default Input (enable mic to select)</option>
+              ) : (
+                inputSnap.devices.map((d, i) => (
                   <option key={d.deviceId || i} value={d.deviceId}>
                     {d.label || `Audio Input ${i + 1}`}
                   </option>
-                ))}
-              </select>
-            </label>
-          )}
+                ))
+              )}
+            </select>
+          </label>
 
           {isConnected && inputSnap.detectedChannelCount >= 3 && (
             <label className={styles.inlineField}>

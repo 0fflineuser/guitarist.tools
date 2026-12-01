@@ -450,6 +450,12 @@ export function TabBuilderToolbar({
               </button>
             </div>
           )}
+
+          {!(loopEnabled && loopRange) && !selection && (
+            <span className={styles.statusIdleHint}>
+              Drag across steps to select &amp; loop a region · Right-click a bar for bar actions
+            </span>
+          )}
         </div>
       </div>
     </div>

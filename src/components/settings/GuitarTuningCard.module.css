@@ -66,8 +66,14 @@
 
   .stringsGrid {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(5.2rem, 1fr));
+    grid-template-columns: repeat(var(--string-count, 6), minmax(0, 1fr));
     gap: var(--space-2);
+  }
+
+  @media (max-width: 640px) {
+    .stringsGrid {
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+    }
   }
 
   .stringTile {

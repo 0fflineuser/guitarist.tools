@@ -31,10 +31,15 @@
     color: var(--text-primary);
     font-size: 0.72rem;
     font-family: var(--font-sans);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .presetSelect {
-    max-inline-size: 13.5rem;
+    inline-size: 11.2rem;
+    max-inline-size: 11.2rem;
+    min-inline-size: 0;
   }
 
   .customBtn {

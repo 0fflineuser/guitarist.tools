@@ -5,7 +5,8 @@ import { EXERCISES } from '../data/exercises';
 import { SONG_LADDER } from '../data/songs';
 import { getWorkoutTotalMinutes, songToBlock, templateToBlock } from '../domain/progress';
 import { usePractice } from '../state/store';
-import { Badge, Button, Card } from '../components/ui/Primitives';
+import { Badge, Button, Card, ModalDialog } from '../components/ui/Primitives';
+import { showAppToast } from '../components/ui/AppToast';
 import { BlockEditorModal } from '../components/builder/BlockEditorModal';
 import { ExerciseLibraryPalette } from '../components/builder/ExerciseLibraryPalette';
 import styles from './WorkoutsPage.module.css';
@@ -24,6 +25,7 @@ export default function WorkoutsPage() {
     data.customWorkouts.find((w) => w.id === editParam) ?? data.customWorkouts[0] ?? null;
 
   const [editingBlock, setEditingBlock] = useState<WorkoutBlock | null>(null);
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
   const [dragIndex, setDragIndex] = useState<number | null>(null);
   const [dropTargetIndex, setDropTargetIndex] = useState<number | null>(null);
   const [isDraggingFromLibrary, setIsDraggingFromLibrary] = useState(false);
@@ -129,7 +131,10 @@ export default function WorkoutsPage() {
     handleRowDrop(e, draft.blocks.length);
   };
 
-  const handleDeleteWorkout = (id: string) => {
+  const handleConfirmDeleteWorkout = () => {
+    if (!draft) return;
+    const deletedName = draft.name;
+    const id = draft.id;
     deleteCustomWorkout(id);
     const remaining = data.customWorkouts.filter((w) => w.id !== id);
     if (remaining[0]) {
@@ -137,6 +142,8 @@ export default function WorkoutsPage() {
     } else {
       setSearchParams({}, { replace: true });
     }
+    setConfirmDeleteOpen(false);
+    showAppToast({ tone: 'info', message: `Deleted routine "${deletedName}".` });
   };
 
   return (
@@ -194,6 +201,7 @@ export default function WorkoutsPage() {
                     type="text"
                     className={styles.descInput}
                     value={draft.description}
+                    title={draft.description}
                     onChange={(e) => persistDraft({ ...draft, description: e.target.value })}
                     placeholder="Short description..."
                     aria-label="Routine description"
@@ -222,7 +230,7 @@ export default function WorkoutsPage() {
                     variant="danger"
                     size="sm"
                     icon="delete"
-                    onClick={() => handleDeleteWorkout(draft.id)}
+                    onClick={() => setConfirmDeleteOpen(true)}
                     aria-label="Delete routine"
                   />
                 </div>
@@ -235,7 +243,7 @@ export default function WorkoutsPage() {
               >
                 {draft.blocks.length === 0 ? (
                   <div className={styles.emptyDrop}>
-                    Drag any technique or song from the Library palette here — or click <strong>+ Add</strong>.
+                    <p>Drag any technique or song from the Library palette here, or use the + Add buttons.</p>
                   </div>
                 ) : (
                   <ul className={styles.blockList}>
@@ -380,6 +388,26 @@ export default function WorkoutsPage() {
           setEditingBlock(null);
         }}
       />
+
+      <ModalDialog
+        open={confirmDeleteOpen}
+        title="Delete custom routine?"
+        onClose={() => setConfirmDeleteOpen(false)}
+        footer={
+          <>
+            <Button variant="danger" onClick={handleConfirmDeleteWorkout}>
+              Delete Routine
+            </Button>
+            <Button variant="secondary" autoFocus onClick={() => setConfirmDeleteOpen(false)}>
+              Cancel
+            </Button>
+          </>
+        }
+      >
+        <p className={styles.subtitle}>
+          Remove <strong>{draft?.name}</strong> and its {draft?.blocks.length ?? 0} exercise blocks?
+        </p>
+      </ModalDialog>
     </div>
   );
 }

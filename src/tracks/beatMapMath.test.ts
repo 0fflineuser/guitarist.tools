@@ -4,6 +4,7 @@ import {
   buildScheduledClickEvents,
   findBeatStateAtTime,
   findNearestDownbeatTime,
+  sanitizeRawBeatMarkers,
 } from './beatMapMath';
 import type { BeatMap } from './types';
 
@@ -92,5 +93,21 @@ describe('beatMapMath', () => {
 
     expect(findNearestDownbeatTime(effective, 2.2)).toBeCloseTo(2.5, 3);
     expect(findNearestDownbeatTime(effective, 0.9)).toBeCloseTo(0.5, 3);
+  });
+
+  it('drops stray intro orphan beats before long gaps and clustered double-hit ghost beats', () => {
+    const raw = [
+      // Two isolated intro clicks followed by a 2.5s silence gap before the real 120 BPM groove
+      { time: 0.2, bar_index: 0, beat_in_bar: 1, is_downbeat: true, local_bpm: 120, beats_per_bar: 4 },
+      { time: 0.7, bar_index: 0, beat_in_bar: 2, is_downbeat: false, local_bpm: 120, beats_per_bar: 4 },
+      // Real groove at 120 BPM (0.5s spacing) with a clustered 0.16s ghost hit injected at 3.36s
+      { time: 3.2, bar_index: 1, beat_in_bar: 1, is_downbeat: true, local_bpm: 120, beats_per_bar: 4 },
+      { time: 3.36, bar_index: 1, beat_in_bar: 2, is_downbeat: false, local_bpm: 300, beats_per_bar: 4 },
+      { time: 3.7, bar_index: 1, beat_in_bar: 3, is_downbeat: false, local_bpm: 120, beats_per_bar: 4 },
+      { time: 4.2, bar_index: 1, beat_in_bar: 4, is_downbeat: false, local_bpm: 120, beats_per_bar: 4 },
+    ];
+
+    const cleaned = sanitizeRawBeatMarkers(raw, 120);
+    expect(cleaned.map((b) => b.time)).toEqual([3.2, 3.7, 4.2]);
   });
 });
