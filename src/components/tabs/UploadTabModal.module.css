@@ -200,7 +200,10 @@
     align-items: center;
     justify-content: center;
     gap: var(--space-2);
-    padding: var(--space-5);
+    inline-size: 100%;
+    flex-shrink: 0;
+    min-block-size: 5.5rem;
+    padding: var(--space-4) var(--space-4);
     border-radius: var(--radius-md);
     border: 1.5px dashed var(--border-strong);
     background: var(--surface-sunken);
@@ -209,6 +212,28 @@
     font-weight: var(--weight-semibold);
     color: var(--accent-primary);
     text-align: center;
+    line-height: 1.4;
+    transition: border-color var(--duration-fast) var(--ease-standard),
+      background-color var(--duration-fast) var(--ease-standard);
+  }
+
+  .fileDropIcon {
+    font-size: 1.5rem;
+    flex-shrink: 0;
+  }
+
+  .fileDropName {
+    max-inline-size: 100%;
+    overflow-wrap: anywhere;
+    color: var(--text-primary);
+    font-size: var(--text-xs);
+    font-weight: var(--weight-semibold);
+  }
+
+  .fileDropMeta {
+    font-size: var(--text-xs);
+    font-weight: var(--weight-regular);
+    color: var(--accent-primary);
   }
 
   .fileDrop:hover,

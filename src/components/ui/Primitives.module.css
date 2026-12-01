@@ -258,6 +258,10 @@
     gap: var(--space-4);
   }
 
+  .modalBody > * {
+    flex-shrink: 0;
+  }
+
   .modalFooter {
     display: flex;
     align-items: center;

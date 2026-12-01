@@ -408,14 +408,22 @@ export function UploadTabModal({ open, defaultSongId, songs, onClose, onImported
             onDragLeave={() => setIsDraggingFile(false)}
             onDrop={handleDropPdf}
           >
-            <span className="material-symbols-outlined" aria-hidden="true">
+            <span
+              className={`material-symbols-outlined ${styles.fileDropIcon}`}
+              aria-hidden="true"
+            >
               picture_as_pdf
             </span>
-            <span>
-              {selectedFile
-                ? `${selectedFile.name} (${(selectedFile.size / 1024).toFixed(0)} KB) — Click to change`
-                : 'Click to choose or drop a Guitar Tab PDF (.pdf)'}
-            </span>
+            {selectedFile ? (
+              <>
+                <span className={styles.fileDropName}>{selectedFile.name}</span>
+                <span className={styles.fileDropMeta}>
+                  {(selectedFile.size / 1024).toFixed(0)} KB · Click or drop another PDF to replace
+                </span>
+              </>
+            ) : (
+              <span>Click to choose or drop a Guitar Tab PDF (.pdf)</span>
+            )}
           </button>
 
           <label className={styles.field}>
