@@ -36,6 +36,8 @@ export interface TrackAudioOutputBus {
   readonly mixOutputBus: GainNode;
 }
 
+export type PlaybackTimeListener = (timeSeconds: number) => void;
+
 export interface MultiTrackAudioController {
   readonly isLoading: boolean;
   readonly loadError: string | null;
@@ -50,6 +52,8 @@ export interface MultiTrackAudioController {
   readonly playbackRate: number;
   readonly guitarMode: GuitarMixMode;
   readonly hasSplitGuitar: boolean;
+  readonly getCurrentTime: () => number;
+  readonly subscribeTime: (listener: PlaybackTimeListener) => () => void;
   readonly play: () => void;
   readonly togglePlay: () => void;
   readonly stop: (resetPositionSec?: number) => void;
@@ -326,6 +330,9 @@ export function useMultiTrackAudio(
   const metronomeSettingsRef = useRef<SmartMetronomeSettings>(metronomeSettings);
   const startedAtContextTimeRef = useRef(0);
   const offsetSecondsRef = useRef(0);
+  const currentTimeRef = useRef(0);
+  const lastReportedSecKeyRef = useRef('0:0');
+  const timeListenersRef = useRef<Set<PlaybackTimeListener>>(new Set());
   const activeLoopRef = useRef<TrackLoopRange | null>(activeLoopRange);
   const appliedLoopKeyRef = useRef<string>(serializeLoopKey(activeLoopRange, countInBars));
   const loopPassesRef = useRef<ScheduledLoopPass[]>([]);
@@ -334,6 +341,29 @@ export function useMultiTrackAudio(
   const playSessionIdRef = useRef(0);
   const isPlayingRef = useRef(false);
   const rafIdRef = useRef<number | null>(null);
+
+  const emitPlaybackTime = useCallback((songTime: number, forceReactSync = false) => {
+    currentTimeRef.current = songTime;
+    for (const listener of timeListenersRef.current) {
+      listener(songTime);
+    }
+    const wholeSec = Math.floor(songTime);
+    const hasElapsed = songTime > 0.01 ? 1 : 0;
+    const secKey = `${wholeSec}:${hasElapsed}`;
+    if (forceReactSync || secKey !== lastReportedSecKeyRef.current) {
+      lastReportedSecKeyRef.current = secKey;
+      setCurrentTime(songTime);
+    }
+  }, []);
+
+  const getCurrentTime = useCallback(() => currentTimeRef.current, []);
+
+  const subscribeTime = useCallback((listener: PlaybackTimeListener) => {
+    timeListenersRef.current.add(listener);
+    return () => {
+      timeListenersRef.current.delete(listener);
+    };
+  }, []);
 
   if (beatSchedulerRef.current === null) {
     beatSchedulerRef.current = new TrackBeatScheduler(metronomeSettings);
@@ -734,7 +764,7 @@ export function useMultiTrackAudio(
                 lastBeatKey = beatKey;
                 setCountInState(display.countInState);
               }
-              setCurrentTime(display.songTime);
+              emitPlaybackTime(display.songTime);
               rafIdRef.current = requestAnimationFrame(tickLoop);
             };
             rafIdRef.current = requestAnimationFrame(tickLoop);
@@ -804,6 +834,7 @@ export function useMultiTrackAudio(
         setIsPlaying(true);
 
         let lastReportedBeat = countInPlan ? 1 : -1;
+        let lastReportedPass = 1;
 
         const tick = () => {
           if (countInPlan) {
@@ -813,7 +844,7 @@ export function useMultiTrackAudio(
                 lastReportedBeat = liveCountIn.currentBeat;
                 setCountInState(liveCountIn);
               }
-              setCurrentTime(clampedOffset);
+              emitPlaybackTime(clampedOffset);
               rafIdRef.current = requestAnimationFrame(tick);
               return;
             }
@@ -833,14 +864,17 @@ export function useMultiTrackAudio(
             stopActiveSources();
             offsetSecondsRef.current = 0;
             isPlayingRef.current = false;
-            setCurrentTime(0);
+            emitPlaybackTime(0, true);
             setLoopPass(1);
             setCountInState(null);
             setIsPlaying(false);
             return;
           }
-          setCurrentTime(songTime);
-          setLoopPass(passNumber);
+          emitPlaybackTime(songTime);
+          if (passNumber !== lastReportedPass) {
+            lastReportedPass = passNumber;
+            setLoopPass(passNumber);
+          }
           rafIdRef.current = requestAnimationFrame(tick);
         };
         rafIdRef.current = requestAnimationFrame(tick);
@@ -861,6 +895,7 @@ export function useMultiTrackAudio(
       guitarMode,
       stopActiveSources,
       ensureAudioOutputBus,
+      emitPlaybackTime,
       countInBars,
       fallbackBpm,
       fallbackBeatsPerBar,
@@ -933,9 +968,9 @@ export function useMultiTrackAudio(
     stopActiveSources();
     isPlayingRef.current = false;
     setCountInState(null);
-    setCurrentTime(offsetSecondsRef.current);
+    emitPlaybackTime(offsetSecondsRef.current, true);
     setIsPlaying(false);
-  }, [isLoading, duration, isPlaying, play, resolveCurrentSongPosition, stopActiveSources]);
+  }, [isLoading, duration, isPlaying, play, resolveCurrentSongPosition, stopActiveSources, emitPlaybackTime]);
 
   const stop = useCallback(
     (resetPositionSec?: number) => {
@@ -946,21 +981,21 @@ export function useMultiTrackAudio(
       const target = Math.max(0, Math.min(duration, resetPositionSec ?? defaultReset));
       offsetSecondsRef.current = target;
       setCountInState(null);
-      setCurrentTime(target);
+      emitPlaybackTime(target, true);
       setLoopPass(1);
       setIsPlaying(false);
     },
-    [duration, stopActiveSources],
+    [duration, stopActiveSources, emitPlaybackTime],
   );
 
   const seek = useCallback(
     (timeSeconds: number) => {
       const clamped = Math.max(0, Math.min(timeSeconds, duration));
       offsetSecondsRef.current = clamped;
-      setCurrentTime(clamped);
-      if (isPlaying) startPlaybackFrom(clamped, undefined, false);
+      emitPlaybackTime(clamped, true);
+      if (isPlayingRef.current) startPlaybackFrom(clamped, undefined, false);
     },
-    [duration, isPlaying, startPlaybackFrom],
+    [duration, startPlaybackFrom, emitPlaybackTime],
   );
 
   const setPlaybackRate = useCallback(
@@ -1030,6 +1065,8 @@ export function useMultiTrackAudio(
     playbackRate,
     guitarMode,
     hasSplitGuitar,
+    getCurrentTime,
+    subscribeTime,
     play,
     togglePlay,
     stop,

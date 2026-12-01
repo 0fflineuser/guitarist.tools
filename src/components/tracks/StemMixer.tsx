@@ -12,6 +12,7 @@ import {
 import {
   clampRecorderSplitRatio,
   clampSongPlaybackRate,
+  clampSyncedTabZoom,
   DEFAULT_RECORDER_SPLIT_RATIO,
   DEFAULT_SONG_PLAYBACK_RATE,
   MAX_RECORDER_SPLIT_RATIO,
@@ -23,7 +24,7 @@ import { revealDesktopDataDir } from '../../state/desktopStorage';
 import { usePractice } from '../../state/store';
 import { useTabLibrary } from '../../state/tabLibraryDb';
 import { computeMasterWaveformPeaks, formatTrackTime } from '../../tracks/audioWaveforms';
-import { findBeatStateAtTime, findNearestDownbeatTime } from '../../tracks/beatMapMath';
+import { findNearestDownbeatTime } from '../../tracks/beatMapMath';
 import { formatRecordingDuration } from '../../tracks/recordingUtils';
 import {
   collectAvailableTabCandidates,
@@ -91,6 +92,7 @@ const DEFAULT_METRONOME_SETTINGS: SmartMetronomeSettings = {
 };
 
 const FULL_VIEW_WINDOW: TimelineViewportWindow = { startRatio: 0, endRatio: 1, spanRatio: 1 };
+const DEFAULT_STEM_MIX_STATE = { volume: 1, isMuted: false, isSolo: false } as const;
 const QUICK_LOOP_SPAN_SEC = 8;
 
 function pipelineBadge(mode: TrackJobRecord['mode']): string {
@@ -182,6 +184,22 @@ export function StemMixer({
     savedMixPreset,
   );
 
+  const {
+    seek: seekAudio,
+    stop: stopAudio,
+    play: playAudio,
+    togglePlay: togglePlayAudio,
+    setMasterVolume: setAudioMasterVolume,
+    setPlaybackRate: setAudioPlaybackRate,
+    setVolume: setAudioStemVolume,
+    toggleMute: toggleStemMute,
+    toggleSolo: toggleStemSolo,
+    setGuitarMode: setAudioGuitarMode,
+    getCurrentTime: getAudioCurrentTime,
+    subscribeTime: subscribeAudioTime,
+    ensureAudioOutputBus,
+  } = audio;
+
   const displayMeta = getTrackDisplayMetadata(job);
   const tabCandidates = useMemo(
     () => collectAvailableTabCandidates(practiceData.tabSongs, tabLibrary.tabs),
@@ -201,10 +219,16 @@ export function StemMixer({
   const selectedTabKey = selectedTabKeyOverride ?? autoTabMatch?.candidate.key ?? '';
   const isSyncedTabOpen = syncedTabOpenOverride ?? Boolean(autoTabMatch);
 
-  const handleRecorderStopPlayback = useCallback(() => audio.stop(), [audio]);
+  const handleRecorderStopPlayback = useCallback(() => stopAudio(), [stopAudio]);
 
   const handleCloseSyncedTab = useCallback(() => setSyncedTabOpenOverride(false), []);
   const handleSelectSyncedTabKey = useCallback((nextKey: string) => setSelectedTabKeyOverride(nextKey), []);
+  const handleSyncedTabZoomChange = useCallback(
+    (nextZoom: number) => {
+      updateTrackStudioPrefs({ syncedTabZoom: clampSyncedTabZoom(nextZoom) });
+    },
+    [updateTrackStudioPrefs],
+  );
 
   // Automatically enable count-in when launched from a section exercise (e.g. "Play the solo of ...")
   useEffect(() => {
@@ -216,35 +240,35 @@ export function StemMixer({
   const handleMasterVolumeChange = useCallback(
     (next: number) => {
       if (next > 0.001) lastNonZeroMasterVolRef.current = next;
-      audio.setMasterVolume(next);
+      setAudioMasterVolume(next);
       saveTrackMixPreset(job.id, { masterVolume: next });
     },
-    [audio, job.id, saveTrackMixPreset],
+    [setAudioMasterVolume, job.id, saveTrackMixPreset],
   );
 
   const handlePlaybackRateChange = useCallback(
     (next: number) => {
       const clamped = clampSongPlaybackRate(next);
-      audio.setPlaybackRate(clamped);
+      setAudioPlaybackRate(clamped);
       saveTrackMixPreset(job.id, { playbackRate: clamped });
     },
-    [audio, job.id, saveTrackMixPreset],
+    [setAudioPlaybackRate, job.id, saveTrackMixPreset],
   );
 
   const handleStemVolumeChange = useCallback(
     (stemId: string, volume: number) => {
-      audio.setVolume(stemId, volume);
+      setAudioStemVolume(stemId, volume);
       saveTrackMixPreset(job.id, { stemVolumes: { [stemId]: volume } });
     },
-    [audio, job.id, saveTrackMixPreset],
+    [setAudioStemVolume, job.id, saveTrackMixPreset],
   );
 
   const handleGuitarModeChange = useCallback(
     (mode: GuitarMixMode) => {
-      audio.setGuitarMode(mode);
+      setAudioGuitarMode(mode);
       saveTrackMixPreset(job.id, { guitarMode: mode });
     },
-    [audio, job.id, saveTrackMixPreset],
+    [setAudioGuitarMode, job.id, saveTrackMixPreset],
   );
 
   const handleToggleMasterMute = useCallback(() => {
@@ -269,9 +293,9 @@ export function StemMixer({
   const recorder = usePlayAlongRecorder({
     isEnabled: isRecorderOpen,
     songTitle: displayMeta.title,
-    ensureAudioOutputBus: audio.ensureAudioOutputBus,
+    ensureAudioOutputBus,
     isTrackPlaying: audio.isPlaying,
-    onStartTrackPlayback: audio.play,
+    onStartTrackPlayback: playAudio,
     onStopTrackPlayback: handleRecorderStopPlayback,
     initialGuitarGain: trackPrefs.recordedGuitarGain,
     initialBackingGain: trackPrefs.recordedBackingGain,
@@ -354,7 +378,6 @@ export function StemMixer({
     [effectiveVideoSplitRatio, updateTrackStudioPrefs],
   );
 
-  const progressRatio = audio.duration > 0 ? audio.currentTime / audio.duration : 0;
   const hasAnySolo = job.stems.some((stem) => audio.mixState[stem.id]?.isSolo);
 
   const masterPeaks = useMemo(
@@ -367,11 +390,6 @@ export function StemMixer({
         audio.mixState,
       ),
     [audio.waveforms, job.stems, audio.guitarMode, audio.hasSplitGuitar, audio.mixState],
-  );
-
-  const activeBeat = useMemo(
-    () => findBeatStateAtTime(beatState.effectiveBeats, audio.currentTime),
-    [beatState.effectiveBeats, audio.currentTime],
   );
 
   const downbeatRatios = useMemo(() => {
@@ -401,6 +419,24 @@ export function StemMixer({
     setViewWindow(computeViewportWindow(viewport.scrollLeft, viewport.clientWidth, activeZoom));
   }, [zoom]);
 
+  const handleViewportSync = useCallback(() => {
+    syncViewportWindow();
+  }, [syncViewportWindow]);
+
+  const handleToggleFollowPlayhead = useCallback(() => {
+    setFollowPlayhead((prev) => !prev);
+  }, []);
+
+  const handleToggleSnapToBars = useCallback(() => {
+    setSnapToBars((prev) => !prev);
+  }, []);
+
+  const handleClearLoopRange = useCallback(() => {
+    setLoopRange(null);
+    setDraftLoop(null);
+    setResolvedSection(null);
+  }, []);
+
   // Apply deferred scrollLeft right after React updates the inner zoomed track width
   useEffect(() => {
     const viewport = scrollViewportRef.current;
@@ -414,24 +450,26 @@ export function StemMixer({
     setViewWindow(computeViewportWindow(viewport.scrollLeft, viewport.clientWidth, zoom));
   }, [zoom]);
 
-  // Auto-scroll smoothly when playing while zoomed in and Follow Playhead is enabled
+  // Auto-scroll smoothly when playing while zoomed in and Follow Playhead is enabled (zero React ticks)
   useEffect(() => {
     if (!audio.isPlaying || !followPlayhead || zoom <= 1.01 || audio.duration <= 0) return;
-    const viewport = scrollViewportRef.current;
-    if (!viewport || viewport.clientWidth <= 0) return;
+    return subscribeAudioTime((timeSec) => {
+      const viewport = scrollViewportRef.current;
+      if (!viewport || viewport.clientWidth <= 0) return;
 
-    const vw = viewport.clientWidth;
-    const contentWidth = vw * zoom;
-    const playheadPx = progressRatio * contentWidth;
-    const leftEdge = viewport.scrollLeft;
-    const rightEdge = leftEdge + vw;
+      const vw = viewport.clientWidth;
+      const contentWidth = vw * zoom;
+      const playheadPx = (timeSec / audio.duration) * contentWidth;
+      const leftEdge = viewport.scrollLeft;
+      const rightEdge = leftEdge + vw;
 
-    if (playheadPx < leftEdge + vw * 0.08 || playheadPx > rightEdge - vw * 0.14) {
-      const targetScroll = Math.max(0, Math.min(contentWidth - vw, playheadPx - vw * 0.22));
-      viewport.scrollLeft = targetScroll;
-      setViewWindow(computeViewportWindow(targetScroll, vw, zoom));
-    }
-  }, [audio.isPlaying, followPlayhead, zoom, audio.duration, progressRatio]);
+      if (playheadPx < leftEdge + vw * 0.08 || playheadPx > rightEdge - vw * 0.14) {
+        const targetScroll = Math.max(0, Math.min(contentWidth - vw, playheadPx - vw * 0.22));
+        viewport.scrollLeft = targetScroll;
+        setViewWindow(computeViewportWindow(targetScroll, vw, zoom));
+      }
+    });
+  }, [audio.isPlaying, followPlayhead, zoom, audio.duration, subscribeAudioTime]);
 
   const handleZoomChange = useCallback(
     (rawNextZoom: number, anchorPx?: number) => {
@@ -439,13 +477,14 @@ export function StemMixer({
       const viewport = scrollViewportRef.current;
       if (viewport && viewport.clientWidth > 0) {
         const vw = viewport.clientWidth;
+        const currentRatio = audio.duration > 0 ? getAudioCurrentTime() / audio.duration : 0;
         const resolvedAnchor =
           anchorPx !== undefined
             ? anchorPx
             : audio.duration > 0
               ? Math.max(
                   0,
-                  Math.min(vw, progressRatio * vw * zoom - viewport.scrollLeft),
+                  Math.min(vw, currentRatio * vw * zoom - viewport.scrollLeft),
                 )
               : vw / 2;
         pendingScrollLeftRef.current = computeZoomedScrollLeft(
@@ -460,7 +499,7 @@ export function StemMixer({
       }
       setZoom(nextZoom);
     },
-    [zoom, audio.duration, progressRatio],
+    [zoom, audio.duration, getAudioCurrentTime],
   );
 
   const handleStepZoom = useCallback(
@@ -529,10 +568,10 @@ export function StemMixer({
       setLoopEnabled(true);
       setLoopRange(next);
       if (!audio.isPlaying) {
-        audio.seek(next.startTime);
+        seekAudio(next.startTime);
       }
     },
-    [audio],
+    [audio.isPlaying, seekAudio],
   );
 
   const applyResolvedSection = useCallback(
@@ -541,7 +580,7 @@ export function StemMixer({
       setLoopEnabled(true);
       setLoopRange(section.range);
       if (!audio.isPlaying) {
-        audio.seek(section.range.startTime);
+        seekAudio(section.range.startTime);
       }
       if (audio.duration > 0) {
         const viewport = scrollViewportRef.current;
@@ -555,7 +594,7 @@ export function StemMixer({
         setZoom(target.zoom);
       }
     },
-    [audio],
+    [audio.isPlaying, audio.duration, seekAudio],
   );
 
   const handleSyncedTabReady = useCallback(
@@ -614,32 +653,34 @@ export function StemMixer({
       const decision = resolveTrackSeekWithLoop(targetTime, loopEnabled, loopRange);
       if (decision.nextLoopEnabled !== loopEnabled) setLoopEnabled(decision.nextLoopEnabled);
       if (decision.nextLoopRange !== loopRange) setLoopRange(decision.nextLoopRange);
-      audio.seek(decision.startTime);
+      seekAudio(decision.startTime);
     },
-    [audio, loopEnabled, loopRange],
+    [seekAudio, loopEnabled, loopRange],
   );
 
   const handleSetLoopStart = useCallback(() => {
     if (audio.duration <= 0) return;
+    const nowTime = getAudioCurrentTime();
     const snapBeats = snapToBars ? beatState.effectiveBeats : undefined;
     const endTarget =
-      loopRange && audio.currentTime < loopRange.endTime - 0.3
+      loopRange && nowTime < loopRange.endTime - 0.3
         ? loopRange.endTime
-        : Math.min(audio.duration, audio.currentTime + QUICK_LOOP_SPAN_SEC);
-    const next = normalizeTrackLoopRange(audio.currentTime, endTarget, audio.duration, snapBeats);
+        : Math.min(audio.duration, nowTime + QUICK_LOOP_SPAN_SEC);
+    const next = normalizeTrackLoopRange(nowTime, endTarget, audio.duration, snapBeats);
     if (next) handleCommitLoopRange(next);
-  }, [audio.currentTime, audio.duration, beatState.effectiveBeats, handleCommitLoopRange, loopRange, snapToBars]);
+  }, [getAudioCurrentTime, audio.duration, beatState.effectiveBeats, handleCommitLoopRange, loopRange, snapToBars]);
 
   const handleSetLoopEnd = useCallback(() => {
     if (audio.duration <= 0) return;
+    const nowTime = getAudioCurrentTime();
     const snapBeats = snapToBars ? beatState.effectiveBeats : undefined;
     const startTarget =
-      loopRange && audio.currentTime > loopRange.startTime + 0.3
+      loopRange && nowTime > loopRange.startTime + 0.3
         ? loopRange.startTime
-        : Math.max(0, audio.currentTime - QUICK_LOOP_SPAN_SEC);
-    const next = normalizeTrackLoopRange(startTarget, audio.currentTime, audio.duration, snapBeats);
+        : Math.max(0, nowTime - QUICK_LOOP_SPAN_SEC);
+    const next = normalizeTrackLoopRange(startTarget, nowTime, audio.duration, snapBeats);
     if (next) handleCommitLoopRange(next);
-  }, [audio.currentTime, audio.duration, beatState.effectiveBeats, handleCommitLoopRange, loopRange, snapToBars]);
+  }, [getAudioCurrentTime, audio.duration, beatState.effectiveBeats, handleCommitLoopRange, loopRange, snapToBars]);
 
   const handleMetronomeSettingsChange = useCallback(
     (patch: Partial<SmartMetronomeSettings>) => {
@@ -651,14 +692,16 @@ export function StemMixer({
     [updateTrackStudioPrefs],
   );
 
+  const { analyzeNow: analyzeBeatMapNow } = beatState;
+
   const handleAnalyzeBeats = useCallback(
     async (force = false) => {
-      const detected = await beatState.analyzeNow(force);
+      const detected = await analyzeBeatMapNow(force);
       if (detected && detected.beats.length > 0) {
         setMetronomeSettings((prev) => ({ ...prev, enabled: true }));
       }
     },
-    [beatState],
+    [analyzeBeatMapNow],
   );
 
   const handleWaveformSeek = useCallback(
@@ -679,7 +722,7 @@ export function StemMixer({
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'BUTTON') return;
       if (event.code === 'Space') {
         event.preventDefault();
-        audio.togglePlay();
+        togglePlayAudio();
       } else if (event.key.toLowerCase() === 'l' && !event.metaKey && !event.ctrlKey) {
         event.preventDefault();
         handleToggleLoop();
@@ -702,7 +745,14 @@ export function StemMixer({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [audio, handleToggleLoop, handleStepZoom, handleZoomChange, handlePlaybackRateChange]);
+  }, [
+    togglePlayAudio,
+    audio.playbackRate,
+    handleToggleLoop,
+    handleStepZoom,
+    handleZoomChange,
+    handlePlaybackRateChange,
+  ]);
 
   const visibleStems = job.stems.filter((stem) => {
     if (!audio.hasSplitGuitar) return true;
@@ -821,8 +871,11 @@ export function StemMixer({
           candidates={tabCandidates}
           selectedKey={selectedTabKey}
           autoMatchedKey={autoTabMatch?.candidate.key ?? null}
-          currentTime={audio.currentTime}
+          getCurrentTime={getAudioCurrentTime}
+          subscribeTime={subscribeAudioTime}
           isPlaying={audio.isPlaying}
+          tabZoom={trackPrefs.syncedTabZoom}
+          onTabZoomChange={handleSyncedTabZoomChange}
           onSelectKey={handleSelectSyncedTabKey}
           onSeekSong={handleSongSeek}
           onClose={handleCloseSyncedTab}
@@ -953,6 +1006,8 @@ export function StemMixer({
         <TrackLoopTimeline
           currentTime={audio.currentTime}
           duration={audio.duration}
+          getCurrentTime={getAudioCurrentTime}
+          subscribeTime={subscribeAudioTime}
           disabled={audio.isLoading}
           countInState={audio.countInState}
           masterPeaks={masterPeaks}
@@ -968,10 +1023,10 @@ export function StemMixer({
           onZoomChange={handleZoomChange}
           onStepZoom={handleStepZoom}
           onZoomToLoop={handleZoomToLoop}
-          onToggleFollowPlayhead={() => setFollowPlayhead((prev) => !prev)}
+          onToggleFollowPlayhead={handleToggleFollowPlayhead}
           onJumpToRatio={handleJumpToRatio}
-          onViewportScroll={() => syncViewportWindow()}
-          onViewportResize={() => syncViewportWindow()}
+          onViewportScroll={handleViewportSync}
+          onViewportResize={handleViewportSync}
           onSeek={handleSongSeek}
           onDraftLoopChange={setDraftLoop}
           onCommitLoopRange={handleCommitLoopRange}
@@ -984,22 +1039,20 @@ export function StemMixer({
             isPlaying={audio.isPlaying}
             loopPass={audio.loopPass}
             snapToBars={snapToBars}
-            onToggleSnapToBars={() => setSnapToBars((prev) => !prev)}
+            onToggleSnapToBars={handleToggleSnapToBars}
             onSetLoopStart={handleSetLoopStart}
             onSetLoopEnd={handleSetLoopEnd}
             onZoomToLoop={handleZoomToLoop}
-            onClearLoopRange={() => {
-              setLoopRange(null);
-              setDraftLoop(null);
-              setResolvedSection(null);
-            }}
+            onClearLoopRange={handleClearLoopRange}
           />
         )}
       </Card>
 
       <SmartMetronomeBar
         beatMap={beatState.beatMap}
-        activeBeat={activeBeat}
+        effectiveBeats={beatState.effectiveBeats}
+        getCurrentTime={getAudioCurrentTime}
+        subscribeTime={subscribeAudioTime}
         isPlaying={audio.isPlaying}
         isLoadingBeatMap={beatState.isLoading}
         isAnalyzing={beatState.isAnalyzing}
@@ -1014,7 +1067,7 @@ export function StemMixer({
       <Card className={styles.stemRack}>
         <ul className={styles.stemList} role="list" aria-label="Separated audio tracks">
           {visibleStems.map((stem) => {
-            const state = audio.mixState[stem.id] ?? { volume: 1, isMuted: false, isSolo: false };
+            const state = audio.mixState[stem.id] ?? DEFAULT_STEM_MIX_STATE;
             const isDimmed = state.isMuted || (hasAnySolo && !state.isSolo);
             return (
               <StemTrackRow
@@ -1027,12 +1080,14 @@ export function StemMixer({
                 loopRatios={loopRatios}
                 mixState={state}
                 isDimmed={isDimmed}
-                progressRatio={progressRatio}
+                duration={audio.duration}
+                getCurrentTime={getAudioCurrentTime}
+                subscribeTime={subscribeAudioTime}
                 viewStartRatio={viewWindow.startRatio}
                 viewEndRatio={viewWindow.endRatio}
-                onVolumeChange={(vol) => handleStemVolumeChange(stem.id, vol)}
-                onToggleMute={() => audio.toggleMute(stem.id)}
-                onToggleSolo={() => audio.toggleSolo(stem.id)}
+                onVolumeChange={handleStemVolumeChange}
+                onToggleMute={toggleStemMute}
+                onToggleSolo={toggleStemSolo}
                 onSeekRatio={handleWaveformSeek}
                 onWheelNavigate={handleStemWheelNavigate}
               />

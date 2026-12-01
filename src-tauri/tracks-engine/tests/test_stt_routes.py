@@ -99,3 +99,25 @@ def test_stt_prepare_downloads_and_loads_model(tmp_path: Path) -> None:
     res = client.post("/api/stt/prepare")
     assert res.status_code == 200
     assert res.json()["loaded"] is True
+
+
+def test_decode_wav_bytes_to_float32_16k_without_pyav() -> None:
+    import io
+    import wave
+
+    import numpy as np
+
+    from app.engines.whisper_stt import decode_wav_bytes_to_float32_16k
+
+    buf = io.BytesIO()
+    samples = (np.sin(np.linspace(0, 10 * np.pi, 1600)) * 16000).astype("<i2")
+    with wave.open(buf, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(16000)
+        wf.writeframes(samples.tobytes())
+
+    decoded = decode_wav_bytes_to_float32_16k(buf.getvalue())
+    assert decoded.dtype == np.float32
+    assert decoded.shape == (1600,)
+    assert float(np.max(np.abs(decoded))) > 0.4

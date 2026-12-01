@@ -21,13 +21,14 @@ const FIXED_PX_PER_STEP = 12;
 const DEFAULT_CONTAINER_WIDTH_PX = 960;
 
 /** Exact fixed measure width in px — never stretches responsively to fill leftover space. */
-function getFixedMeasureWidthPx(bar: TabBar): number {
+function getFixedMeasureWidthPx(bar: TabBar, zoom = 1): number {
   const beats = bar.beats ?? 4;
-  return Math.max(
+  const base = Math.max(
     FIXED_MIN_MEASURE_PX,
     Math.round(beats * FIXED_PX_PER_BEAT),
     bar.columns.length * FIXED_PX_PER_STEP,
   );
+  return Math.round(base * zoom);
 }
 
 interface TabSheetViewProps {
@@ -39,6 +40,8 @@ interface TabSheetViewProps {
   loopEnabled: boolean;
   loopRange: TabLoopRange | null;
   isPlaying: boolean;
+  /** Optional scale factor (e.g. 0.75–1.8) for crisp non-stretching tab zooming. */
+  zoom?: number;
   /** Optional first bar offset when rendering a 2-line slice of a longer song. */
   showTopMeta?: boolean;
   /** Controls auto-scrolling when active system changes (defaults to 'nearest'). */
@@ -608,10 +611,146 @@ const TabMeasureView = memo(function TabMeasureView({
   );
 });
 
+interface TabSystemGroup {
+  readonly bars: readonly TabBar[];
+  readonly startOffset: number;
+  readonly hasArticulations: boolean;
+  readonly gridTemplateColumns: string;
+}
+
+interface TabSystemRowProps {
+  readonly sys: TabSystemGroup;
+  readonly sysIdx: number;
+  readonly allBars: readonly TabBar[];
+  readonly stringLabels: readonly string[];
+  readonly isDeferred: boolean;
+  readonly activeBarIdx: number;
+  readonly activeStep: number;
+  readonly loopEnabled: boolean;
+  readonly systemLoop: TabLoopRange | null;
+  readonly hasMatchEntries: boolean;
+  readonly matchMap: Record<string, 'hit' | 'miss'>;
+  readonly isPlaying: boolean;
+  readonly onStartNewDrag: (pos: TabPos, clientX: number, clientY: number) => void;
+  readonly onStartResizeDrag: (edge: 'start' | 'end') => void;
+  readonly onJumpToPos: (pos: TabPos) => void;
+  readonly activeRef?: (el: HTMLDivElement | null) => void;
+}
+
+/**
+ * Memoized staff system row: skips all ~50 unaffected rows when the playhead advances inside
+ * the active bar, cutting per-step React reconciliation work from O(bars) to O(systems).
+ */
+const TabSystemRow = memo(function TabSystemRow({
+  sys,
+  sysIdx,
+  allBars,
+  stringLabels,
+  isDeferred,
+  activeBarIdx,
+  activeStep,
+  loopEnabled,
+  systemLoop,
+  hasMatchEntries,
+  matchMap,
+  isPlaying,
+  onStartNewDrag,
+  onStartResizeDrag,
+  onJumpToPos,
+  activeRef,
+}: TabSystemRowProps) {
+  const measuresGridStyle = useMemo(
+    () => ({ gridTemplateColumns: sys.gridTemplateColumns }),
+    [sys.gridTemplateColumns],
+  );
+
+  return (
+    <div
+      ref={activeRef}
+      className={`${styles.tabSystem} ${isDeferred ? styles.tabSystemDeferred : styles.tabSystemContained}`}
+    >
+      <div
+        className={`${styles.systemClef} ${sysIdx === 0 ? styles.systemClefFirst : ''}`}
+        aria-hidden="true"
+      >
+        <div
+          className={`${styles.clefHeaderSpacer} ${sys.hasArticulations ? styles.clefHeaderTall : ''}`}
+        />
+        <div className={styles.clefStaff}>
+          <div className={styles.clefLinesBackdrop}>
+            {stringLabels.map((l, sIdx) => (
+              <div key={`${sIdx}-${l}`} className={styles.clefLine} />
+            ))}
+          </div>
+          {sysIdx === 0 ? (
+            <div className={styles.clefSignatureInner}>
+              <div className={styles.tabWordClef}>
+                <span>T</span>
+                <span>A</span>
+                <span>B</span>
+              </div>
+              <div className={styles.timeSigStack}>
+                <span>{sys.bars[0]?.beats ?? 4}</span>
+                <span>4</span>
+              </div>
+            </div>
+          ) : (
+            <div className={styles.clefTuningStack}>
+              {stringLabels.map((label, sIdx) => (
+                <span key={`${sIdx}-${label}`} className={`${styles.clefStringLabel} mono-tabular`}>
+                  {label}
+                </span>
+              ))}
+            </div>
+          )}
+        </div>
+        <div className={styles.clefFooterSpacer} />
+      </div>
+
+      <div className={styles.systemMeasures} style={measuresGridStyle}>
+        {sys.bars.map((bar, bPos) => {
+          const globalPos = sys.startOffset + bPos;
+          const [loopStartStep, loopEndStep] = getBarLoopSlice(bar.index, bar.columns.length, systemLoop);
+          const barMatchStates = hasMatchEntries
+            ? bar.columns
+                .map((c) => {
+                  const s = matchMap[c.id];
+                  return s === 'hit' ? 'h' : s === 'miss' ? 'm' : '.';
+                })
+                .join('')
+            : '';
+
+          return (
+            <TabMeasureView
+              key={bar.index}
+              bar={bar}
+              nextBarFirstCol={allBars[globalPos + 1]?.columns[0]}
+              stringLabels={stringLabels}
+              isLastBarOfSong={globalPos === allBars.length - 1}
+              systemHasArticulations={sys.hasArticulations}
+              activeStep={activeBarIdx === bar.index ? activeStep : -1}
+              loopEnabled={loopEnabled}
+              loopStartStep={loopStartStep}
+              loopEndStep={loopEndStep}
+              hasLoopStartHandle={systemLoop !== null && systemLoop.startBar === bar.index}
+              hasLoopEndHandle={systemLoop !== null && systemLoop.endBar === bar.index}
+              barMatchStates={barMatchStates}
+              isPlaying={isPlaying}
+              onStartNewDrag={onStartNewDrag}
+              onStartResizeDrag={onStartResizeDrag}
+              onJumpToPos={onJumpToPos}
+            />
+          );
+        })}
+      </div>
+    </div>
+  );
+});
+
 /**
  * Engraved Ultimate Guitar-style continuous 6-string TAB sheet renderer optimized for
- * 60–120 FPS loop dragging even on 250+ bar songs via per-measure memoization,
- * cached numeric hitboxes, rAF coalescing, and CSS content-visibility containment.
+ * 60–120 FPS playback & loop dragging even on 250+ bar songs via per-system & per-measure
+ * memoization, cached numeric hitboxes, rAF coalescing, and CSS content-visibility containment.
  */
 export const TabSheetView = memo(function TabSheetView({
   bars,
@@ -622,6 +761,7 @@ export const TabSheetView = memo(function TabSheetView({
   loopEnabled,
   loopRange,
   isPlaying,
+  zoom = 1,
   showTopMeta = true,
   autoScrollMode = 'nearest',
   onLoopRangeChange,
@@ -669,12 +809,20 @@ export const TabSheetView = memo(function TabSheetView({
   const visibleLoop = loopEnabled ? (isDraggingLoop ? draftLoop : loopRange) : null;
   const activeBarIdx = activeCursor?.bar ?? -1;
 
-  const systems = useMemo(() => {
-    const maxRowWidth = Math.max(FIXED_CLEF_WIDTH_PX + FIXED_MIN_MEASURE_PX, containerWidthPx);
-    const grouped: Array<{ bars: TabBar[]; startOffset: number; hasArticulations: boolean }> = [];
+  const activeStep = activeCursor?.step ?? -1;
+
+  const setActiveSystemNode = useCallback((el: HTMLDivElement | null) => {
+    activeSystemRef.current = el;
+  }, []);
+
+  const systems = useMemo<readonly TabSystemGroup[]>(() => {
+    const clefWidth = Math.round(FIXED_CLEF_WIDTH_PX * zoom);
+    const minBarWidth = Math.round(FIXED_MIN_MEASURE_PX * zoom);
+    const maxRowWidth = Math.max(clefWidth + minBarWidth, containerWidthPx);
+    const grouped: TabSystemGroup[] = [];
     let currentBars: TabBar[] = [];
     let currentStartOffset = 0;
-    let usedWidth = FIXED_CLEF_WIDTH_PX;
+    let usedWidth = clefWidth;
 
     const flushRow = () => {
       if (currentBars.length === 0) return;
@@ -689,24 +837,32 @@ export const TabSheetView = memo(function TabSheetView({
           ),
         ),
       );
-      grouped.push({ bars: currentBars, startOffset: currentStartOffset, hasArticulations });
+      const gridTemplateColumns = currentBars
+        .map((b) => `${getFixedMeasureWidthPx(b, zoom)}px`)
+        .join(' ');
+      grouped.push({
+        bars: currentBars,
+        startOffset: currentStartOffset,
+        hasArticulations,
+        gridTemplateColumns,
+      });
     };
 
     for (let i = 0; i < bars.length; i += 1) {
       const bar = bars[i]!;
-      const barWidth = getFixedMeasureWidthPx(bar);
+      const barWidth = getFixedMeasureWidthPx(bar, zoom);
       if (currentBars.length > 0 && usedWidth + barWidth > maxRowWidth) {
         flushRow();
         currentBars = [];
         currentStartOffset = i;
-        usedWidth = FIXED_CLEF_WIDTH_PX;
+        usedWidth = clefWidth;
       }
       currentBars.push(bar);
       usedWidth += barWidth;
     }
     flushRow();
     return grouped;
-  }, [bars, containerWidthPx]);
+  }, [bars, containerWidthPx, zoom]);
 
   const activeSystemIdx = useMemo(
     () =>
@@ -718,18 +874,27 @@ export const TabSheetView = memo(function TabSheetView({
 
   useEffect(() => {
     if (autoScrollMode === 'none' || activeSystemIdx < 0 || !activeSystemRef.current) return;
+    const prefersReducedMotion =
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const behavior: ScrollBehavior = prefersReducedMotion ? 'auto' : 'smooth';
+
     if (autoScrollMode === 'container-top') {
       const el = activeSystemRef.current;
       const scroller = el.closest('[data-tab-scroll-viewport]') as HTMLElement | null;
       if (scroller) {
-        const elRect = el.getBoundingClientRect();
-        const scrollerRect = scroller.getBoundingClientRect();
-        const targetTop = Math.max(0, scroller.scrollTop + (elRect.top - scrollerRect.top) - 8);
-        scroller.scrollTo({ top: targetTop, behavior: 'smooth' });
+        const targetTop =
+          el.offsetParent === scroller
+            ? Math.max(0, el.offsetTop - 8)
+            : Math.max(0, scroller.scrollTop + (el.getBoundingClientRect().top - scroller.getBoundingClientRect().top) - 8);
+        if (Math.abs(scroller.scrollTop - targetTop) >= 4) {
+          scroller.scrollTo({ top: targetTop, behavior });
+        }
         return;
       }
     }
-    activeSystemRef.current.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    activeSystemRef.current.scrollIntoView({ behavior, block: 'nearest' });
   }, [activeSystemIdx, autoScrollMode]);
 
   const snapshotMeasureBoxes = useCallback(() => {
@@ -890,10 +1055,11 @@ export const TabSheetView = memo(function TabSheetView({
         styles.sheetContainer,
         loopEnabled ? styles.sheetLoopMode : '',
         isDraggingLoop ? styles.sheetDragging : '',
+        isPlaying ? styles.sheetPlaying : '',
       ]
         .filter(Boolean)
         .join(' ')}
-      style={{ '--string-count': tuning.stringCount } as CSSProperties}
+      style={{ '--string-count': tuning.stringCount, '--tab-zoom': zoom } as CSSProperties}
       role="region"
       aria-label={`Continuous ${tuning.stringCount}-string guitar tablature`}
     >
@@ -913,96 +1079,36 @@ export const TabSheetView = memo(function TabSheetView({
 
       {systems.map((sys, sysIdx) => {
         const isSystemActive = sysIdx === activeSystemIdx;
-        const isDeferredBelowFold = sysIdx >= 3;
+        // Keep initial fold + a 4-row lookahead/lookbehind window pre-laid-out to prevent mid-scroll pop-in
+        const isDeferredBelowFold =
+          sysIdx >= 3 && (activeSystemIdx < 0 || Math.abs(sysIdx - activeSystemIdx) > 4);
+        const firstBarIdx = sys.bars[0]?.index ?? -1;
+        const lastBarIdx = sys.bars[sys.bars.length - 1]?.index ?? -1;
+        const systemLoop =
+          visibleLoop && visibleLoop.endBar >= firstBarIdx && visibleLoop.startBar <= lastBarIdx
+            ? visibleLoop
+            : null;
 
         return (
-          <div
+          <TabSystemRow
             key={sysIdx}
-            ref={isSystemActive ? activeSystemRef : null}
-            className={`${styles.tabSystem} ${isDeferredBelowFold ? styles.tabSystemDeferred : styles.tabSystemContained}`}
-          >
-            <div
-              className={`${styles.systemClef} ${sysIdx === 0 ? styles.systemClefFirst : ''}`}
-              aria-hidden="true"
-            >
-              <div
-                className={`${styles.clefHeaderSpacer} ${sys.hasArticulations ? styles.clefHeaderTall : ''}`}
-              />
-              <div className={styles.clefStaff}>
-                <div className={styles.clefLinesBackdrop}>
-                  {stringLabels.map((l, sIdx) => (
-                    <div key={`${sIdx}-${l}`} className={styles.clefLine} />
-                  ))}
-                </div>
-                {sysIdx === 0 ? (
-                  <div className={styles.clefSignatureInner}>
-                    <div className={styles.tabWordClef}>
-                      <span>T</span>
-                      <span>A</span>
-                      <span>B</span>
-                    </div>
-                    <div className={styles.timeSigStack}>
-                      <span>{sys.bars[0]?.beats ?? 4}</span>
-                      <span>4</span>
-                    </div>
-                  </div>
-                ) : (
-                  <div className={styles.clefTuningStack}>
-                    {stringLabels.map((label, sIdx) => (
-                      <span key={`${sIdx}-${label}`} className={`${styles.clefStringLabel} mono-tabular`}>
-                        {label}
-                      </span>
-                    ))}
-                  </div>
-                )}
-              </div>
-              <div className={styles.clefFooterSpacer} />
-            </div>
-
-            <div
-              className={styles.systemMeasures}
-              style={{
-                gridTemplateColumns: sys.bars
-                  .map((b) => `${getFixedMeasureWidthPx(b)}px`)
-                  .join(' '),
-              }}
-            >
-              {sys.bars.map((bar, bPos) => {
-                const globalPos = sys.startOffset + bPos;
-                const [loopStartStep, loopEndStep] = getBarLoopSlice(bar.index, bar.columns.length, visibleLoop);
-                const barMatchStates = hasMatchEntries
-                  ? bar.columns
-                      .map((c) => {
-                        const s = matchMap[c.id];
-                        return s === 'hit' ? 'h' : s === 'miss' ? 'm' : '.';
-                      })
-                      .join('')
-                  : '';
-
-                return (
-                  <TabMeasureView
-                    key={bar.index}
-                    bar={bar}
-                    nextBarFirstCol={bars[globalPos + 1]?.columns[0]}
-                    stringLabels={stringLabels}
-                    isLastBarOfSong={globalPos === bars.length - 1}
-                    systemHasArticulations={sys.hasArticulations}
-                    activeStep={activeBarIdx === bar.index ? (activeCursor?.step ?? -1) : -1}
-                    loopEnabled={loopEnabled}
-                    loopStartStep={loopStartStep}
-                    loopEndStep={loopEndStep}
-                    hasLoopStartHandle={visibleLoop !== null && visibleLoop.startBar === bar.index}
-                    hasLoopEndHandle={visibleLoop !== null && visibleLoop.endBar === bar.index}
-                    barMatchStates={barMatchStates}
-                    isPlaying={isPlaying}
-                    onStartNewDrag={startNewLoopDrag}
-                    onStartResizeDrag={startResizeLoopDrag}
-                    onJumpToPos={onJumpToPos}
-                  />
-                );
-              })}
-            </div>
-          </div>
+            sys={sys}
+            sysIdx={sysIdx}
+            allBars={bars}
+            stringLabels={stringLabels}
+            isDeferred={isDeferredBelowFold}
+            activeBarIdx={isSystemActive ? activeBarIdx : -1}
+            activeStep={isSystemActive ? activeStep : -1}
+            loopEnabled={loopEnabled}
+            systemLoop={systemLoop}
+            hasMatchEntries={hasMatchEntries}
+            matchMap={matchMap}
+            isPlaying={isPlaying}
+            onStartNewDrag={startNewLoopDrag}
+            onStartResizeDrag={startResizeLoopDrag}
+            onJumpToPos={onJumpToPos}
+            activeRef={isSystemActive ? setActiveSystemNode : undefined}
+          />
         );
       })}
     </div>

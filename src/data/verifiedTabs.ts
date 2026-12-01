@@ -5,8 +5,19 @@ import {
   type StructuredBarNoteInput,
   type TabBar,
 } from '../domain/tabModel';
+import { buildVerifiedBreakingTheLawBars } from './verified/breakingTheLaw';
+import { buildVerifiedForWhomTheBellTollsBars } from './verified/forWhomTheBellTolls';
+import { buildVerifiedHolyDiverBars } from './verified/holyDiver';
+import { buildVerifiedTheTrooperBars } from './verified/theTrooper';
 
-export const VERIFIED_TAB_REVISION = 2;
+export {
+  buildVerifiedBreakingTheLawBars,
+  buildVerifiedForWhomTheBellTollsBars,
+  buildVerifiedHolyDiverBars,
+  buildVerifiedTheTrooperBars,
+};
+
+export const VERIFIED_TAB_REVISION = 3;
 
 function n(
   s: number,
@@ -286,8 +297,10 @@ export function buildVerifiedSeekAndDestroyBars(): TabBar[] {
 
   // Pre-Solo @ 208 BPM (Bars 113..132)
   pushBar(8, [n(5, 7, 0, 6), n(4, 9, 0, 6)], { section: 'Pre-Solo', bpm: 208 }); // Bar 113
-  // Bars 114..116 (3-bar rest in PDF)
-  barNo = 117;
+  // Bars 114..116 (3-bar rest in PDF — emitted explicitly so synced tab bars stay locked to audio)
+  pushBar(8, []); // Bar 114
+  pushBar(8, []); // Bar 115
+  pushBar(8, []); // Bar 116
   pushFastSoloRiff(4); // Bars 117..132
 
   // Solo @ 208 BPM (Bars 133..165)
@@ -306,13 +319,38 @@ export function buildVerifiedSeekAndDestroyBars(): TabBar[] {
     pushBar(8, [n(5, 9, 0, 2), n(4, 11, 0, 2), n(5, 8, 2, 6), n(4, 10, 2, 6)]);
   }
   pushFastSoloRiff(3); // Bars 147..158
-  // Bars 159..163 final fast solo run
-  pushFastSoloRiff(1);
+  // Bars 159..163 final fast solo run (Bars 162 & 163 both end on A-3(pm) A-2(pm) per PDF p.5)
   pushBar(8, [
-    n(5, 3, 0, 1, { k: 'pm' }), n(5, 2, 1, 1, { k: 'pm' }), n(5, 0, 2, 1, { k: 'pm' }),
-    n(4, 3, 3, 1), n(4, 2, 4, 1), n(4, 0, 5, 1),
-    n(5, 3, 6, 1, { k: 'pm' }), n(5, 2, 7, 1, { k: 'pm' }),
-  ]);
+    n(4, 5, 0, 1),
+    n(5, 0, 1, 1, { k: 'pm' }), n(5, 0, 2, 1, { k: 'pm' }),
+    n(4, 7, 3, 1),
+    n(5, 0, 4, 1, { k: 'pm' }), n(5, 0, 5, 1, { k: 'pm' }),
+    n(4, 7, 6, 1),
+    n(5, 0, 7, 1, { k: 'pm' }),
+  ]); // Bar 159
+  pushBar(8, [
+    n(3, 5, 0, 1), n(4, 5, 0, 1),
+    n(5, 0, 1, 1, { k: 'pm' }), n(5, 0, 2, 1, { k: 'pm' }),
+    n(4, 7, 3, 1),
+    n(5, 0, 4, 1, { k: 'pm' }), n(5, 0, 5, 1, { k: 'pm' }),
+    n(4, 7, 6, 1),
+    n(5, 0, 7, 1, { k: 'pm' }),
+  ]); // Bar 160
+  pushBar(8, [
+    n(3, 4, 0, 1), n(4, 4, 0, 1),
+    n(5, 0, 1, 1, { k: 'pm' }), n(5, 0, 2, 1, { k: 'pm' }),
+    n(4, 7, 3, 1),
+    n(5, 0, 4, 1, { k: 'pm' }), n(5, 0, 5, 1, { k: 'pm' }),
+    n(4, 7, 6, 1),
+    n(5, 0, 7, 1, { k: 'pm' }),
+  ]); // Bar 161
+  for (let endRun = 0; endRun < 2; endRun++) {
+    pushBar(8, [
+      n(5, 3, 0, 1, { k: 'pm' }), n(5, 2, 1, 1, { k: 'pm' }), n(5, 0, 2, 1, { k: 'pm' }),
+      n(4, 3, 3, 1), n(4, 2, 4, 1), n(4, 0, 5, 1),
+      n(5, 3, 6, 1, { k: 'pm' }), n(5, 2, 7, 1, { k: 'pm' }),
+    ]); // Bars 162..163
+  }
   pushBar(8, [n(6, 0, 0, 8), n(5, 2, 0, 8), n(4, 2, 0, 8)]); // Bar 164 E5
   pushBar(4, [], { beats: 2, sustain: true }); // Bar 165 2/4
 
@@ -325,7 +363,22 @@ export function buildVerifiedSeekAndDestroyBars(): TabBar[] {
   // Verse 3, Pre-Chorus 3, Chorus 3 (Bars 191..223)
   pushVerseCycle(4, { section: 'Verse 3' });
   pushPreChorus('Pre-Chorus');
-  pushChorusCycles(4, false, 'Chorus');
+  pushChorusCycles(3, false, 'Chorus'); // Bars 208..219
+  // Bars 220..223 final chorus cycle ending on G5 (10/12) pickup into Outro (PDF p.7)
+  pushBar(8, [n(5, 10, 0, 8), n(4, 12, 0, 8)]); // Bar 220
+  pushBar(8, [n(5, 9, 0, 2), n(4, 11, 0, 2), n(5, 8, 2, 6), n(4, 10, 2, 6)]); // Bar 221
+  pushBar(8, [
+    n(5, 7, 0, 1), n(4, 9, 0, 1),
+    n(6, 0, 1, 1, { k: 'pm' }), n(6, 0, 2, 1, { k: 'pm' }), n(6, 0, 3, 1, { k: 'pm' }),
+    n(6, 0, 4, 1, { k: 'pm' }), n(6, 0, 5, 1, { k: 'pm' }), n(6, 0, 6, 1, { k: 'pm' }),
+    n(6, 0, 7, 1, { k: 'pm' }),
+  ]); // Bar 222
+  pushBar(8, [
+    n(6, 0, 0, 1, { k: 'pm' }), n(6, 0, 1, 1, { k: 'pm' }), n(6, 0, 2, 1, { k: 'pm' }),
+    n(6, 0, 3, 1, { k: 'pm' }), n(6, 0, 4, 1, { k: 'pm' }), n(6, 0, 5, 1, { k: 'pm' }),
+    n(6, 0, 6, 1, { k: 'pm' }),
+    n(5, 10, 7, 1), n(4, 12, 7, 1),
+  ]); // Bar 223
 
   // Outro (Bars 224..259)
   for (let o = 0; o < 4; o++) {
@@ -355,22 +408,26 @@ export function buildVerifiedSeekAndDestroyBars(): TabBar[] {
       n(6, 0, 5, 1, { k: 'pm' }), n(6, 0, 6, 1, { k: 'pm' }),
       n(5, 5, 7, 1), n(4, 7, 7, 1),
     ]);
+    // Bar 239 (final bar of 4th cycle) ends on E-12 slide down into Bar 240 (PDF p.8)
     pushBar(8, [
       n(5, 7, 0, 1), n(4, 9, 0, 1),
       n(6, 0, 1, 1, { k: 'pm' }), n(6, 0, 2, 1, { k: 'pm' }), n(6, 0, 3, 1, { k: 'pm' }),
       n(6, 0, 4, 1, { k: 'pm' }), n(6, 0, 5, 1, { k: 'pm' }), n(6, 0, 6, 1, { k: 'pm' }),
-      n(5, 10, 7, 1), n(4, 12, 7, 1),
+      ...(o === 3 ? [n(6, 12, 7, 1, { k: 's' })] : [n(5, 10, 7, 1), n(4, 12, 7, 1)]),
     ]);
   }
-  // Chromatic Outro riff (Bars 240..255)
-  for (let r = 0; r < 7; r++) {
+  // Chromatic Outro riff (Bars 240..254: 7 full 2-bar cycles + Bar 254)
+  const pushChromaticOutroOddBar = () => {
     pushBar(8, [
       n(6, 0, 0, 1, { k: 'pm' }), n(6, 0, 1, 1, { k: 'pm' }),
-      n(5, 2, 2, 1),
+      n(6, 0, 2, 1, { k: 'pm' }), n(5, 2, 2, 1),
       n(6, 0, 3, 1, { k: 'pm' }), n(6, 0, 4, 1, { k: 'pm' }),
       n(5, 3, 5, 1), n(4, 5, 5, 1),
       n(6, 0, 6, 1, { k: 'pm' }), n(6, 0, 7, 1, { k: 'pm' }),
     ]);
+  };
+  for (let r = 0; r < 7; r++) {
+    pushChromaticOutroOddBar();
     pushBar(8, [
       n(5, 2, 0, 1), n(4, 4, 0, 1),
       n(6, 0, 1, 1, { k: 'pm' }), n(6, 0, 2, 1, { k: 'pm' }),
@@ -380,6 +437,7 @@ export function buildVerifiedSeekAndDestroyBars(): TabBar[] {
       n(5, 3, 7, 1), n(4, 5, 7, 1),
     ]);
   }
+  pushChromaticOutroOddBar(); // Bar 254 (PDF p.8)
   // Bar 255 (5/4 bar) + Bars 256..258 turnaround fills + Bar 259 final E7#9 stab
   pushBar(
     10,
@@ -468,6 +526,7 @@ export function buildVerifiedRunToTheHillsBars(): TabBar[] {
       pushGallopBar(5, 5, 4, 7, rep === 0 ? { section: sectionName } : undefined);
       pushGallopBar(5, 5, 4, 7);
       pushGallopBar(5, 3, 4, 5);
+      // 2nd repeat ends on open A-0 pickup into Pre-Chorus (PDF p.2 Bar 34 & p.3 Bar 63)
       pushBar(8, [
         n(5, 3, 0, 1), n(4, 5, 0, 1),
         n(5, 3, 1, 1), n(4, 5, 1, 1),
@@ -476,7 +535,7 @@ export function buildVerifiedRunToTheHillsBars(): TabBar[] {
         n(5, 3, 4, 1), n(4, 5, 4, 1),
         n(5, 3, 5, 1), n(4, 5, 5, 1),
         n(5, 2, 6, 1), n(4, 5, 6, 1),
-        n(5, 2, 7, 1), n(4, 5, 7, 1),
+        ...(rep === 1 ? [n(5, 0, 7, 1)] : [n(5, 2, 7, 1), n(4, 5, 7, 1)]),
       ]);
     }
   };
@@ -514,28 +573,43 @@ export function buildVerifiedRunToTheHillsBars(): TabBar[] {
     ]);
   };
 
-  const pushChorus = (repeats = 2) => {
+  const pushChorus = (repeats = 2, endMode: 'walk' | 'ring-g5' | 'solo-pickup' | 'short-outro' = 'ring-g5') => {
     for (let r = 0; r < repeats; r++) {
+      const isLast = r === repeats - 1;
       // G5 tied 2 bars
       pushBar(8, [n(6, 3, 0, 8), n(5, 5, 0, 8), n(4, 5, 0, 8)], r === 0 ? { section: 'Chorus' } : undefined);
-      pushBar(8, [n(6, 3, 0, 4, { tie: true }), n(5, 5, 0, 4, { tie: true }), n(4, 5, 0, 4, { tie: true }), n(6, 3, 4, 4), n(5, 5, 4, 4), n(4, 5, 4, 4)]);
+      pushBar(8, [
+        n(6, 3, 0, 8, { tie: true }), n(5, 5, 0, 8, { tie: true }), n(4, 5, 0, 8, { tie: true }),
+      ]);
       // F5 tied 2 bars
       pushBar(8, [n(6, 1, 0, 8), n(5, 3, 0, 8), n(4, 3, 0, 8)]);
       pushBar(8, [n(6, 1, 0, 8, { tie: true }), n(5, 3, 0, 8, { tie: true }), n(4, 3, 0, 8, { tie: true })]);
+      if (isLast && endMode === 'short-outro') {
+        return; // Bars 141..144 finish on F5 before Outro C5 on Bar 145 (PDF p.5)
+      }
       // C5 -> C5 / B5
       pushBar(8, [n(5, 3, 0, 8), n(4, 5, 0, 8), n(3, 5, 0, 8)]);
       pushBar(8, [
         n(5, 3, 0, 4), n(4, 5, 0, 4), n(3, 5, 0, 4),
         n(5, 2, 4, 4), n(4, 5, 4, 4),
       ]);
-      // G5 + chromatic bass walk into repeat
+      // G5 + ending transition
       pushBar(8, [n(6, 3, 0, 8), n(5, 5, 0, 8), n(4, 5, 0, 8)]);
-      pushBar(8, [
-        n(6, 3, 0, 1, { tie: true }), n(5, 5, 0, 1, { tie: true }), n(4, 5, 0, 1, { tie: true }),
-        n(6, 0, 1, 3), n(5, 2, 1, 3),
-        n(6, 1, 4, 2), n(5, 3, 4, 2),
-        n(6, 2, 6, 2), n(5, 4, 6, 2),
-      ]);
+      if (isLast && endMode === 'ring-g5') {
+        pushBar(8, [n(6, 3, 0, 8, { tie: true }), n(5, 5, 0, 8, { tie: true }), n(4, 5, 0, 8, { tie: true })]);
+      } else if (isLast && endMode === 'solo-pickup') {
+        pushBar(8, [
+          n(6, 3, 0, 6, { tie: true }), n(5, 5, 0, 6, { tie: true }), n(4, 5, 0, 6, { tie: true }),
+          n(1, 12, 6, 2),
+        ]);
+      } else {
+        pushBar(8, [
+          n(6, 3, 0, 1, { tie: true }), n(5, 5, 0, 1, { tie: true }), n(4, 5, 0, 1, { tie: true }),
+          n(6, 0, 1, 3), n(5, 2, 1, 3),
+          n(6, 1, 4, 2), n(5, 3, 4, 2),
+          n(6, 2, 6, 2), n(5, 4, 6, 2),
+        ]);
+      }
     }
   };
 
@@ -571,15 +645,116 @@ export function buildVerifiedRunToTheHillsBars(): TabBar[] {
     n(3, 14, 6, 2, { k: 's' }),
   ]);
 
-  // Verse 2, Pre-Chorus 1, Chorus 1
+  // Verse 2 (27..34), Pre-Chorus 1 (35..39), Chorus 1 (40..55)
   pushVerseGallopSection('Verse 2');
   pushPreChorus();
-  pushChorus(2);
+  pushChorus(2, 'ring-g5');
 
-  // Verse 3, Pre-Chorus 2, Chorus 2
+  // Verse 3 (56..63), Pre-Chorus 2 (64..68), Chorus 2 (69..84)
   pushVerseGallopSection('Verse 3');
   pushPreChorus();
-  pushChorus(2);
+  pushChorus(2, 'solo-pickup');
+
+  // Guitar Solo (Bars 85..100, verified from Official PDF p.3 & p.4)
+  pushBar(8, [n(2, 15, 0, 4, { k: 'b' }), n(2, 15, 4, 4, { k: 'b' })], { section: 'Solo' }); // Bar 85
+  pushBar(16, [
+    n(1, 12, 0, 2), n(2, 12, 2, 1), n(1, 12, 3, 1),
+    n(2, 14, 4, 2), n(1, 12, 6, 2),
+    n(2, 15, 8, 2, { k: 'b' }), n(1, 12, 10, 1),
+    n(2, 15, 11, 1, { k: 'p' }), n(2, 12, 12, 1, { k: 'h' }),
+    n(2, 15, 13, 1, { k: 'p' }), n(2, 12, 14, 1), n(3, 14, 15, 1),
+  ]); // Bar 86
+  pushBar(16, [
+    n(2, 12, 0, 2), n(3, 14, 2, 4, { k: 'b' }),
+    n(3, 14, 6, 2, { tie: true }),
+    n(3, 12, 8, 2, { k: 'h' }), n(3, 14, 10, 2, { k: 'p' }),
+    n(3, 12, 12, 2), n(3, 12, 14, 2),
+  ]); // Bar 87
+  pushBar(8, [
+    n(4, 14, 0, 2), n(4, 14, 2, 2),
+    n(5, 12, 4, 1, { k: 'h' }), n(5, 14, 5, 1),
+    n(4, 12, 6, 2),
+  ]); // Bar 88
+  pushBar(16, [
+    n(4, 14, 0, 1, { k: 'p' }), n(4, 12, 1, 1),
+    n(5, 12, 2, 1, { k: 'h' }), n(5, 14, 3, 1),
+    n(4, 12, 4, 1, { k: 'h' }), n(4, 14, 5, 1),
+    n(3, 12, 6, 1, { k: 'h' }), n(3, 14, 7, 1, { k: 'p' }),
+    n(3, 12, 8, 2), n(3, 14, 10, 1),
+    n(2, 12, 11, 1, { k: 'h' }), n(2, 14, 12, 1, { k: 'p' }),
+    n(2, 12, 13, 1), n(2, 15, 14, 1, { k: 'p' }), n(2, 12, 15, 1),
+  ]); // Bar 89
+  pushBar(16, [
+    n(2, 15, 0, 1, { k: 'p' }), n(2, 12, 1, 1),
+    n(2, 12, 2, 1, { k: 'h' }), n(2, 15, 3, 1),
+    n(3, 12, 4, 2), n(3, 12, 6, 2, { tie: true }),
+    n(2, 15, 8, 1, { k: 'h' }), n(2, 17, 9, 1, { k: 'p' }), n(2, 15, 10, 2),
+    n(2, 15, 12, 1, { k: 'h' }), n(2, 17, 13, 1, { k: 'p' }),
+    n(2, 15, 14, 1, { k: 'h' }), n(2, 17, 15, 1),
+  ]); // Bar 90
+  pushBar(16, [
+    n(3, 16, 0, 2),
+    n(2, 17, 2, 1, { k: 'p' }), n(2, 15, 3, 1, { k: 'h' }),
+    n(2, 17, 4, 1, { k: 'p' }), n(2, 15, 5, 1),
+    n(2, 15, 6, 1, { k: 'h' }), n(2, 17, 7, 1, { k: 'p' }), n(2, 15, 8, 2),
+    n(3, 16, 10, 2),
+    n(2, 15, 12, 1), n(2, 17, 13, 1), n(2, 17, 14, 2, { k: 'b' }),
+  ]); // Bar 91
+  pushBar(8, [
+    n(2, 17, 0, 4, { tie: true, k: 'b' }),
+    n(2, 17, 4, 2, { k: 's' }),
+    n(2, 5, 6, 1, { k: 's' }), n(2, 15, 7, 1),
+  ]); // Bar 92
+  pushBar(16, [
+    n(1, 12, 0, 1, { k: 'h' }), n(1, 15, 1, 1, { k: 'p' }),
+    n(1, 12, 2, 1, { k: 'h' }), n(1, 15, 3, 1, { k: 'p' }),
+    n(1, 12, 4, 1, { k: 'h' }), n(1, 15, 5, 1, { k: 'p' }),
+    n(1, 12, 6, 1), n(1, 15, 7, 1, { k: 'p' }),
+    n(2, 15, 8, 1, { k: 'p' }), n(2, 12, 9, 1, { k: 'h' }),
+    n(2, 15, 10, 1, { k: 'p' }), n(2, 12, 11, 1, { k: 'h' }),
+    n(2, 15, 12, 1, { k: 'p' }), n(2, 12, 13, 1, { k: 'h' }),
+    n(2, 15, 14, 1, { k: 'p' }), n(2, 12, 15, 1),
+  ]); // Bar 93
+  pushBar(16, [
+    n(3, 12, 0, 1, { k: 'h' }), n(3, 14, 1, 1, { k: 'p' }),
+    n(3, 12, 2, 1, { k: 'h' }), n(3, 14, 3, 1, { k: 'p' }),
+    n(3, 12, 4, 1, { k: 'h' }), n(3, 14, 5, 1, { k: 'p' }),
+    n(3, 12, 6, 1, { k: 'h' }), n(3, 14, 7, 1, { k: 'p' }),
+    n(3, 12, 8, 1),
+    n(4, 14, 9, 1, { k: 'p' }), n(4, 12, 10, 1, { k: 'h' }),
+    n(4, 14, 11, 1, { k: 'p' }), n(4, 12, 12, 2),
+    n(3, 12, 14, 1), n(3, 14, 15, 1, { k: 'b' }),
+  ]); // Bar 94
+  pushBar(8, [
+    n(2, 15, 0, 1, { k: 'b' }), n(3, 14, 1, 1),
+    n(2, 15, 2, 1), n(3, 14, 3, 1, { k: 'b' }),
+    n(3, 14, 4, 2, { k: 'b' }),
+    n(3, 12, 6, 2),
+  ]); // Bar 95
+  pushBar(8, [
+    n(3, 12, 0, 4, { tie: true, k: 'v' }),
+    n(3, 12, 4, 2, { tie: true, k: 's' }),
+    n(1, 17, 6, 2),
+  ]); // Bar 96
+  pushBar(8, [
+    n(1, 17, 0, 3, { tie: true, k: 'v' }),
+    n(2, 15, 3, 3),
+    n(2, 17, 6, 2),
+  ]); // Bar 97
+  pushBar(8, [
+    n(2, 17, 0, 2, { tie: true }),
+    n(3, 14, 2, 2), n(3, 16, 4, 2),
+    n(2, 0, 6, 1), n(1, 0, 7, 1),
+  ]); // Bar 98
+  pushBar(8, [
+    n(1, 0, 0, 1, { tie: true }),
+    n(1, 12, 1, 1),
+    n(1, 15, 2, 6, { k: 'b' }),
+  ]); // Bar 99
+  pushBar(8, [
+    n(1, 15, 0, 6, { tie: true, k: 'b' }),
+    n(2, 13, 6, 2, { k: 's' }),
+  ]); // Bar 100
 
   // Interlude (Bars 101..116, verified pixel-by-pixel from PDF p.4: A-0(pm) alternating with D/G power chords!)
   const pushInterludeBar = (fretD: number, fretG: number, meta?: { section?: string }) => {
@@ -600,25 +775,39 @@ export function buildVerifiedRunToTheHillsBars(): TabBar[] {
     pushInterludeBar(7, 9, i === 0 ? { section: 'Interlude' } : undefined);
     pushInterludeBar(9, 11);
     pushInterludeBar(10, 12);
-    pushBar(8, [
-      n(4, 12, 0, 1), n(3, 14, 0, 1),
-      n(5, 0, 1, 1, { k: 'pm' }), n(5, 0, 2, 1, { k: 'pm' }),
-      n(4, 12, 3, 1), n(3, 14, 3, 1),
-      n(4, 12, 4, 2, { tie: true }), n(3, 14, 4, 2, { tie: true }),
-      n(4, 12, 6, 2, { k: 's' }), n(3, 14, 6, 2, { k: 's' }),
-    ]);
+    if (i < 3) {
+      pushBar(8, [
+        n(4, 12, 0, 1), n(3, 14, 0, 1),
+        n(5, 0, 1, 1, { k: 'pm' }), n(5, 0, 2, 1, { k: 'pm' }),
+        n(4, 12, 3, 1), n(3, 14, 3, 1),
+        n(4, 12, 4, 2, { tie: true }), n(3, 14, 4, 2, { tie: true }),
+        n(4, 12, 6, 2, { k: 's' }), n(3, 14, 6, 2, { k: 's' }),
+      ]);
+    } else {
+      // Bar 116: 6 straight stabs of D-12/G-14 sliding down into Final Chorus (PDF p.4)
+      pushBar(8, [
+        n(4, 12, 0, 2), n(3, 14, 0, 2),
+        n(4, 12, 2, 1), n(3, 14, 2, 1),
+        n(4, 12, 3, 1), n(3, 14, 3, 1),
+        n(4, 12, 4, 1), n(3, 14, 4, 1),
+        n(4, 12, 5, 1), n(3, 14, 5, 1),
+        n(4, 12, 6, 2, { k: 's' }), n(3, 14, 6, 2, { k: 's' }),
+      ]);
+    }
   }
 
-  // Final Chorus + Outro tied G chords (Bars 147..154)
-  pushChorus(2);
-  pushBar(8, [n(6, 3, 0, 8), n(4, 0, 0, 8), n(3, 0, 0, 8), n(2, 3, 0, 8)], { section: 'Outro' });
-  for (let o = 0; o < 6; o++) {
+  // Final Chorus (Bars 117..144 = 3.5 cycles) + Outro (Bars 145..154, PDF p.4 & p.5)
+  pushChorus(4, 'short-outro');
+  pushBar(8, [n(5, 3, 0, 8), n(4, 5, 0, 8)], { section: 'Outro' }); // Bar 145
+  pushBar(8, [n(5, 3, 0, 4, { tie: true }), n(4, 5, 0, 4, { tie: true }), n(5, 2, 4, 4), n(4, 5, 4, 4)]); // Bar 146
+  pushBar(8, [n(6, 3, 0, 8), n(4, 0, 0, 8), n(3, 0, 0, 8), n(2, 3, 0, 8)]); // Bar 147
+  for (let o = 0; o < 7; o++) {
     pushBar(8, [
       n(6, 3, 0, 8, { tie: true }),
       n(4, 0, 0, 8, { tie: true }),
       n(3, 0, 0, 8, { tie: true }),
       n(2, 3, 0, 8, { tie: true }),
-    ]);
+    ]); // Bars 148..154
   }
 
   return structuredBarsToTabBars(raw);
@@ -632,7 +821,7 @@ export interface VerifiedTrackUpgrade {
 
 /**
  * Matches an existing saved song/track title against our PDF-verified transcriptions
- * (`Seek And Destroy` and `Run To The Hills`) to repair legacy inaccurately extracted tabs.
+ * for all 6 official songs to repair legacy or AI-imported inaccuracies automatically.
  */
 export function getVerifiedTabUpgradeForTitle(title: string): VerifiedTrackUpgrade | null {
   const norm = title.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
@@ -643,6 +832,22 @@ export function getVerifiedTabUpgradeForTitle(title: string): VerifiedTrackUpgra
   if (norm.includes('run to the hills')) {
     const bars = buildVerifiedRunToTheHillsBars();
     return { bpm: 120, bars, rawAscii: barsToAsciiTab(bars) };
+  }
+  if (norm.includes('breaking the law')) {
+    const bars = buildVerifiedBreakingTheLawBars();
+    return { bpm: 164, bars, rawAscii: barsToAsciiTab(bars) };
+  }
+  if (norm.includes('for whom the bell tolls') || norm.includes('bell tolls')) {
+    const bars = buildVerifiedForWhomTheBellTollsBars();
+    return { bpm: 117, bars, rawAscii: barsToAsciiTab(bars) };
+  }
+  if (norm.includes('holy diver')) {
+    const bars = buildVerifiedHolyDiverBars();
+    return { bpm: 92, bars, rawAscii: barsToAsciiTab(bars) };
+  }
+  if (norm.includes('the trooper') || norm === 'trooper') {
+    const bars = buildVerifiedTheTrooperBars();
+    return { bpm: 163, bars, rawAscii: barsToAsciiTab(bars) };
   }
   return null;
 }

@@ -6,11 +6,15 @@ import importlib.util
 import io
 import threading
 import time
+import wave
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
 
+import numpy as np
+
 DEFAULT_WHISPER_MODEL = "base.en"
+WHISPER_TARGET_SAMPLE_RATE = 16_000
 
 GUITAR_INITIAL_PROMPT = (
     "Guitar practice routine: CAGED, CAGED shapes, CAGED heatmap, galloping, "
@@ -49,6 +53,55 @@ class SpeechTranscriber(Protocol):
 def is_faster_whisper_installed() -> bool:
     """Return True when faster-whisper is importable in the active Python venv."""
     return importlib.util.find_spec("faster_whisper") is not None
+
+
+def decode_wav_bytes_to_float32_16k(wav_bytes: bytes) -> np.ndarray:
+    """Decode WAV bytes directly to 1D 16 kHz float32 mono PCM without invoking PyAV.
+
+    Bypassing `av.open()` avoids PyAV version incompatibilities (e.g. `metadata_errors`)
+    and eliminates container probing overhead on rolling live speech clips.
+    """
+    sample_rate = WHISPER_TARGET_SAMPLE_RATE
+    samples: np.ndarray
+
+    try:
+        with wave.open(io.BytesIO(wav_bytes), "rb") as wf:
+            channels = wf.getnchannels()
+            sample_width = wf.getsampwidth()
+            sample_rate = wf.getframerate()
+            frames = wf.readframes(wf.getnframes())
+
+        if not frames:
+            return np.zeros(0, dtype=np.float32)
+
+        if sample_width == 2:
+            pcm = np.frombuffer(frames, dtype="<i2").astype(np.float32) / 32768.0
+        elif sample_width == 4:
+            pcm = np.frombuffer(frames, dtype="<i4").astype(np.float32) / 2147483648.0
+        elif sample_width == 1:
+            pcm = (np.frombuffer(frames, dtype=np.uint8).astype(np.float32) - 128.0) / 128.0
+        else:
+            raise ValueError(f"Unsupported PCM sample width: {sample_width}")
+
+        if channels > 1:
+            pcm = pcm.reshape(-1, channels).mean(axis=1)
+        samples = pcm
+    except wave.Error:
+        import soundfile as sf
+
+        data, sample_rate = sf.read(io.BytesIO(wav_bytes), dtype="float32", always_2d=False)
+        samples = data.mean(axis=1) if data.ndim > 1 else np.asarray(data, dtype=np.float32)
+
+    if samples.size == 0:
+        return np.zeros(0, dtype=np.float32)
+
+    if sample_rate != WHISPER_TARGET_SAMPLE_RATE and sample_rate > 0:
+        target_len = max(1, int(round(samples.size * WHISPER_TARGET_SAMPLE_RATE / sample_rate)))
+        x_old = np.linspace(0.0, 1.0, num=samples.size, endpoint=False)
+        x_new = np.linspace(0.0, 1.0, num=target_len, endpoint=False)
+        samples = np.interp(x_new, x_old, samples).astype(np.float32)
+
+    return np.ascontiguousarray(samples, dtype=np.float32)
 
 
 class FasterWhisperTranscriber:
@@ -91,7 +144,7 @@ class FasterWhisperTranscriber:
             if not self.is_available():
                 raise RuntimeError(
                     "Local Whisper runtime (faster-whisper) is not installed yet. "
-                    "Click 'Install Local Whisper' in Settings or Builder."
+                    "Enable Smart speech to text features in Settings."
                 )
             from faster_whisper import WhisperModel  # type: ignore[import-untyped]
 
@@ -112,13 +165,16 @@ class FasterWhisperTranscriber:
         if len(wav_bytes) <= 44:
             return TranscriptionResult(transcript="", model=self._model_name, elapsed_ms=0)
 
+        audio_pcm = decode_wav_bytes_to_float32_16k(wav_bytes)
+        if audio_pcm.size == 0:
+            return TranscriptionResult(transcript="", model=self._model_name, elapsed_ms=0)
+
         model = self._get_or_load_model()
         prompt = (initial_prompt or "").strip() or GUITAR_INITIAL_PROMPT
-        audio_stream = io.BytesIO(wav_bytes)
 
         with self._lock:
             segments, _info = model.transcribe(
-                audio_stream,
+                audio_pcm,
                 language="en",
                 beam_size=1,
                 best_of=1,

@@ -1,7 +1,8 @@
-import type { CSSProperties } from 'react';
+import { memo, type CSSProperties } from 'react';
 import { formatTrackFileSize } from '../../tracks/audioWaveforms';
 import { stemAudioUrl } from '../../tracks/tracksApi';
 import type { StemMetadata, TrackMixState } from '../../tracks/types';
+import type { PlaybackTimeListener } from '../../tracks/useMultiTrackAudio';
 import { Badge } from '../ui/Primitives';
 import { WaveformCanvas } from './WaveformCanvas';
 import styles from '../../pages/TrackExtractionPage.module.css';
@@ -15,14 +16,21 @@ interface StemTrackRowProps {
   readonly loopRatios?: readonly [number, number] | null;
   readonly mixState: TrackMixState;
   readonly isDimmed: boolean;
-  readonly progressRatio: number;
+  readonly duration: number;
+  readonly getCurrentTime: () => number;
+  readonly subscribeTime: (listener: PlaybackTimeListener) => () => void;
   readonly viewStartRatio?: number;
   readonly viewEndRatio?: number;
-  readonly onVolumeChange: (volume: number) => void;
-  readonly onToggleMute: () => void;
-  readonly onToggleSolo: () => void;
+  readonly onVolumeChange: (stemId: string, volume: number) => void;
+  readonly onToggleMute: (stemId: string) => void;
+  readonly onToggleSolo: (stemId: string) => void;
   readonly onSeekRatio: (ratio: number, snapToBar: boolean) => void;
-  readonly onWheelNavigate?: (deltaX: number, deltaY: number, isZoomGesture: boolean, anchorRatio: number) => void;
+  readonly onWheelNavigate?: (
+    deltaX: number,
+    deltaY: number,
+    isZoomGesture: boolean,
+    anchorRatio: number,
+  ) => void;
 }
 
 const STEM_COLORS: Readonly<Record<string, string>> = {
@@ -36,7 +44,7 @@ const STEM_COLORS: Readonly<Record<string, string>> = {
   other: '#71717a',
 };
 
-export function StemTrackRow({
+export const StemTrackRow = memo(function StemTrackRow({
   apiBaseUrl,
   jobId,
   stem,
@@ -45,7 +53,9 @@ export function StemTrackRow({
   loopRatios,
   mixState,
   isDimmed,
-  progressRatio,
+  duration,
+  getCurrentTime,
+  subscribeTime,
   viewStartRatio = 0,
   viewEndRatio = 1,
   onVolumeChange,
@@ -85,7 +95,7 @@ export function StemTrackRow({
           className={`${styles.mixBtn} ${mixState.isMuted ? styles.mixBtnMute : ''}`}
           aria-pressed={mixState.isMuted}
           aria-label={`Mute ${stem.label}`}
-          onClick={onToggleMute}
+          onClick={() => onToggleMute(stem.id)}
         >
           M
         </button>
@@ -95,7 +105,7 @@ export function StemTrackRow({
           className={`${styles.mixBtn} ${mixState.isSolo ? styles.mixBtnSolo : ''}`}
           aria-pressed={mixState.isSolo}
           aria-label={`Solo ${stem.label}`}
-          onClick={onToggleSolo}
+          onClick={() => onToggleSolo(stem.id)}
         >
           S
         </button>
@@ -114,7 +124,7 @@ export function StemTrackRow({
             step={1}
             value={volumePercent}
             aria-valuetext={`${volumePercent} percent`}
-            onChange={(event) => onVolumeChange(Number(event.target.value) / 100)}
+            onChange={(event) => onVolumeChange(stem.id, Number(event.target.value) / 100)}
           />
           <span className={`${styles.volValue} mono-tabular`}>{volumePercent}%</span>
         </div>
@@ -125,7 +135,9 @@ export function StemTrackRow({
           peaks={peaks}
           downbeatRatios={downbeatRatios}
           loopRatios={loopRatios}
-          progressRatio={progressRatio}
+          duration={duration}
+          getCurrentTime={getCurrentTime}
+          subscribeTime={subscribeTime}
           viewStartRatio={viewStartRatio}
           viewEndRatio={viewEndRatio}
           color={accent}
@@ -148,4 +160,4 @@ export function StemTrackRow({
       </a>
     </li>
   );
-}
+});

@@ -1,4 +1,4 @@
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -6,13 +6,25 @@ use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use serde_json::{json, Value};
+use tauri::{AppHandle, Emitter};
 
 pub const DEFAULT_OLLAMA_BASE_URL: &str = "http://127.0.0.1:11434";
 pub const RECOMMENDED_OLLAMA_MODEL: &str = "qwen3:4b";
 
 const STATUS_TIMEOUT: Duration = Duration::from_secs(3);
 const CHAT_TIMEOUT: Duration = Duration::from_secs(45);
+const PULL_CHUNK_TIMEOUT: Duration = Duration::from_secs(300);
 const STARTUP_WAIT_SECS: u64 = 6;
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OllamaPullProgress {
+    pub model: String,
+    pub status: String,
+    pub completed: u64,
+    pub total: u64,
+    pub percent: Option<u8>,
+}
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -385,8 +397,45 @@ pub fn start_ollama_daemon(raw_base_url: Option<String>) -> Result<OllamaStatus,
     Err("Ollama started but did not respond in time. Try starting Ollama manually.".to_string())
 }
 
-/// Pulls a local Ollama model (e.g., `qwen3:4b`) via CLI and returns updated Ollama status.
+fn parse_pull_progress_line(model: &str, line: &str) -> Result<Option<OllamaPullProgress>, String> {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    let parsed: Value = match serde_json::from_str(trimmed) {
+        Ok(v) => v,
+        Err(_) => return Ok(None),
+    };
+    if let Some(err) = parsed.get("error").and_then(Value::as_str) {
+        return Err(format!("Ollama pull {model} failed: {err}"));
+    }
+    let status = parsed
+        .get("status")
+        .and_then(Value::as_str)
+        .unwrap_or("downloading")
+        .to_string();
+    let completed = parsed.get("completed").and_then(Value::as_u64).unwrap_or(0);
+    let total = parsed.get("total").and_then(Value::as_u64).unwrap_or(0);
+    let percent = if total > 0 {
+        Some(((completed.min(total) as f64 / total as f64) * 100.0).round() as u8)
+    } else if status.eq_ignore_ascii_case("success") {
+        Some(100)
+    } else {
+        None
+    };
+
+    Ok(Some(OllamaPullProgress {
+        model: model.to_string(),
+        status,
+        completed,
+        total,
+        percent,
+    }))
+}
+
+/// Pulls a local Ollama model via streaming `POST /api/pull` and emits `ollama:pull-progress` events.
 pub fn pull_ollama_model(
+    app: &AppHandle,
     model: &str,
     raw_base_url: Option<String>,
 ) -> Result<OllamaStatus, String> {
@@ -399,29 +448,139 @@ pub fn pull_ollama_model(
         return Err(format!("Invalid Ollama model name: '{clean_model}'"));
     }
 
-    // Ensure daemon is running before pulling
     let _ = start_ollama_daemon(raw_base_url.clone())?;
+    let base_url = normalize_base_url(raw_base_url.clone());
+    let ep = parse_endpoint(&base_url)?;
+    let addr = resolve_socket_addr(&ep.host, ep.port)?;
 
-    let bin = find_ollama_binary()
-        .ok_or_else(|| "Ollama CLI was not found on this machine.".to_string())?;
-    let mut pull_cmd = Command::new(bin);
-    pull_cmd
-        .args(["pull", clean_model])
-        .env("PATH", augmented_path_env());
-    apply_no_window(&mut pull_cmd);
-    let output = pull_cmd
-        .output()
-        .map_err(|e| format!("Failed to execute ollama pull {clean_model}: {e}"))?;
+    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(5))
+        .map_err(|e| format!("Could not connect to Ollama at {base_url}: {e}"))?;
+    let _ = stream.set_read_timeout(Some(PULL_CHUNK_TIMEOUT));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
 
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let detail = if !stderr.trim().is_empty() {
-            stderr.trim()
-        } else {
-            stdout.trim()
-        };
-        return Err(format!("ollama pull {clean_model} failed: {detail}"));
+    let body = json!({ "model": clean_model, "stream": true }).to_string();
+    let full_path = format!("{}/api/pull", ep.base_path);
+    let req = format!(
+        "POST {full_path} HTTP/1.1\r\nHost: {}:{}\r\nAccept: application/x-ndjson\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        ep.host,
+        ep.port,
+        body.len(),
+        body
+    );
+    stream
+        .write_all(req.as_bytes())
+        .map_err(|e| format!("Failed sending pull request to Ollama: {e}"))?;
+
+    let _ = app.emit(
+        "ollama:pull-progress",
+        OllamaPullProgress {
+            model: clean_model.to_string(),
+            status: "connecting to Ollama…".to_string(),
+            completed: 0,
+            total: 0,
+            percent: None,
+        },
+    );
+
+    let mut reader = BufReader::new(stream);
+    let mut status_line = String::new();
+    reader
+        .read_line(&mut status_line)
+        .map_err(|e| format!("Failed reading Ollama pull status: {e}"))?;
+    let status_code = status_line
+        .split_whitespace()
+        .nth(1)
+        .and_then(|s| s.parse::<u16>().ok())
+        .ok_or_else(|| format!("Invalid HTTP status from Ollama pull: {}", status_line.trim()))?;
+
+    let mut is_chunked = false;
+    loop {
+        let mut header_line = String::new();
+        let n = reader
+            .read_line(&mut header_line)
+            .map_err(|e| format!("Failed reading Ollama pull headers: {e}"))?;
+        if n == 0 || header_line == "\r\n" || header_line == "\n" {
+            break;
+        }
+        let lower = header_line.to_ascii_lowercase();
+        if lower.starts_with("transfer-encoding:") && lower.contains("chunked") {
+            is_chunked = true;
+        }
+    }
+
+    if !(200..=299).contains(&status_code) {
+        let mut err_body = String::new();
+        let _ = reader.read_to_string(&mut err_body);
+        return Err(format!(
+            "Ollama pull {clean_model} returned HTTP {status_code}: {}",
+            err_body.trim()
+        ));
+    }
+
+    let mut last_emit = Instant::now() - Duration::from_secs(1);
+    let mut last_status = String::new();
+    let mut last_percent: Option<u8> = None;
+
+    let mut emit_line = |line: &str| -> Result<(), String> {
+        if let Some(progress) = parse_pull_progress_line(clean_model, line)? {
+            let changed = progress.status != last_status || progress.percent != last_percent;
+            if changed || last_emit.elapsed() >= Duration::from_millis(180) {
+                last_status = progress.status.clone();
+                last_percent = progress.percent;
+                last_emit = Instant::now();
+                let _ = app.emit("ollama:pull-progress", progress);
+            }
+        }
+        Ok(())
+    };
+
+    if is_chunked {
+        let mut pending = String::new();
+        loop {
+            let mut size_line = String::new();
+            let n = reader
+                .read_line(&mut size_line)
+                .map_err(|e| format!("Interrupted while downloading {clean_model}: {e}"))?;
+            if n == 0 {
+                break;
+            }
+            let hex_part = size_line.split(';').next().unwrap_or("").trim();
+            if hex_part.is_empty() {
+                continue;
+            }
+            let Ok(chunk_len) = usize::from_str_radix(hex_part, 16) else {
+                break;
+            };
+            if chunk_len == 0 {
+                break;
+            }
+            let mut buf = vec![0u8; chunk_len];
+            reader
+                .read_exact(&mut buf)
+                .map_err(|e| format!("Interrupted reading chunk for {clean_model}: {e}"))?;
+            let mut crlf = [0u8; 2];
+            let _ = reader.read_exact(&mut crlf);
+            pending.push_str(&String::from_utf8_lossy(&buf));
+            while let Some(nl_idx) = pending.find('\n') {
+                let line = pending[..nl_idx].to_string();
+                pending.drain(..=nl_idx);
+                emit_line(&line)?;
+            }
+        }
+        if !pending.trim().is_empty() {
+            emit_line(&pending)?;
+        }
+    } else {
+        loop {
+            let mut line = String::new();
+            let n = reader
+                .read_line(&mut line)
+                .map_err(|e| format!("Interrupted while downloading {clean_model}: {e}"))?;
+            if n == 0 {
+                break;
+            }
+            emit_line(&line)?;
+        }
     }
 
     Ok(inspect_ollama_status(raw_base_url))
@@ -535,5 +694,19 @@ mod tests {
             strip_reasoning_tags(raw),
             "{\"name\":\"Metal\",\"exercises\":[]}"
         );
+    }
+
+    #[test]
+    fn parses_streaming_pull_progress_ndjson() {
+        let line = r#"{"status":"pulling e4b1","total":2500000000,"completed":1250000000}"#;
+        let prog = parse_pull_progress_line("qwen3:4b", line)
+            .unwrap()
+            .unwrap();
+        assert_eq!(prog.percent, Some(50));
+        assert_eq!(prog.completed, 1_250_000_000);
+        assert_eq!(prog.total, 2_500_000_000);
+
+        let err_line = r#"{"error":"pull model manifest: file does not exist"}"#;
+        assert!(parse_pull_progress_line("bad:model", err_line).is_err());
     }
 }

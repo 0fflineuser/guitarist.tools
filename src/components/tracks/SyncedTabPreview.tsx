@@ -1,5 +1,11 @@
-import { memo, useCallback, useEffect, useId, useMemo, useState } from 'react';
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties } from 'react';
 import type { TabPos } from '../../audio/guitarSynth';
+import {
+  DEFAULT_SYNCED_TAB_ZOOM,
+  MAX_SYNCED_TAB_ZOOM,
+  MIN_SYNCED_TAB_ZOOM,
+  SYNCED_TAB_ZOOM_STEP,
+} from '../../domain/trackStudioPrefs';
 import {
   resolveSyncedTabCursor,
   resolveSyncedTabPositionToSeconds,
@@ -7,6 +13,7 @@ import {
   type TabSyncResult,
 } from '../../tracks/tabSyncMath';
 import { syncTrackTab } from '../../tracks/tracksApi';
+import type { PlaybackTimeListener } from '../../tracks/useMultiTrackAudio';
 import { TabSheetView } from '../tabs/TabSheetView';
 import { Badge, Button, Card } from '../ui/Primitives';
 import styles from './SyncedTabPreview.module.css';
@@ -20,8 +27,11 @@ interface SyncedTabPreviewProps {
   readonly candidates: readonly SyncedTabCandidate[];
   readonly selectedKey: string;
   readonly autoMatchedKey: string | null;
-  readonly currentTime: number;
+  readonly getCurrentTime: () => number;
+  readonly subscribeTime: (listener: PlaybackTimeListener) => () => void;
   readonly isPlaying: boolean;
+  readonly tabZoom: number;
+  readonly onTabZoomChange: (nextZoom: number) => void;
   readonly onSelectKey: (key: string) => void;
   readonly onSeekSong: (timeSeconds: number) => void;
   readonly onClose: () => void;
@@ -34,10 +44,13 @@ interface SyncedTabPreviewProps {
 
 interface SyncedTabSheetContentProps {
   readonly tab: SyncedTabCandidate;
-  readonly activeBar: number;
-  readonly activeStep: number;
+  readonly activeSync: TabSyncResult | null;
+  readonly userOffsetSec: number;
+  readonly getCurrentTime: () => number;
+  readonly subscribeTime: (listener: PlaybackTimeListener) => () => void;
   readonly isPlaying: boolean;
   readonly expanded: boolean;
+  readonly tabZoom: number;
   readonly onJumpToPos: (pos: TabPos) => void;
 }
 
@@ -48,27 +61,66 @@ function formatOffsetMs(offsetSec: number): string {
 }
 
 /**
- * Strictly memoized fixed-size compact tab sheet renderer that ONLY re-renders when
- * primitive `activeBar` or `activeStep` advances (never on 60fps `currentTime` ticks).
- * Displays 3 compact rows by default with as many fixed-size measures per row as fit.
+ * Strictly memoized fixed-size compact tab sheet renderer that subscribes directly to the
+ * audio clock and ONLY re-renders when the musical `{ bar, step }` cursor actually advances.
+ * Keeps SyncedTabPreview controls and outer StemMixer completely untouched during playback.
  */
 const SyncedTabSheetContent = memo(function SyncedTabSheetContent({
   tab,
-  activeBar,
-  activeStep,
+  activeSync,
+  userOffsetSec,
+  getCurrentTime,
+  subscribeTime,
   isPlaying,
   expanded,
+  tabZoom,
   onJumpToPos,
 }: SyncedTabSheetContentProps) {
+  const [cursor, setCursor] = useState<{ readonly bar: number; readonly step: number }>(() => {
+    const initial = activeSync
+      ? resolveSyncedTabCursor(getCurrentTime(), activeSync.bars, tab.bars, userOffsetSec)
+      : null;
+    return { bar: initial?.bar ?? -1, step: initial?.step ?? -1 };
+  });
+  const lastCursorRef = useRef<{ bar: number; step: number }>({ bar: cursor.bar, step: cursor.step });
+
+  useEffect(() => {
+    const syncCursor = (timeSec: number) => {
+      const next = activeSync
+        ? resolveSyncedTabCursor(timeSec, activeSync.bars, tab.bars, userOffsetSec)
+        : null;
+      const nextBar = next?.bar ?? -1;
+      const nextStep = next?.step ?? -1;
+      if (nextBar === lastCursorRef.current.bar && nextStep === lastCursorRef.current.step) {
+        return;
+      }
+      lastCursorRef.current = { bar: nextBar, step: nextStep };
+      setCursor({ bar: nextBar, step: nextStep });
+    };
+    syncCursor(getCurrentTime());
+    return subscribeTime(syncCursor);
+  }, [activeSync, tab.bars, userOffsetSec, getCurrentTime, subscribeTime]);
+
   const activeCursor = useMemo(
-    () => (activeBar >= 0 && activeStep >= 0 ? { bar: activeBar, step: activeStep } : null),
-    [activeBar, activeStep],
+    () => (cursor.bar >= 0 && cursor.step >= 0 ? { bar: cursor.bar, step: cursor.step } : null),
+    [cursor.bar, cursor.step],
+  );
+
+  const viewportStyle = useMemo(
+    () =>
+      ({
+        blockSize: expanded
+          ? undefined
+          : `min(38rem, calc(26rem * ${Math.max(0.85, Math.min(1.45, tabZoom))}))`,
+      }) as CSSProperties,
+    [expanded, tabZoom],
   );
 
   return (
     <>
       <div
         className={expanded ? styles.viewportExpanded : styles.viewportCompact}
+        style={viewportStyle}
         data-tab-scroll-viewport="true"
         aria-label="Synchronized guitar tablature viewport"
       >
@@ -81,6 +133,7 @@ const SyncedTabSheetContent = memo(function SyncedTabSheetContent({
           loopEnabled={false}
           loopRange={null}
           isPlaying={isPlaying}
+          zoom={tabZoom}
           showTopMeta={false}
           autoScrollMode="container-top"
           onLoopRangeChange={NOOP_LOOP_CHANGE}
@@ -108,8 +161,11 @@ export const SyncedTabPreview = memo(function SyncedTabPreview({
   candidates,
   selectedKey,
   autoMatchedKey,
-  currentTime,
+  getCurrentTime,
+  subscribeTime,
   isPlaying,
+  tabZoom,
+  onTabZoomChange,
   onSelectKey,
   onSeekSong,
   onClose,
@@ -190,14 +246,6 @@ export const SyncedTabPreview = memo(function SyncedTabPreview({
       onSyncReady(activeSync, selectedTab, userOffsetSec);
     }
   }, [activeSync, selectedTab, userOffsetSec, onSyncReady]);
-
-  // Compute primitive bar & step indices so memoized SyncedTabSheetContent skips 60fps no-op renders
-  const resolvedCursor =
-    selectedTab && activeSync
-      ? resolveSyncedTabCursor(currentTime, activeSync.bars, selectedTab.bars, userOffsetSec)
-      : null;
-  const activeBar = resolvedCursor?.bar ?? -1;
-  const activeStep = resolvedCursor?.step ?? -1;
 
   const handleJumpToPos = useCallback(
     (pos: TabPos) => {
@@ -307,32 +355,66 @@ export const SyncedTabPreview = memo(function SyncedTabPreview({
         </div>
 
         {selectedTab && (
-          <div className={styles.offsetGroup} aria-label="Tab cursor timing nudge">
-            <span className={styles.selectLabel}>Sync Nudge</span>
-            <button
-              type="button"
-              className={styles.nudgeBtn}
-              title="Shift tab cursor 50ms earlier"
-              onClick={() => setUserOffsetSec((prev) => Math.max(-2, prev - 0.05))}
-            >
-              -50ms
-            </button>
-            <button
-              type="button"
-              className={styles.nudgeBtn}
-              title="Reset sync offset to 0ms"
-              onClick={() => setUserOffsetSec(0)}
-            >
-              <span className={styles.offsetReadout}>{formatOffsetMs(userOffsetSec)}</span>
-            </button>
-            <button
-              type="button"
-              className={styles.nudgeBtn}
-              title="Shift tab cursor 50ms later"
-              onClick={() => setUserOffsetSec((prev) => Math.min(2, prev + 0.05))}
-            >
-              +50ms
-            </button>
+          <div className={styles.rightControls}>
+            <div className={styles.offsetGroup} aria-label="Tab zoom controls">
+              <span className={styles.selectLabel}>Tab Zoom</span>
+              <button
+                type="button"
+                className={styles.nudgeBtn}
+                disabled={tabZoom <= MIN_SYNCED_TAB_ZOOM + 0.001}
+                aria-label="Zoom out tabs"
+                title="Zoom out tabs (saved globally across all songs)"
+                onClick={() => onTabZoomChange(tabZoom - SYNCED_TAB_ZOOM_STEP)}
+              >
+                −
+              </button>
+              <button
+                type="button"
+                className={styles.nudgeBtn}
+                title="Reset tab zoom to 100%"
+                onClick={() => onTabZoomChange(DEFAULT_SYNCED_TAB_ZOOM)}
+              >
+                <span className={styles.offsetReadout}>{Math.round(tabZoom * 100)}%</span>
+              </button>
+              <button
+                type="button"
+                className={styles.nudgeBtn}
+                disabled={tabZoom >= MAX_SYNCED_TAB_ZOOM - 0.001}
+                aria-label="Zoom in tabs"
+                title="Zoom in tabs (saved globally across all songs)"
+                onClick={() => onTabZoomChange(tabZoom + SYNCED_TAB_ZOOM_STEP)}
+              >
+                +
+              </button>
+            </div>
+
+            <div className={styles.offsetGroup} aria-label="Tab cursor timing nudge">
+              <span className={styles.selectLabel}>Sync Nudge</span>
+              <button
+                type="button"
+                className={styles.nudgeBtn}
+                title="Shift tab cursor 50ms earlier"
+                onClick={() => setUserOffsetSec((prev) => Math.max(-2, prev - 0.05))}
+              >
+                -50ms
+              </button>
+              <button
+                type="button"
+                className={styles.nudgeBtn}
+                title="Reset sync offset to 0ms"
+                onClick={() => setUserOffsetSec(0)}
+              >
+                <span className={styles.offsetReadout}>{formatOffsetMs(userOffsetSec)}</span>
+              </button>
+              <button
+                type="button"
+                className={styles.nudgeBtn}
+                title="Shift tab cursor 50ms later"
+                onClick={() => setUserOffsetSec((prev) => Math.min(2, prev + 0.05))}
+              >
+                +50ms
+              </button>
+            </div>
           </div>
         )}
       </div>
@@ -349,10 +431,13 @@ export const SyncedTabPreview = memo(function SyncedTabPreview({
       {selectedTab ? (
         <SyncedTabSheetContent
           tab={selectedTab}
-          activeBar={activeBar}
-          activeStep={activeStep}
+          activeSync={activeSync}
+          userOffsetSec={userOffsetSec}
+          getCurrentTime={getCurrentTime}
+          subscribeTime={subscribeTime}
           isPlaying={isPlaying}
           expanded={expanded}
+          tabZoom={tabZoom}
           onJumpToPos={handleJumpToPos}
         />
       ) : (

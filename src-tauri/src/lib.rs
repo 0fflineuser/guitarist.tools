@@ -444,10 +444,11 @@ async fn start_ollama_service(base_url: Option<String>) -> Result<ollama::Ollama
 
 #[tauri::command]
 async fn pull_ollama_model(
+    app: AppHandle,
     model: String,
     base_url: Option<String>,
 ) -> Result<ollama::OllamaStatus, String> {
-    tauri::async_runtime::spawn_blocking(move || ollama::pull_ollama_model(&model, base_url))
+    tauri::async_runtime::spawn_blocking(move || ollama::pull_ollama_model(&app, &model, base_url))
         .await
         .map_err(|e| format!("Failed to pull Ollama model: {e}"))?
 }

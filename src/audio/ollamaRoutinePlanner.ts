@@ -21,6 +21,26 @@ export interface OllamaStatus {
   readonly error: string | null;
 }
 
+export interface OllamaPullProgress {
+  readonly model: string;
+  readonly status: string;
+  readonly completed: number;
+  readonly total: number;
+  readonly percent: number | null;
+}
+
+/** Subscribes to live `ollama:pull-progress` Tauri events during model downloads. */
+export async function subscribeOllamaPullProgress(
+  onProgress: (progress: OllamaPullProgress) => void,
+): Promise<() => void> {
+  if (!isTauriRuntime()) return () => {};
+  const { listen } = await import('@tauri-apps/api/event');
+  const unlisten = await listen<OllamaPullProgress>('ollama:pull-progress', (event) => {
+    onProgress(event.payload);
+  });
+  return unlisten;
+}
+
 const VALID_SCALE_TYPES: readonly ScaleType[] = [
   'minor',
   'major',

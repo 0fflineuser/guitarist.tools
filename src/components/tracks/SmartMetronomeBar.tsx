@@ -1,6 +1,11 @@
-import { useId, type CSSProperties } from 'react';
+import { memo, useEffect, useId, useRef, useState, type CSSProperties } from 'react';
 import type { MetronomeSound, Subdivision } from '../../domain/types';
-import type { ActiveBeatState } from '../../tracks/beatMapMath';
+import {
+  findBeatStateAtTime,
+  type ActiveBeatState,
+  type EffectiveBeat,
+} from '../../tracks/beatMapMath';
+import type { PlaybackTimeListener } from '../../tracks/useMultiTrackAudio';
 import type {
   BeatMap,
   BeatMapOverridesPatch,
@@ -13,7 +18,9 @@ import styles from './SmartMetronomeBar.module.css';
 
 interface SmartMetronomeBarProps {
   readonly beatMap: BeatMap | null;
-  readonly activeBeat: ActiveBeatState | null;
+  readonly effectiveBeats: readonly EffectiveBeat[];
+  readonly getCurrentTime: () => number;
+  readonly subscribeTime: (listener: PlaybackTimeListener) => () => void;
   readonly isPlaying: boolean;
   readonly isLoadingBeatMap: boolean;
   readonly isAnalyzing: boolean;
@@ -261,9 +268,11 @@ function BeatGridAdjustmentPanel({
 }
 
 /** Studio bar for AI beat detection, live tempo/bar readout, and Smart Metronome controls. */
-export function SmartMetronomeBar({
+export const SmartMetronomeBar = memo(function SmartMetronomeBar({
   beatMap,
-  activeBeat,
+  effectiveBeats,
+  getCurrentTime,
+  subscribeTime,
   isPlaying,
   isLoadingBeatMap,
   isAnalyzing,
@@ -275,6 +284,24 @@ export function SmartMetronomeBar({
   onResetOverrides,
 }: SmartMetronomeBarProps) {
   const progressId = useId();
+  const [activeBeat, setActiveBeat] = useState<ActiveBeatState | null>(() =>
+    findBeatStateAtTime(effectiveBeats, getCurrentTime()),
+  );
+  const lastBeatKeyRef = useRef<string>('');
+
+  useEffect(() => {
+    const syncBeat = (timeSec: number) => {
+      const next = findBeatStateAtTime(effectiveBeats, timeSec);
+      const key = next
+        ? `${next.barIndex}:${next.beatInBar}:${next.beatsPerBar}:${Math.round(next.localBpm)}`
+        : 'none';
+      if (key === lastBeatKeyRef.current) return;
+      lastBeatKeyRef.current = key;
+      setActiveBeat(next);
+    };
+    syncBeat(getCurrentTime());
+    return subscribeTime(syncBeat);
+  }, [effectiveBeats, getCurrentTime, subscribeTime]);
 
   if (isAnalyzing) {
     return (
@@ -371,4 +398,4 @@ export function SmartMetronomeBar({
       {analysisError && <AnalysisErrorBanner message={analysisError} />}
     </Card>
   );
-}
+});

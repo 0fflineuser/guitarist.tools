@@ -53,4 +53,11 @@ describe('trackStudioPrefs', () => {
     expect(clampRecorderSplitRatio(0.8)).toBe(MAX_RECORDER_SPLIT_RATIO);
     expect(clampRecorderSplitRatio(0.35)).toBe(0.35);
   });
+
+  it('defaults and clamps global syncedTabZoom cleanly', () => {
+    expect(normalizeTrackStudioPreferences(undefined).syncedTabZoom).toBe(1);
+    expect(normalizeTrackStudioPreferences({ syncedTabZoom: 1.3 }).syncedTabZoom).toBe(1.3);
+    expect(normalizeTrackStudioPreferences({ syncedTabZoom: 5 }).syncedTabZoom).toBe(1.8);
+    expect(normalizeTrackStudioPreferences({ syncedTabZoom: 0.2 }).syncedTabZoom).toBe(0.75);
+  });
 });

@@ -17,6 +17,15 @@ export function clampSongPlaybackRate(rate: number): number {
   return Math.round(clamped * 100) / 100;
 }
 
+export const MIN_RECORDER_SPLIT_RATIO = 0.2;
+export const MAX_RECORDER_SPLIT_RATIO = 0.55;
+export const DEFAULT_RECORDER_SPLIT_RATIO = 0.3;
+
+export const MIN_SYNCED_TAB_ZOOM = 0.75;
+export const MAX_SYNCED_TAB_ZOOM = 1.8;
+export const DEFAULT_SYNCED_TAB_ZOOM = 1.0;
+export const SYNCED_TAB_ZOOM_STEP = 0.1;
+
 export interface TrackStudioPreferences {
   readonly countInEnabled: boolean;
   readonly recordedGuitarGain: number;
@@ -24,12 +33,10 @@ export interface TrackStudioPreferences {
   readonly smartMetronomeVolume: number;
   /** Width fraction allocated to the right-side Video Recorder pane (default 0.30 = 70% song / 30% video). */
   readonly recorderSplitRatio: number;
+  /** Global zoom scale for synced tabs in Song mode (0.75–1.8, default 1.0). */
+  readonly syncedTabZoom: number;
   readonly trackMixByJobId: Readonly<Record<string, TrackMixPreset>>;
 }
-
-export const MIN_RECORDER_SPLIT_RATIO = 0.2;
-export const MAX_RECORDER_SPLIT_RATIO = 0.55;
-export const DEFAULT_RECORDER_SPLIT_RATIO = 0.3;
 
 export const DEFAULT_TRACK_STUDIO_PREFS: TrackStudioPreferences = {
   countInEnabled: true,
@@ -37,12 +44,23 @@ export const DEFAULT_TRACK_STUDIO_PREFS: TrackStudioPreferences = {
   recordedBackingGain: 1.0,
   smartMetronomeVolume: 1.0,
   recorderSplitRatio: DEFAULT_RECORDER_SPLIT_RATIO,
+  syncedTabZoom: DEFAULT_SYNCED_TAB_ZOOM,
   trackMixByJobId: {},
 };
 
 function clampFinite(value: unknown, min: number, max: number, fallback: number): number {
   if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
   return Math.max(min, Math.min(max, value));
+}
+
+export function clampSyncedTabZoom(zoom: number): number {
+  const clamped = clampFinite(
+    zoom,
+    MIN_SYNCED_TAB_ZOOM,
+    MAX_SYNCED_TAB_ZOOM,
+    DEFAULT_SYNCED_TAB_ZOOM,
+  );
+  return Math.round(clamped * 100) / 100;
 }
 
 export function clampRecorderSplitRatio(ratio: number): number {
@@ -126,6 +144,7 @@ export function normalizeTrackStudioPreferences(raw: unknown): TrackStudioPrefer
       MAX_RECORDER_SPLIT_RATIO,
       DEFAULT_TRACK_STUDIO_PREFS.recorderSplitRatio,
     ),
+    syncedTabZoom: clampSyncedTabZoom(candidate.syncedTabZoom ?? DEFAULT_SYNCED_TAB_ZOOM),
     trackMixByJobId,
   };
 }

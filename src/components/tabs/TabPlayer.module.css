@@ -295,13 +295,13 @@
     color: var(--text-secondary);
   }
 
-  /* Fixed-size compact 6-line Engraved TAB Sheet (measures never stretch; packs per available width) */
+  /* Fixed-size compact 6-line Engraved TAB Sheet (measures never stretch; scales cleanly with --tab-zoom) */
   .sheetContainer {
-    --staff-row: 0.94rem;
+    --staff-row: calc(0.94rem * var(--tab-zoom, 1));
     --staff-inset: calc(var(--staff-row) / 2);
     display: flex;
     flex-direction: column;
-    gap: 0.6rem;
+    gap: calc(0.6rem * var(--tab-zoom, 1));
     padding-block: 0.25rem;
     inline-size: 100%;
   }
@@ -328,9 +328,9 @@
     scroll-margin-block-start: 11rem;
   }
 
-  /* Above-the-fold systems isolate layout/style reflow without delaying initial paint */
+  /* Above-the-fold and active-window systems isolate layout, style & paint reflow without delaying paint */
   .tabSystemContained {
-    contain: layout style;
+    contain: layout style paint;
   }
 
   /* Below-the-fold systems defer off-screen layout/paint and enforce containment during drags */
@@ -348,22 +348,22 @@
   .systemClef {
     display: flex;
     flex-direction: column;
-    inline-size: 2.85rem;
+    inline-size: calc(2.85rem * var(--tab-zoom, 1));
     flex-shrink: 0;
   }
 
   .systemClefFirst {
-    inline-size: 2.85rem;
+    inline-size: calc(2.85rem * var(--tab-zoom, 1));
   }
 
   .clefHeaderSpacer {
     box-sizing: border-box;
     flex-shrink: 0;
-    block-size: 1.05rem;
+    block-size: calc(1.05rem * var(--tab-zoom, 1));
   }
 
   .clefHeaderTall {
-    block-size: 1.75rem;
+    block-size: calc(1.75rem * var(--tab-zoom, 1));
   }
 
   .clefStaff {
@@ -429,7 +429,7 @@
     padding-inline: 0.1rem;
     background: var(--surface-panel);
     font-weight: var(--weight-bold);
-    font-size: 0.76rem;
+    font-size: calc(0.76rem * var(--tab-zoom, 1));
     line-height: 1.12;
     color: var(--text-primary);
   }
@@ -443,7 +443,7 @@
     background: var(--surface-panel);
     font-family: Georgia, 'Times New Roman', serif;
     font-weight: 700;
-    font-size: 0.94rem;
+    font-size: calc(0.94rem * var(--tab-zoom, 1));
     line-height: 1;
     color: var(--text-primary);
   }
@@ -461,7 +461,7 @@
     align-items: center;
     justify-content: center;
     block-size: var(--staff-row);
-    font-size: 0.58rem;
+    font-size: calc(0.58rem * var(--tab-zoom, 1));
     color: var(--text-muted);
     background: color-mix(in oklab, var(--surface-panel) 88%, transparent);
     inline-size: fit-content;
@@ -470,7 +470,7 @@
   }
 
   .clefFooterSpacer {
-    block-size: 1.2rem;
+    block-size: calc(1.2rem * var(--tab-zoom, 1));
   }
 
   .systemMeasures {
@@ -491,17 +491,17 @@
     flex-shrink: 0;
     display: flex;
     align-items: flex-end;
-    block-size: 1.05rem;
+    block-size: calc(1.05rem * var(--tab-zoom, 1));
     padding-inline-start: 0.15rem;
     padding-block-end: 0.1rem;
   }
 
   .measureMetaTall {
-    block-size: 1.75rem;
+    block-size: calc(1.75rem * var(--tab-zoom, 1));
   }
 
   .measureNumBtn {
-    font-size: 0.66rem;
+    font-size: calc(0.64rem * var(--tab-zoom, 1));
     font-style: italic;
     font-weight: var(--weight-semibold);
     color: var(--text-muted);
@@ -516,7 +516,7 @@
   }
 
   .measureSectionTag {
-    font-size: 0.64rem;
+    font-size: calc(0.64rem * var(--tab-zoom, 1));
     font-weight: var(--weight-bold);
     color: var(--accent-primary);
     line-height: 1;
@@ -612,6 +612,12 @@
 
   .sheetDragging {
     cursor: ew-resize;
+  }
+
+  /* During active song playback, snap playhead highlights cleanly without overlapping 80ms paint transitions */
+  .sheetPlaying .colLane,
+  .sheetPlaying .engravedFret {
+    transition: none;
   }
 
   .columnOverlayGrid {
@@ -743,7 +749,7 @@
     padding: 0 0.14rem;
     border-radius: 2px;
     background: var(--surface-panel);
-    font-size: 0.72rem;
+    font-size: calc(0.72rem * var(--tab-zoom, 1));
     font-weight: var(--weight-bold);
     color: var(--text-primary);
     line-height: 1;
@@ -780,12 +786,12 @@
     flex-direction: column;
     gap: 0.1rem;
     padding-inline: 0.35rem;
-    min-block-size: 1.2rem;
+    min-block-size: calc(1.2rem * var(--tab-zoom, 1));
   }
 
   .rhythmSvg {
     inline-size: 100%;
-    block-size: 1.02rem;
+    block-size: calc(1.02rem * var(--tab-zoom, 1));
     color: var(--text-secondary);
     opacity: 0.82;
     display: block;

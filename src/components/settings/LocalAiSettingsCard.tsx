@@ -11,6 +11,8 @@ import {
   pullOllamaModel,
   RECOMMENDED_OLLAMA_MODEL,
   startOllamaService,
+  subscribeOllamaPullProgress,
+  type OllamaPullProgress,
   type OllamaStatus,
 } from '../../audio/ollamaRoutinePlanner';
 import { getRuntimeCapabilities } from '../../audio/runtimeCapabilities';
@@ -41,11 +43,27 @@ function isModelInstalled(installedModels: readonly string[], modelName: string)
   );
 }
 
+function formatBytes(bytes: number): string {
+  if (bytes >= 1_000_000_000) return `${(bytes / 1_000_000_000).toFixed(2)} GB`;
+  if (bytes >= 1_000_000) return `${Math.round(bytes / 1_000_000)} MB`;
+  if (bytes >= 1_000) return `${Math.round(bytes / 1_000)} KB`;
+  return `${bytes} B`;
+}
+
+function formatPullPhase(rawStatus: string): string {
+  const lower = rawStatus.toLowerCase();
+  if (lower.startsWith('pulling manifest')) return 'Fetching model manifest…';
+  if (lower.startsWith('pulling ')) return 'Downloading model weights…';
+  if (lower.includes('verifying')) return 'Verifying integrity checksum…';
+  if (lower.includes('writing')) return 'Finalizing model files…';
+  if (lower === 'success') return 'Download complete!';
+  return rawStatus;
+}
+
 /**
- * Opt-in "Speech to exercise routine" setting card.
+ * Opt-in "Smart speech to text features" setting card.
  * When enabled, automatically downloads local Whisper (`base.en`, ~145 MB) + the selected
- * Ollama model (`qwen3:4b`, ~2.5 GB default) and enables Talk to Build / Edit in Builder.
- * When disabled, Builder stays strictly in manual drag-and-drop mode.
+ * Ollama model (`qwen3:4b`, ~2.5 GB default) with live progress telemetry.
  */
 export function LocalAiSettingsCard() {
   const { data, updateLocalAiPrefs } = usePractice();
@@ -56,6 +74,7 @@ export function LocalAiSettingsCard() {
   const [sttStatus, setSttStatus] = useState<LocalSttStatus | null>(null);
   const [urlDraft, setUrlDraft] = useState(data.localAi.ollamaBaseUrl);
   const [setupProgress, setSetupProgress] = useState<string | null>(null);
+  const [pullProgress, setPullProgress] = useState<OllamaPullProgress | null>(null);
   const [setupError, setSetupError] = useState<string | null>(null);
   const [isStartingOllama, setIsStartingOllama] = useState(false);
   const [isPullingModel, setIsPullingModel] = useState(false);
@@ -90,9 +109,26 @@ export function LocalAiSettingsCard() {
     };
   }, [data.localAi.ollamaBaseUrl]);
 
+  // Listen to live NDJSON pull progress events streamed from Rust Ollama client
+  useEffect(() => {
+    let disposed = false;
+    let unlisten: (() => void) | null = null;
+    void subscribeOllamaPullProgress((prog) => {
+      if (!disposed) setPullProgress(prog);
+    }).then((fn) => {
+      if (disposed) fn();
+      else unlisten = fn;
+    });
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, []);
+
   const runFullModelDownload = useCallback(
     async (targetModel: string) => {
       setSetupError(null);
+      setPullProgress(null);
       if (!isDesktopApp) {
         setSetupProgress(null);
         return;
@@ -116,22 +152,26 @@ export function LocalAiSettingsCard() {
         const modelSize = getModelSizeInfo(targetModel).size;
         setSetupProgress(`Step 2/2: Checking local Ollama & ${targetModel} (${modelSize})…`);
         let ollama = await getOllamaStatus(data.localAi.ollamaBaseUrl);
+        setOllamaStatus(ollama);
         if (!ollama.installed && !ollama.running) {
-          setOllamaStatus(ollama);
           setSetupError(
-            `Whisper is ready, but Ollama is not installed yet. Install Ollama from ollama.com, then click Pull ${targetModel} (${modelSize}).`,
+            `Whisper is ready, but Ollama is not installed yet. Install Ollama from ollama.com, then click Download ${targetModel} (${modelSize}).`,
           );
           return;
         }
         if (!ollama.running) {
           setSetupProgress('Step 2/2: Starting local Ollama service…');
           ollama = await startOllamaService(data.localAi.ollamaBaseUrl);
+          setOllamaStatus(ollama);
         }
         if (!isModelInstalled(ollama.models, targetModel)) {
-          setSetupProgress(
-            `Step 2/2: Downloading ${targetModel} (${modelSize}) via Ollama — one-time download…`,
-          );
-          ollama = await pullOllamaModel(targetModel, data.localAi.ollamaBaseUrl);
+          setIsPullingModel(true);
+          setSetupProgress(`Step 2/2: Downloading ${targetModel} (${modelSize}) via Ollama`);
+          try {
+            ollama = await pullOllamaModel(targetModel, data.localAi.ollamaBaseUrl);
+          } finally {
+            setIsPullingModel(false);
+          }
         }
         setOllamaStatus(ollama);
         showAppToast({
@@ -144,6 +184,7 @@ export function LocalAiSettingsCard() {
         showAppToast({ tone: 'danger', message: msg });
       } finally {
         setSetupProgress(null);
+        setPullProgress(null);
       }
     },
     [data.localAi.ollamaBaseUrl, isDesktopApp],
@@ -177,42 +218,42 @@ export function LocalAiSettingsCard() {
 
   const handlePullModel = async (modelToPull: string) => {
     setIsPullingModel(true);
+    setPullProgress(null);
     setSetupError(null);
     const size = getModelSizeInfo(modelToPull).size;
-    showAppToast({
-      tone: 'success',
-      message: `Downloading ${modelToPull} (${size}) via Ollama — this may take a minute…`,
-    });
+    setSetupProgress(`Downloading ${modelToPull} (${size}) via Ollama`);
     try {
       const next = await pullOllamaModel(modelToPull, data.localAi.ollamaBaseUrl);
       setOllamaStatus(next);
       updateLocalAiPrefs({ ollamaModel: modelToPull });
       showAppToast({ tone: 'success', message: `${modelToPull} is ready locally!` });
     } catch (err) {
-      showAppToast({
-        tone: 'danger',
-        message: err instanceof Error ? err.message : `Could not pull ${modelToPull}.`,
-      });
+      const msg = err instanceof Error ? err.message : `Could not pull ${modelToPull}.`;
+      setSetupError(msg);
+      showAppToast({ tone: 'danger', message: msg });
     } finally {
       setIsPullingModel(false);
+      setSetupProgress(null);
+      setPullProgress(null);
     }
   };
 
   const handleInstallWhisper = async () => {
     setIsInstallingStt(true);
     setSetupError(null);
+    setSetupProgress(`Downloading Whisper base.en (${WHISPER_SIZE_LABEL})…`);
     try {
       await installLocalWhisperRuntime();
       const next = await prepareLocalWhisperModel();
       setSttStatus(next);
       showAppToast({ tone: 'success', message: 'Local Whisper (base.en) is downloaded and ready!' });
     } catch (err) {
-      showAppToast({
-        tone: 'danger',
-        message: err instanceof Error ? err.message : 'Could not prepare local Whisper.',
-      });
+      const msg = err instanceof Error ? err.message : 'Could not prepare local Whisper.';
+      setSetupError(msg);
+      showAppToast({ tone: 'danger', message: msg });
     } finally {
       setIsInstallingStt(false);
+      setSetupProgress(null);
     }
   };
 
@@ -230,6 +271,33 @@ export function LocalAiSettingsCard() {
       ...installedModels,
     ]),
   );
+
+  const ollamaBadgeTone =
+    isPullingModel
+      ? 'info'
+      : ollamaStatus?.running && hasSelectedInstalled
+        ? 'success'
+        : 'neutral';
+
+  const ollamaBadgeText = isPullingModel
+    ? pullProgress?.percent !== null && pullProgress?.percent !== undefined
+      ? `Downloading ${pullProgress.percent}%`
+      : 'Downloading…'
+    : ollamaStatus?.running
+      ? hasSelectedInstalled
+        ? 'Ready'
+        : 'Model Not Downloaded'
+      : ollamaStatus?.installed
+        ? 'Stopped'
+        : 'Not Installed';
+
+  const progressPercent = pullProgress?.percent ?? null;
+  const progressMetaText =
+    pullProgress && pullProgress.total > 0
+      ? `${progressPercent ?? 0}% · ${formatBytes(pullProgress.completed)} / ${formatBytes(pullProgress.total)}`
+      : pullProgress?.status
+        ? formatPullPhase(pullProgress.status)
+        : 'Working…';
 
   return (
     <Card className={styles.section}>
@@ -265,8 +333,13 @@ export function LocalAiSettingsCard() {
         <ul className={styles.tradeoffList}>
           <li>
             <strong>One-time download ({totalWithWhisper} total):</strong> downloads{' '}
-            <strong>Whisper <code>base.en</code> ({WHISPER_SIZE_LABEL})</strong> for live
-            speech-to-text and <strong>Ollama <code>{selectedModel}</code> ({selectedModelSize})</strong>{' '}
+            <strong>
+              Whisper <code>base.en</code> ({WHISPER_SIZE_LABEL})
+            </strong>{' '}
+            for live speech-to-text and{' '}
+            <strong>
+              Ollama <code>{selectedModel}</code> ({selectedModelSize})
+            </strong>{' '}
             to translate speech into structured routines.
           </li>
           <li>
@@ -291,22 +364,31 @@ export function LocalAiSettingsCard() {
                   {sttStatus?.loaded ? 'Loaded' : sttStatus?.available ? 'Ready' : 'Not Installed'}
                 </Badge>
               )}
-              <Badge tone={ollamaStatus?.running && hasSelectedInstalled ? 'success' : 'neutral'}>
-                Ollama ({selectedModel} · {selectedModelSize}):{' '}
-                {ollamaStatus?.running
-                  ? hasSelectedInstalled
-                    ? 'Ready'
-                    : 'Model Not Downloaded'
-                  : ollamaStatus?.installed
-                    ? 'Stopped'
-                    : 'Not Installed'}
+              <Badge tone={ollamaBadgeTone}>
+                Ollama ({selectedModel} · {selectedModelSize}): {ollamaBadgeText}
               </Badge>
             </div>
           </div>
 
           {setupProgress && (
-            <div className={`${styles.banner} ${styles.banner_success}`} role="status">
-              {setupProgress}
+            <div className={styles.progressCard} role="status" aria-live="polite">
+              <div className={styles.progressHead}>
+                <span>{setupProgress}</span>
+                <span className={styles.progressMeta}>{progressMetaText}</span>
+              </div>
+              <div
+                className={styles.progressTrack}
+                role="progressbar"
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={progressPercent ?? undefined}
+                aria-label="Local AI model download progress"
+              >
+                <div
+                  className={`${styles.progressFill} ${progressPercent === null ? styles.progressFillIndeterminate : ''}`}
+                  style={progressPercent !== null ? { inlineSize: `${progressPercent}%` } : undefined}
+                />
+              </div>
             </div>
           )}
 
@@ -357,64 +439,53 @@ export function LocalAiSettingsCard() {
             </label>
           </div>
 
-          <div className={styles.rowBetween}>
-            <span className={styles.sectionSub}>
-              {ollamaStatus?.running
-                ? hasSelectedInstalled
-                  ? `Ready locally with ${selectedModel} (${installedModels.length} ${installedModels.length === 1 ? 'model' : 'models'} installed).`
-                  : `${selectedModel} (${selectedModelSize}) is not downloaded yet.`
-                : ollamaStatus?.error ?? 'Start Ollama locally to build & edit routines by voice.'}
-            </span>
+          {!isBusy && (
+            <div className={styles.rowBetween}>
+              <span className={styles.sectionSub}>
+                {ollamaStatus?.running
+                  ? hasSelectedInstalled
+                    ? `Ready locally with ${selectedModel} (${installedModels.length} ${installedModels.length === 1 ? 'model' : 'models'} installed).`
+                    : `${selectedModel} (${selectedModelSize}) is not downloaded yet.`
+                  : ollamaStatus?.error ?? 'Start Ollama locally to build & edit routines by voice.'}
+              </span>
 
-            <div className={styles.btnGroup}>
-              {isDesktopApp && !ollamaStatus?.running && ollamaStatus?.installed && (
-                <Button
-                  variant="primary"
-                  size="sm"
-                  icon="play_arrow"
-                  disabled={isBusy}
-                  onClick={() => void handleStartOllama()}
-                >
-                  {isStartingOllama ? 'Starting…' : 'Start Ollama'}
+              <div className={styles.btnGroup}>
+                {isDesktopApp && !ollamaStatus?.running && ollamaStatus?.installed && (
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    icon="play_arrow"
+                    onClick={() => void handleStartOllama()}
+                  >
+                    Start Ollama
+                  </Button>
+                )}
+                {isDesktopApp && !hasSelectedInstalled && ollamaStatus?.installed && (
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    icon="download"
+                    onClick={() => void handlePullModel(selectedModel)}
+                  >
+                    Download {selectedModel} ({selectedModelSize})
+                  </Button>
+                )}
+                {isDesktopApp && !sttStatus?.available && (
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    icon="mic"
+                    onClick={() => void handleInstallWhisper()}
+                  >
+                    Download Whisper ({WHISPER_SIZE_LABEL})
+                  </Button>
+                )}
+                <Button variant="ghost" size="sm" icon="refresh" onClick={() => void refreshStatuses()}>
+                  Refresh
                 </Button>
-              )}
-              {isDesktopApp && !hasSelectedInstalled && ollamaStatus?.installed && (
-                <Button
-                  variant="primary"
-                  size="sm"
-                  icon="download"
-                  disabled={isBusy}
-                  onClick={() => void handlePullModel(selectedModel)}
-                >
-                  {isPullingModel
-                    ? `Downloading ${selectedModel}…`
-                    : `Download ${selectedModel} (${selectedModelSize})`}
-                </Button>
-              )}
-              {isDesktopApp && !sttStatus?.available && (
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  icon="mic"
-                  disabled={isBusy}
-                  onClick={() => void handleInstallWhisper()}
-                >
-                  {isInstallingStt
-                    ? 'Downloading Whisper…'
-                    : `Download Whisper (${WHISPER_SIZE_LABEL})`}
-                </Button>
-              )}
-              <Button
-                variant="ghost"
-                size="sm"
-                icon="refresh"
-                disabled={isBusy}
-                onClick={() => void refreshStatuses()}
-              >
-                Refresh
-              </Button>
+              </div>
             </div>
-          </div>
+          )}
         </>
       )}
     </Card>

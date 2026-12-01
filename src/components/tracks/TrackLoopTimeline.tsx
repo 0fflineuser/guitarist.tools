@@ -1,8 +1,7 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { formatTrackTime } from '../../tracks/audioWaveforms';
 import type { EffectiveBeat } from '../../tracks/beatMapMath';
 import {
-  chooseRulerTickIntervalSec,
   TIMELINE_ZOOM_PRESETS,
   type TimelineViewportWindow,
 } from '../../tracks/timelineViewportMath';
@@ -13,12 +12,23 @@ import {
   normalizeTrackLoopRange,
   type TrackLoopRange,
 } from '../../tracks/trackLoopMath';
+import type { PlaybackTimeListener } from '../../tracks/useMultiTrackAudio';
 import { Badge, Button } from '../ui/Primitives';
+import {
+  buildMasterWaveformLayers,
+  buildMinimapStaticLayer,
+  compositeMasterWaveformFrame,
+  compositeMinimapFrame,
+  type MasterWaveformCache,
+  type MinimapCache,
+} from './timelineCanvasRenderer';
 import styles from './TrackLoopTimeline.module.css';
 
 export interface TrackLoopTimelineProps {
   readonly currentTime: number;
   readonly duration: number;
+  readonly getCurrentTime: () => number;
+  readonly subscribeTime: (listener: PlaybackTimeListener) => () => void;
   readonly disabled: boolean;
   readonly countInState: CountInLiveState | null;
   readonly masterPeaks: Float32Array | undefined;
@@ -59,212 +69,17 @@ export interface SongLoopBarProps {
 type DragMode = 'sweep' | 'start' | 'end';
 
 const DRAG_THRESHOLD_PX = 6;
-const RULER_HEIGHT_PX = 22;
-
-function drawOverviewMinimap(
-  canvas: HTMLCanvasElement,
-  peaks: Float32Array | undefined,
-  progressRatio: number,
-  loopRatios: readonly [number, number] | null,
-  viewWindow: TimelineViewportWindow,
-): void {
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return;
-  const dpr = Math.min(window.devicePixelRatio || 1, 2);
-  const width = canvas.clientWidth || 600;
-  const height = canvas.clientHeight || 26;
-  canvas.width = Math.round(width * dpr);
-  canvas.height = Math.round(height * dpr);
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  ctx.clearRect(0, 0, width, height);
-
-  const source = peaks ?? new Float32Array(180).fill(0.16);
-  const bars = Math.max(60, Math.floor(width / 2.5));
-  const slot = width / bars;
-  const midY = height / 2;
-
-  for (let i = 0; i < bars; i++) {
-    const idx0 = Math.floor((i / bars) * source.length);
-    const idx1 = Math.max(idx0 + 1, Math.ceil(((i + 1) / bars) * source.length));
-    let peak = 0;
-    for (let k = idx0; k < idx1; k++) {
-      const v = source[k] ?? 0;
-      if (v > peak) peak = v;
-    }
-    const barH = Math.max(2, peak * (height - 6));
-    const ratio = i / bars;
-    const inView = ratio >= viewWindow.startRatio && ratio <= viewWindow.endRatio;
-    ctx.fillStyle = inView ? '#a5adff' : '#71717a';
-    ctx.globalAlpha = inView ? 0.85 : 0.35;
-    ctx.fillRect(i * slot, midY - barH / 2, Math.max(1, slot - 0.8), barH);
-  }
-
-  if (loopRatios) {
-    const [s, e] = loopRatios;
-    ctx.fillStyle = '#7a85ff';
-    ctx.globalAlpha = 0.28;
-    ctx.fillRect(s * width, 0, Math.max(2, (e - s) * width), height);
-  }
-
-  // Highlight active zoomed viewport window
-  const vx = viewWindow.startRatio * width;
-  const vw = Math.max(14, (viewWindow.endRatio - viewWindow.startRatio) * width);
-  ctx.globalAlpha = 1;
-  ctx.fillStyle = 'rgba(122, 133, 255, 0.14)';
-  ctx.fillRect(vx, 0, vw, height);
-  ctx.strokeStyle = 'rgba(147, 156, 255, 0.85)';
-  ctx.lineWidth = 1.5;
-  ctx.strokeRect(vx + 0.75, 0.75, Math.max(1, vw - 1.5), height - 1.5);
-
-  // Playhead needle
-  if (progressRatio > 0 && progressRatio < 1) {
-    ctx.fillStyle = '#f4f4f5';
-    ctx.fillRect(progressRatio * width, 0, 1.5, height);
-  }
-}
-
-function drawMasterWaveform(
-  canvas: HTMLCanvasElement,
-  peaks: Float32Array | undefined,
-  duration: number,
-  progressRatio: number,
-  viewWindow: TimelineViewportWindow,
-  effectiveBeats: readonly EffectiveBeat[],
-  downbeatRatios?: readonly number[],
-): void {
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return;
-
-  const dpr = Math.min(window.devicePixelRatio || 1, 2);
-  const width = canvas.clientWidth || 720;
-  const height = canvas.clientHeight || 110;
-  canvas.width = Math.round(width * dpr);
-  canvas.height = Math.round(height * dpr);
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  ctx.clearRect(0, 0, width, height);
-
-  const viewSpan = Math.max(0.001, viewWindow.endRatio - viewWindow.startRatio);
-  const ratioToX = (r: number) => ((r - viewWindow.startRatio) / viewSpan) * width;
-  const waveTop = RULER_HEIGHT_PX;
-  const waveHeight = Math.max(24, height - waveTop);
-  const midY = waveTop + waveHeight / 2;
-
-  // Top ruler band background + hairline separator
-  ctx.fillStyle = 'rgba(255, 255, 255, 0.025)';
-  ctx.fillRect(0, 0, width, waveTop);
-  ctx.fillStyle = 'rgba(255, 255, 255, 0.08)';
-  ctx.fillRect(0, waveTop - 1, width, 1);
-
-  // Adaptive time ticks along top ruler
-  if (duration > 0) {
-    const visibleStartSec = viewWindow.startRatio * duration;
-    const visibleEndSec = viewWindow.endRatio * duration;
-    const visibleDuration = visibleEndSec - visibleStartSec;
-    const tickStep = chooseRulerTickIntervalSec(visibleDuration, width, 84);
-    const firstTick = Math.ceil(visibleStartSec / tickStep) * tickStep;
-
-    ctx.font = '500 10px "JetBrains Mono", ui-monospace, monospace';
-    ctx.textBaseline = 'middle';
-    ctx.textAlign = 'left';
-
-    for (let t = firstTick; t <= visibleEndSec + 0.001; t += tickStep) {
-      const x = ratioToX(t / duration);
-      if (x < -10 || x > width + 10) continue;
-      ctx.fillStyle = 'rgba(255, 255, 255, 0.16)';
-      ctx.fillRect(x, waveTop - 6, 1, 6);
-      ctx.fillStyle = 'rgba(255, 255, 255, 0.045)';
-      ctx.fillRect(x, waveTop, 1, waveHeight);
-      if (x < width - 34) {
-        ctx.fillStyle = 'rgba(212, 212, 216, 0.72)';
-        ctx.fillText(formatTrackTime(t), x + 4, RULER_HEIGHT_PX / 2);
-      }
-    }
-  }
-
-  // Downbeat bar gridlines & occasional bar numbers when zoomed in
-  if (downbeatRatios && downbeatRatios.length > 0) {
-    ctx.fillStyle = 'rgba(147, 156, 255, 0.18)';
-    for (const ratio of downbeatRatios) {
-      if (ratio < viewWindow.startRatio || ratio > viewWindow.endRatio) continue;
-      ctx.fillRect(ratioToX(ratio), waveTop, 1, waveHeight);
-    }
-
-    if (duration > 0 && effectiveBeats.length > 0) {
-      const visibleDownbeats = effectiveBeats.filter(
-        (b) => b.isDownbeat && b.time / duration >= viewWindow.startRatio && b.time / duration <= viewWindow.endRatio,
-      );
-      const barPxAvg = visibleDownbeats.length > 1 ? width / visibleDownbeats.length : width;
-      if (barPxAvg >= 36) {
-        const barStep = barPxAvg >= 60 ? 1 : 2;
-        ctx.font = '500 9.5px "JetBrains Mono", ui-monospace, monospace';
-        ctx.fillStyle = 'rgba(147, 156, 255, 0.65)';
-        ctx.textAlign = 'left';
-        ctx.textBaseline = 'top';
-        for (const beat of visibleDownbeats) {
-          if (beat.barIndex % barStep !== 0) continue;
-          const x = ratioToX(beat.time / duration);
-          if (x >= 2 && x <= width - 36) {
-            ctx.fillText(`B${beat.barIndex + 1}`, x + 3, waveTop + 4);
-          }
-        }
-      }
-    }
-  }
-
-  // Subtle waveform centerline
-  ctx.fillStyle = 'rgba(255, 255, 255, 0.07)';
-  ctx.fillRect(0, midY, width, 1);
-
-  // Composite full-song waveform bars sliced to [viewWindow.startRatio, viewWindow.endRatio]
-  const source = peaks ?? new Float32Array(200).fill(0.14);
-  const totalLen = source.length;
-  const barPitchPx = 2.6;
-  const drawBars = Math.max(48, Math.floor(width / barPitchPx));
-  const barSlot = width / drawBars;
-  const barWidth = Math.max(1.2, barSlot - 0.9);
-  const playedX = ratioToX(progressRatio);
-  const maxAmpHeight = Math.max(12, waveHeight - 16);
-
-  for (let i = 0; i < drawBars; i++) {
-    const r0 = viewWindow.startRatio + (i / drawBars) * viewSpan;
-    const r1 = viewWindow.startRatio + ((i + 1) / drawBars) * viewSpan;
-    const idx0 = Math.max(0, Math.min(totalLen - 1, Math.floor(r0 * totalLen)));
-    const idx1 = Math.max(idx0 + 1, Math.min(totalLen, Math.ceil(r1 * totalLen)));
-
-    let peak = 0;
-    for (let k = idx0; k < idx1; k++) {
-      const val = source[k] ?? 0;
-      if (val > peak) peak = val;
-    }
-
-    const x = i * barSlot;
-    const barHeight = Math.max(2.5, peak * maxAmpHeight);
-    const isPlayed = x <= playedX;
-
-    ctx.fillStyle = isPlayed ? '#7a85ff' : '#a1a1aa';
-    ctx.globalAlpha = isPlayed ? 0.9 : 0.36;
-    ctx.fillRect(x, midY - barHeight / 2, barWidth, barHeight);
-
-    // Bright inner energy core for crisp studio waveform readability
-    if (barHeight > 8) {
-      const coreH = barHeight * 0.42;
-      ctx.fillStyle = isPlayed ? '#c7ccff' : '#e4e4e7';
-      ctx.globalAlpha = isPlayed ? 0.52 : 0.22;
-      ctx.fillRect(x, midY - coreH / 2, barWidth, coreH);
-    }
-  }
-  ctx.globalAlpha = 1;
-}
 
 /**
  * Full-width, zoomable & horizontally scrollable Pro-DAW Master Song Waveform Timeline.
- * Supports full-song audio graphic rendering, 1x–16x horizontal zoom, cursor-anchored
- * Ctrl/Cmd+Wheel zooming, overview minimap panning, drag-to-loop section selection, and
- * draggable/keyboard-adjustable A/B boundary handles.
+ * Uses offscreen cached waveform layers and GPU-composited playhead transforms driven by
+ * `subscribeTime` for 60fps playback without React re-renders or canvas reallocations.
  */
-export function TrackLoopTimeline({
+export const TrackLoopTimeline = memo(function TrackLoopTimeline({
   currentTime,
   duration,
+  getCurrentTime,
+  subscribeTime,
   disabled,
   countInState,
   masterPeaks,
@@ -290,8 +105,13 @@ export function TrackLoopTimeline({
 }: TrackLoopTimelineProps) {
   const scrubberId = useId();
   const trackRef = useRef<HTMLDivElement | null>(null);
+  const playheadRef = useRef<HTMLSpanElement | null>(null);
   const masterCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const minimapCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const masterCacheRef = useRef<MasterWaveformCache | null>(null);
+  const minimapCacheRef = useRef<MinimapCache | null>(null);
+  const lastMasterPxRef = useRef<number>(-2);
+  const lastMinimapPxRef = useRef<number>(-2);
 
   const dragModeRef = useRef<DragMode | null>(null);
   const anchorTimeRef = useRef(0);
@@ -306,7 +126,6 @@ export function TrackLoopTimeline({
 
   const snapBeats = snapToBars ? effectiveBeats : undefined;
   const visibleLoop = loopEnabled ? (draftLoop ?? loopRange) : draftLoop;
-  const progressRatio = duration > 0 ? Math.max(0, Math.min(1, currentTime / duration)) : 0;
   const loopRatios = useMemo<readonly [number, number] | null>(() => {
     if (!visibleLoop || duration <= 0) return null;
     return [visibleLoop.startTime / duration, visibleLoop.endTime / duration];
@@ -351,27 +170,88 @@ export function TrackLoopTimeline({
     return () => viewport.removeEventListener('wheel', handleWheel);
   }, [scrollViewportRef, zoom, onZoomChange]);
 
-  // Draw crisp high-DPI master song waveform & time/bar ruler
+  const paintLivePosition = useCallback(
+    (timeSec: number, forceCanvas = false) => {
+      const progressRatio = duration > 0 ? Math.max(0, Math.min(1, timeSec / duration)) : 0;
+
+      // Compositor-only transform keeps playhead needle at 60-120fps with zero layout/paint
+      const playheadEl = playheadRef.current;
+      if (playheadEl && viewportWidth > 0) {
+        const trackPx = viewportWidth * zoom;
+        playheadEl.style.transform = `translate3d(${(progressRatio * trackPx).toFixed(2)}px, 0, 0)`;
+      }
+
+      const masterCanvas = masterCanvasRef.current;
+      const masterCache = masterCacheRef.current;
+      if (masterCanvas && masterCache) {
+        const viewSpan = Math.max(0.001, viewWindow.endRatio - viewWindow.startRatio);
+        const localRatio = (progressRatio - viewWindow.startRatio) / viewSpan;
+        const px = Math.max(-1, Math.min(masterCache.unplayed.width + 1, Math.round(localRatio * masterCache.unplayed.width)));
+        if (forceCanvas || px !== lastMasterPxRef.current) {
+          lastMasterPxRef.current = px;
+          compositeMasterWaveformFrame(masterCanvas, masterCache, progressRatio, viewWindow);
+        }
+      }
+
+      const minimapCanvas = minimapCanvasRef.current;
+      const minimapCache = minimapCacheRef.current;
+      if (minimapCanvas && minimapCache) {
+        const px =
+          progressRatio > 0 && progressRatio < 1
+            ? Math.round(progressRatio * minimapCache.base.width)
+            : -1;
+        if (forceCanvas || px !== lastMinimapPxRef.current) {
+          lastMinimapPxRef.current = px;
+          compositeMinimapFrame(minimapCanvas, minimapCache, progressRatio);
+        }
+      }
+    },
+    [duration, viewWindow, viewportWidth, zoom],
+  );
+
+  // Rebuild static master waveform layers ONLY when peaks, zoom window, beats, or width change
   useEffect(() => {
     const canvas = masterCanvasRef.current;
     if (!canvas) return;
-    drawMasterWaveform(
-      canvas,
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const width = canvas.clientWidth || viewportWidth || 720;
+    const height = canvas.clientHeight || 110;
+    masterCacheRef.current = buildMasterWaveformLayers(
+      width,
+      height,
+      dpr,
       masterPeaks,
       duration,
-      progressRatio,
       viewWindow,
       effectiveBeats,
       downbeatRatios,
     );
-  }, [masterPeaks, duration, progressRatio, viewWindow, effectiveBeats, downbeatRatios, viewportWidth]);
+    paintLivePosition(getCurrentTime(), true);
+  }, [masterPeaks, duration, viewWindow, effectiveBeats, downbeatRatios, viewportWidth, getCurrentTime, paintLivePosition]);
 
-  // Always draw full-song overview minimap (even at 1x) so zooming causes zero layout shift
+  // Rebuild static overview minimap ONLY when peaks, loop overlay, zoom window, or width change
   useEffect(() => {
     const canvas = minimapCanvasRef.current;
     if (!canvas) return;
-    drawOverviewMinimap(canvas, masterPeaks, progressRatio, loopRatios, viewWindow);
-  }, [masterPeaks, progressRatio, loopRatios, viewWindow, viewportWidth]);
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const width = canvas.clientWidth || viewportWidth || 600;
+    const height = canvas.clientHeight || 26;
+    minimapCacheRef.current = buildMinimapStaticLayer(
+      width,
+      height,
+      dpr,
+      masterPeaks,
+      loopRatios,
+      viewWindow,
+    );
+    paintLivePosition(getCurrentTime(), true);
+  }, [masterPeaks, loopRatios, viewWindow, viewportWidth, getCurrentTime, paintLivePosition]);
+
+  // Subscribe to 60fps audio clock directly for zero-React-render playhead & canvas updates
+  useEffect(() => {
+    paintLivePosition(getCurrentTime(), false);
+    return subscribeTime((timeSec) => paintLivePosition(timeSec, false));
+  }, [subscribeTime, getCurrentTime, paintLivePosition]);
 
   const clientXToTime = useCallback(
     (clientX: number): number => {
@@ -683,8 +563,8 @@ export function TrackLoopTimeline({
             )}
 
             <span
+              ref={playheadRef}
               className={styles.playhead}
-              style={{ insetInlineStart: `${progressRatio * 100}%` }}
               aria-hidden="true"
             />
           </div>
@@ -715,10 +595,10 @@ export function TrackLoopTimeline({
       </div>
     </div>
   );
-}
+});
 
 /** Song-level loop range readout and A/B boundary actions shown when Loop mode is active. */
-export function SongLoopBar({
+export const SongLoopBar = memo(function SongLoopBar({
   loopRange,
   effectiveBeats,
   isPlaying,
@@ -779,4 +659,4 @@ export function SongLoopBar({
       </div>
     </div>
   );
-}
+});

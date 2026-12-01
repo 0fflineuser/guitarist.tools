@@ -73,6 +73,13 @@
     font-size: var(--text-xs);
   }
 
+  .rightControls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-3);
+  }
+
   .offsetGroup {
     display: flex;
     flex-wrap: wrap;
@@ -100,8 +107,13 @@
     transition: background var(--dur-fast) var(--ease-out);
   }
 
-  .nudgeBtn:hover {
+  .nudgeBtn:hover:not(:disabled) {
     background: var(--surface-elevated);
+  }
+
+  .nudgeBtn:disabled {
+    opacity: 0.4;
+    cursor: not-allowed;
   }
 
   .actionsRight {
