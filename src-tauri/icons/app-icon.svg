@@ -1,43 +1,116 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none">
   <defs>
-    <linearGradient id="tileBg" x1="512" y1="0" x2="512" y2="1024" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#17171f" />
-      <stop offset="55%" stop-color="#0d0d12" />
-      <stop offset="100%" stop-color="#070709" />
-    </linearGradient>
-    <radialGradient id="topSheen" cx="512" cy="120" r="620" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.08" />
-      <stop offset="100%" stop-color="#ffffff" stop-opacity="0" />
+    <!-- Smooth G2-continuous Apple macOS squircle (exact 824x824 centered at 100..924, n≈5 superellipse) -->
+    <path
+      id="macSquircle"
+      d="M 348 100
+         H 676
+         C 868 100 924 156 924 348
+         V 676
+         C 924 868 868 924 676 924
+         H 348
+         C 156 924 100 868 100 676
+         V 348
+         C 100 156 156 100 348 100
+         Z"
+    />
+
+    <clipPath id="squircleClip">
+      <use href="#macSquircle" />
+    </clipPath>
+
+    <!-- Tactile macOS icon drop shadow inside transparent outer margin -->
+    <filter id="tileShadow" x="0" y="0" width="1024" height="1024" filterUnits="userSpaceOnUse">
+      <feDropShadow dx="0" dy="20" stdDeviation="22" flood-color="#000000" flood-opacity="0.46" />
+    </filter>
+
+    <!-- Pick elevation shadow onto the obsidian plate -->
+    <filter id="pickShadow" x="110" y="110" width="804" height="830" filterUnits="userSpaceOnUse">
+      <feDropShadow dx="0" dy="22" stdDeviation="22" flood-color="#000000" flood-opacity="0.65" />
+    </filter>
+
+    <!-- Subtle electric-indigo glow behind center resonance bar -->
+    <filter id="barGlow" x="370" y="230" width="284" height="540" filterUnits="userSpaceOnUse">
+      <feGaussianBlur stdDeviation="24" />
+    </filter>
+
+    <!-- Silky studio anodized obsidian tile lighting -->
+    <radialGradient id="tileBg" cx="512" cy="160" r="860" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2c3046" />
+      <stop offset="45%" stop-color="#191b29" />
+      <stop offset="100%" stop-color="#0c0d15" />
     </radialGradient>
-    <linearGradient id="pickFill" x1="512" y1="196" x2="512" y2="846" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#1e1e29" />
-      <stop offset="100%" stop-color="#111117" />
-    </linearGradient>
-    <linearGradient id="pickStroke" x1="512" y1="196" x2="512" y2="846" gradientUnits="userSpaceOnUse">
+
+    <radialGradient id="tileAmbientIndigo" cx="512" cy="480" r="420" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#6876ff" stop-opacity="0.28" />
+      <stop offset="65%" stop-color="#4e5bf0" stop-opacity="0.06" />
+      <stop offset="100%" stop-color="#000000" stop-opacity="0" />
+    </radialGradient>
+
+    <!-- Sculpted guitar pick metallic rim & recessed satin face -->
+    <linearGradient id="pickRim" x1="512" y1="176" x2="512" y2="852" gradientUnits="userSpaceOnUse">
       <stop offset="0%" stop-color="#ffffff" />
-      <stop offset="100%" stop-color="#d4d4dc" />
+      <stop offset="48%" stop-color="#e5e8f4" />
+      <stop offset="100%" stop-color="#a2aac4" />
     </linearGradient>
-    <linearGradient id="indigoBar" x1="512" y1="308" x2="512" y2="690" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#a5adff" />
-      <stop offset="100%" stop-color="#6673ff" />
+
+    <linearGradient id="pickFace" x1="512" y1="214" x2="512" y2="820" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2b2e42" />
+      <stop offset="55%" stop-color="#181a27" />
+      <stop offset="100%" stop-color="#0e1018" />
+    </linearGradient>
+
+    <radialGradient id="pickInnerSheen" cx="512" cy="296" r="390" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.12" />
+      <stop offset="58%" stop-color="#6673ff" stop-opacity="0.08" />
+      <stop offset="100%" stop-color="#000000" stop-opacity="0" />
+    </radialGradient>
+
+    <!-- Dimensional resonance bars -->
+    <linearGradient id="sideBar" x1="0" y1="356" x2="0" y2="624" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff" />
+      <stop offset="100%" stop-color="#cfd5e6" />
+    </linearGradient>
+
+    <linearGradient id="indigoBar" x1="512" y1="280" x2="512" y2="704" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#c4cbff" />
+      <stop offset="45%" stop-color="#7683ff" />
+      <stop offset="100%" stop-color="#4d5bf0" />
     </linearGradient>
   </defs>
 
-  <!-- Full-bleed obsidian canvas so macOS/iOS/PWA apply native squircle masking with zero outer outline -->
-  <rect x="0" y="0" width="1024" height="1024" fill="url(#tileBg)" />
-  <rect x="0" y="0" width="1024" height="1024" fill="url(#topSheen)" />
+  <!-- Native macOS squircle icon body with pure transparent outer margin -->
+  <g filter="url(#tileShadow)">
+    <use href="#macSquircle" fill="url(#tileBg)" />
+  </g>
 
-  <!-- Clean geometric guitar pick silhouette -->
+  <g clip-path="url(#squircleClip)">
+    <rect x="96" y="96" width="832" height="832" fill="url(#tileAmbientIndigo)" />
+  </g>
+
+  <!-- Bold, sculpted dimensional guitar pick (~82% height of the squircle) -->
+  <g filter="url(#pickShadow)">
+    <path
+      d="M512 176C312 176 196 260 196 402C196 576 357 784 473 854C497 869 527 869 551 854C667 784 828 576 828 402C828 260 712 176 512 176Z"
+      fill="url(#pickRim)"
+    />
+  </g>
+
+  <!-- Recessed satin-graphite pick interior -->
   <path
-    d="M512 198C334 198 228 272 228 396C228 552 372 752 478 832C498 847 526 847 546 832C652 752 796 552 796 396C796 272 690 198 512 198Z"
-    fill="url(#pickFill)"
-    stroke="url(#pickStroke)"
-    stroke-width="38"
-    stroke-linejoin="round"
+    d="M512 214C338 214 236 288 236 407C236 560 378 746 479 810C499 823 525 823 545 810C646 746 788 560 788 407C788 288 686 214 512 214Z"
+    fill="url(#pickFace)"
+  />
+  <path
+    d="M512 214C338 214 236 288 236 407C236 560 378 746 479 810C499 823 525 823 545 810C646 746 788 560 788 407C788 288 686 214 512 214Z"
+    fill="url(#pickInnerSheen)"
   />
 
-  <!-- Three precision resonance / string bars -->
-  <rect x="366" y="384" width="52" height="224" rx="26" fill="#f4f4f5" fill-opacity="0.92" />
-  <rect x="486" y="308" width="52" height="376" rx="26" fill="url(#indigoBar)" />
-  <rect x="606" y="384" width="52" height="224" rx="26" fill="#f4f4f5" fill-opacity="0.92" />
+  <!-- Soft electric-indigo glow behind center resonance bar -->
+  <rect x="476" y="290" width="72" height="410" rx="36" fill="#6876ff" fill-opacity="0.50" filter="url(#barGlow)" />
+
+  <!-- Three bold precision resonance / string bars -->
+  <rect x="342" y="360" width="62" height="264" rx="31" fill="url(#sideBar)" />
+  <rect x="481" y="282" width="62" height="422" rx="31" fill="url(#indigoBar)" />
+  <rect x="620" y="360" width="62" height="264" rx="31" fill="url(#sideBar)" />
 </svg>
