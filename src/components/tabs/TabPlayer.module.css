@@ -295,14 +295,14 @@
     color: var(--text-secondary);
   }
 
-  /* Fixed-size engraved TAB Sheet (measures never stretch; scales cleanly with --tab-zoom) */
+  /* Compact fixed-size engraved TAB Sheet (Songsterr/GP density; scales cleanly with --tab-zoom) */
   .sheetContainer {
-    --staff-row: calc(1.12rem * var(--tab-zoom, 1));
+    --staff-row: calc(0.9rem * var(--tab-zoom, 1));
     --staff-inset: calc(var(--staff-row) / 2);
     display: flex;
     flex-direction: column;
-    gap: calc(0.75rem * var(--tab-zoom, 1));
-    padding-block: 0.3rem;
+    gap: calc(0.5rem * var(--tab-zoom, 1));
+    padding-block: 0.2rem;
     inline-size: 100%;
   }
 
@@ -348,22 +348,22 @@
   .systemClef {
     display: flex;
     flex-direction: column;
-    inline-size: calc(3.25rem * var(--tab-zoom, 1));
+    inline-size: calc(1.625rem * var(--tab-zoom, 1));
     flex-shrink: 0;
   }
 
   .systemClefFirst {
-    inline-size: calc(3.25rem * var(--tab-zoom, 1));
+    inline-size: calc(2.75rem * var(--tab-zoom, 1));
   }
 
   .clefHeaderSpacer {
     box-sizing: border-box;
     flex-shrink: 0;
-    block-size: calc(1.22rem * var(--tab-zoom, 1));
+    block-size: calc(1.05rem * var(--tab-zoom, 1));
   }
 
   .clefHeaderTall {
-    block-size: calc(1.95rem * var(--tab-zoom, 1));
+    block-size: calc(1.65rem * var(--tab-zoom, 1));
   }
 
   .clefStaff {
@@ -426,11 +426,11 @@
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    padding-inline: 0.1rem;
+    padding-inline: 0.08rem;
     background: var(--surface-panel);
     font-weight: var(--weight-bold);
-    font-size: calc(0.76rem * var(--tab-zoom, 1));
-    line-height: 1.12;
+    font-size: calc(0.68rem * var(--tab-zoom, 1));
+    line-height: 1.04;
     color: var(--text-primary);
   }
 
@@ -439,12 +439,12 @@
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    padding-inline: 0.1rem;
+    padding-inline: 0.08rem;
     background: var(--surface-panel);
     font-family: Georgia, 'Times New Roman', serif;
     font-weight: 700;
-    font-size: calc(0.94rem * var(--tab-zoom, 1));
-    line-height: 1;
+    font-size: calc(0.86rem * var(--tab-zoom, 1));
+    line-height: 0.94;
     color: var(--text-primary);
   }
 
@@ -461,16 +461,16 @@
     align-items: center;
     justify-content: center;
     block-size: var(--staff-row);
-    font-size: calc(0.58rem * var(--tab-zoom, 1));
+    font-size: calc(0.54rem * var(--tab-zoom, 1));
     color: var(--text-muted);
     background: color-mix(in oklab, var(--surface-panel) 88%, transparent);
     inline-size: fit-content;
     margin-inline: auto;
-    padding-inline: 0.12rem;
+    padding-inline: 0.08rem;
   }
 
   .clefFooterSpacer {
-    block-size: calc(1.38rem * var(--tab-zoom, 1));
+    block-size: calc(1.12rem * var(--tab-zoom, 1));
   }
 
   .systemMeasures {
@@ -491,22 +491,22 @@
     flex-shrink: 0;
     display: flex;
     align-items: flex-end;
-    block-size: calc(1.22rem * var(--tab-zoom, 1));
-    padding-inline-start: 0.15rem;
-    padding-block-end: 0.12rem;
+    block-size: calc(1.05rem * var(--tab-zoom, 1));
+    padding-inline-start: 0.12rem;
+    padding-block-end: 0.08rem;
   }
 
   .measureMetaTall {
-    block-size: calc(1.95rem * var(--tab-zoom, 1));
+    block-size: calc(1.65rem * var(--tab-zoom, 1));
   }
 
   .measureNumBtn {
-    font-size: calc(0.72rem * var(--tab-zoom, 1));
+    font-size: calc(0.66rem * var(--tab-zoom, 1));
     font-style: italic;
     font-weight: var(--weight-semibold);
     color: var(--text-muted);
     min-block-size: auto;
-    padding: 0 0.25rem 0 0;
+    padding: 0 0.2rem 0 0;
     line-height: 1;
     flex-shrink: 0;
   }
@@ -568,7 +568,7 @@
     display: flex;
     flex-direction: column;
     block-size: calc(var(--string-count, 6) * var(--staff-row));
-    padding-inline: 0.35rem;
+    padding-inline: 0.16rem;
   }
 
   /* Authentic inset vertical barline: strictly from center of string 1 to center of string 6 */
@@ -623,7 +623,7 @@
   .columnOverlayGrid {
     position: absolute;
     inset-block: var(--staff-inset);
-    inset-inline: 0.35rem;
+    inset-inline: 0.16rem;
     display: grid;
     pointer-events: none;
     z-index: 3;
@@ -632,8 +632,8 @@
   .tieArcsSvg {
     position: absolute;
     inset-block: 0;
-    inset-inline: 0.35rem;
-    inline-size: calc(100% - 0.7rem);
+    inset-inline: 0.16rem;
+    inline-size: calc(100% - 0.32rem);
     block-size: 100%;
     color: var(--text-secondary);
     pointer-events: none;
@@ -719,7 +719,7 @@
   .continuousStringLine::before {
     content: '';
     position: absolute;
-    inset-inline: -0.35rem;
+    inset-inline: -0.16rem;
     inset-block-start: 50%;
     block-size: 1px;
     background: var(--border-strong);
@@ -746,10 +746,10 @@
   /* Engraved print-style fret numeral sitting directly on the string line */
   .engravedFret {
     min-block-size: auto;
-    padding: 0 0.16rem;
+    padding: 0 0.1rem;
     border-radius: 2px;
     background: var(--surface-panel);
-    font-size: calc(0.88rem * var(--tab-zoom, 1));
+    font-size: calc(0.74rem * var(--tab-zoom, 1));
     font-weight: var(--weight-bold);
     color: var(--text-primary);
     line-height: 1;
@@ -778,20 +778,20 @@
   .fretTied {
     color: var(--text-muted);
     font-weight: var(--weight-medium);
-    font-size: calc(0.84rem * var(--tab-zoom, 1));
+    font-size: calc(0.68rem * var(--tab-zoom, 1));
   }
 
   .measureFooter {
     display: flex;
     flex-direction: column;
-    gap: 0.1rem;
-    padding-inline: 0.35rem;
-    min-block-size: calc(1.38rem * var(--tab-zoom, 1));
+    gap: 0.08rem;
+    padding-inline: 0.16rem;
+    min-block-size: calc(1.12rem * var(--tab-zoom, 1));
   }
 
   .rhythmSvg {
     inline-size: 100%;
-    block-size: calc(1.15rem * var(--tab-zoom, 1));
+    block-size: calc(0.98rem * var(--tab-zoom, 1));
     color: var(--text-secondary);
     opacity: 0.82;
     display: block;

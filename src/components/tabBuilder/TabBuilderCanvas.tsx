@@ -2,6 +2,7 @@ import {
   memo,
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type CSSProperties,
@@ -15,6 +16,10 @@ import {
   type GuitarTuningConfig,
 } from '../../domain/tuning';
 import type { TabBar, TabColumn } from '../../domain/tabModel';
+import {
+  DEFAULT_SHEET_WIDTH_PX,
+  packBarsIntoFixedSystems,
+} from '../../domain/tabSheetLayout';
 import type { TabLoopRange } from '../../audio/guitarSynth';
 import {
   isStepInSelection,
@@ -26,25 +31,7 @@ import {
 import styles from './TabBuilder.module.css';
 
 const DRAG_THRESHOLD_PX = 6;
-const BUILDER_MIN_PX_PER_BEAT = 42;
-const BUILDER_MIN_MEASURE_PX = 148;
-const BUILDER_MIN_STEP_PX = 14;
-
-/** Minimum readable width in px before horizontal scroll activates on narrow viewports. */
-function getMinBuilderMeasureWidthPx(bar: TabBar): number {
-  const beats = bar.beats ?? 4;
-  return Math.max(
-    BUILDER_MIN_MEASURE_PX,
-    Math.round(beats * BUILDER_MIN_PX_PER_BEAT),
-    bar.stepsPerBar * BUILDER_MIN_STEP_PX,
-  );
-}
-
-/** Proportional grid track weight so measures fill available width cleanly without unnecessary scrollbars. */
-function getBuilderMeasureWeight(bar: TabBar): number {
-  const beats = bar.beats ?? 4;
-  return Math.max(beats, Math.round(bar.stepsPerBar / 3));
-}
+const CANVAS_HORIZONTAL_PADDING_PX = 24;
 
 interface CachedBarBox {
   barIndex: number;
@@ -226,7 +213,6 @@ interface TabBuilderCanvasProps {
   loopEnabled: boolean;
   loopRange: TabLoopRange | null;
   playCursor: { bar: number; step: number } | null;
-  barsPerSystem?: number;
   onSelectCell: (next: TabCursor, extendSelection: boolean) => void;
   onSelectionChange: (range: TabSelectionRange | null) => void;
   onEditBarLabel: (barIndex: number) => void;
@@ -248,7 +234,6 @@ export function TabBuilderCanvas({
   loopEnabled,
   loopRange,
   playCursor,
-  barsPerSystem = 2,
   onSelectCell,
   onSelectionChange,
   onEditBarLabel,
@@ -259,6 +244,27 @@ export function TabBuilderCanvas({
   const surfaceRef = useRef<HTMLDivElement | null>(null);
   const lastPointerUpAtRef = useRef(0);
   const [isDragging, setIsDragging] = useState(false);
+  const [containerWidthPx, setContainerWidthPx] = useState<number>(DEFAULT_SHEET_WIDTH_PX);
+
+  // Measure available canvas width so wider screens pack more fixed-size bars per line without stretching notes
+  useEffect(() => {
+    const el = surfaceRef.current;
+    if (!el) return;
+    const updateWidth = (rawWidth: number) => {
+      const inner = Math.floor(rawWidth - CANVAS_HORIZONTAL_PADDING_PX);
+      if (inner > 0) {
+        setContainerWidthPx((prev) => (Math.abs(prev - inner) >= 4 ? inner : prev));
+      }
+    };
+    updateWidth(el.clientWidth);
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver((entries) => {
+      const entry = entries[0];
+      if (entry) updateWidth(entry.contentRect.width);
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
 
   const dragRef = useRef<{
     anchor: TabCursor;
@@ -401,10 +407,10 @@ export function TabBuilderCanvas({
     onSelectCellRef.current(cell, e.shiftKey);
   }, []);
 
-  const systems: TabBar[][] = [];
-  for (let i = 0; i < bars.length; i += barsPerSystem) {
-    systems.push(bars.slice(i, i + barsPerSystem));
-  }
+  const systems = useMemo(
+    () => packBarsIntoFixedSystems(bars, containerWidthPx),
+    [bars, containerWidthPx],
+  );
 
   return (
     <div
@@ -417,7 +423,8 @@ export function TabBuilderCanvas({
       aria-label={`Interactive ${tuning.stringCount}-string guitar tablature editor. Click or drag across steps to select a group of notes; use arrow keys to move and type 0 to 24 for frets.`}
       onKeyDown={onKeyDown}
     >
-      {systems.map((sysBars, sysIdx) => {
+      {systems.map((sys, sysIdx) => {
+        const sysBars = sys.bars;
         const firstBar = sysBars[0];
         const firstBeats = firstBar?.beats ?? 4;
 
@@ -428,7 +435,9 @@ export function TabBuilderCanvas({
               className={`${styles.systemClef} ${sysIdx === 0 ? styles.systemClefFirst : ''}`}
               aria-hidden="true"
             >
-              <div className={styles.clefTopSpacer} />
+              <div
+                className={`${styles.clefTopSpacer} ${sys.hasArticulations ? styles.clefTopTall : ''}`}
+              />
               <div className={styles.clefStaff}>
                 <div className={styles.clefLinesBackdrop}>
                   {stringLabels.map((l, sIdx) => (
@@ -460,20 +469,10 @@ export function TabBuilderCanvas({
               <div className={styles.clefFooterSpacer} />
             </div>
 
-            {/* Measures in System (responsive fit without unnecessary horizontal scrollbar) */}
+            {/* Measures in System (fixed-size columns; extra width adds more bars per line instead of stretching notes) */}
             <div
               className={styles.systemMeasures}
-              style={{
-                gridTemplateColumns: [
-                  ...sysBars.map(
-                    (b) => `minmax(${getMinBuilderMeasureWidthPx(b)}px, ${getBuilderMeasureWeight(b)}fr)`,
-                  ),
-                  ...Array.from(
-                    { length: Math.max(0, barsPerSystem - sysBars.length) },
-                    () => 'minmax(0, 4fr)',
-                  ),
-                ].join(' '),
-              }}
+              style={{ gridTemplateColumns: sys.gridTemplateColumns }}
             >
               {sysBars.map((bar) => {
                 const isLastBar = bar.index === bars.length - 1;
@@ -508,7 +507,9 @@ export function TabBuilderCanvas({
                     }}
                   >
                     {/* Measure Meta + Clickable Custom Bar Label + Technique Row */}
-                    <div className={styles.measureMetaRow}>
+                    <div
+                      className={`${styles.measureMetaRow} ${sys.hasArticulations ? styles.measureMetaTall : ''}`}
+                    >
                       <span className={`${styles.measureNum} mono-tabular`}>
                         {bar.barNumber ?? bar.index + 1}
                       </span>

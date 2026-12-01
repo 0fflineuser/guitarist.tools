@@ -1,6 +1,10 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import type { TabBar, TabColumn } from '../../domain/tabModel';
 import {
+  DEFAULT_SHEET_WIDTH_PX,
+  packBarsIntoFixedSystems,
+} from '../../domain/tabSheetLayout';
+import {
   DEFAULT_GUITAR_TUNING_CONFIG,
   formatTuningSummary,
   getTuningStringLabels,
@@ -14,23 +18,6 @@ import {
 import styles from './TabPlayer.module.css';
 
 const LOOP_DRAG_THRESHOLD_PX = 6;
-const FIXED_CLEF_WIDTH_PX = 52;
-const FIXED_PX_PER_BEAT = 44;
-const FIXED_MIN_MEASURE_PX = 172;
-const FIXED_PX_PER_STEP = 14;
-const DEFAULT_CONTAINER_WIDTH_PX = 960;
-
-/** Exact fixed measure width in px — never stretches responsively to fill leftover space. */
-function getFixedMeasureWidthPx(bar: TabBar, zoom = 1): number {
-  const safeZoom = Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
-  const beats = bar.beats ?? 4;
-  const base = Math.max(
-    FIXED_MIN_MEASURE_PX,
-    Math.round(beats * FIXED_PX_PER_BEAT),
-    bar.columns.length * FIXED_PX_PER_STEP,
-  );
-  return Math.round(base * safeZoom);
-}
 
 interface TabSheetViewProps {
   bars: readonly TabBar[];
@@ -785,7 +772,7 @@ export const TabSheetView = memo(function TabSheetView({
   const [isPointerTracking, setIsPointerTracking] = useState(false);
   const [isDraggingLoop, setIsDraggingLoop] = useState(false);
   const [draftLoop, setDraftLoop] = useState<TabLoopRange | null>(null);
-  const [containerWidthPx, setContainerWidthPx] = useState<number>(DEFAULT_CONTAINER_WIDTH_PX);
+  const [containerWidthPx, setContainerWidthPx] = useState<number>(DEFAULT_SHEET_WIDTH_PX);
 
   // Measure available container width so we pack as many fixed-size measures per row as fit
   useEffect(() => {
@@ -817,54 +804,10 @@ export const TabSheetView = memo(function TabSheetView({
     activeSystemRef.current = el;
   }, []);
 
-  const systems = useMemo<readonly TabSystemGroup[]>(() => {
-    const clefWidth = Math.round(FIXED_CLEF_WIDTH_PX * safeZoom);
-    const minBarWidth = Math.round(FIXED_MIN_MEASURE_PX * safeZoom);
-    const maxRowWidth = Math.max(clefWidth + minBarWidth, containerWidthPx);
-    const grouped: TabSystemGroup[] = [];
-    let currentBars: TabBar[] = [];
-    let currentStartOffset = 0;
-    let usedWidth = clefWidth;
-
-    const flushRow = () => {
-      if (currentBars.length === 0) return;
-      const hasArticulations = currentBars.some((b) =>
-        b.columns.some((c) =>
-          c.notes.some(
-            (n) =>
-              n.technique === 'b' ||
-              n.technique === 'v' ||
-              n.technique === 'h' ||
-              n.technique === 'p',
-          ),
-        ),
-      );
-      const gridTemplateColumns = currentBars
-        .map((b) => `${getFixedMeasureWidthPx(b, safeZoom)}px`)
-        .join(' ');
-      grouped.push({
-        bars: currentBars,
-        startOffset: currentStartOffset,
-        hasArticulations,
-        gridTemplateColumns,
-      });
-    };
-
-    for (let i = 0; i < bars.length; i += 1) {
-      const bar = bars[i]!;
-      const barWidth = getFixedMeasureWidthPx(bar, safeZoom);
-      if (currentBars.length > 0 && usedWidth + barWidth > maxRowWidth) {
-        flushRow();
-        currentBars = [];
-        currentStartOffset = i;
-        usedWidth = clefWidth;
-      }
-      currentBars.push(bar);
-      usedWidth += barWidth;
-    }
-    flushRow();
-    return grouped;
-  }, [bars, containerWidthPx, safeZoom]);
+  const systems = useMemo<readonly TabSystemGroup[]>(
+    () => packBarsIntoFixedSystems(bars, containerWidthPx, safeZoom),
+    [bars, containerWidthPx, safeZoom],
+  );
 
   const activeSystemIdx = useMemo(
     () =>

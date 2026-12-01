@@ -692,7 +692,6 @@ export function TabBuilderEditor({
         loopEnabled={loopEnabled}
         loopRange={activeLoopRange}
         playCursor={playCursor}
-        barsPerSystem={2}
         onSelectCell={handleSelectCell}
         onSelectionChange={setSelection}
         onEditBarLabel={handleEditBarLabel}
