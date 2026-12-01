@@ -54,15 +54,21 @@ export function findConnectedComponents(mask: Uint8Array, w: number, h: number):
   return boxes;
 }
 
+export interface DetectedRasterStaff {
+  readonly staffYs: number[];
+  readonly intervals: Array<[number, number]>;
+}
+
 /**
- * Detects 6 evenly-spaced horizontal staff lines (supporting short final coda bars down to 6% width)
- * and vertical measure barline intervals inside a grayscale system bitmap.
+ * Detects ALL 6-line evenly-spaced horizontal TAB staves (supporting both single-system XObjects
+ * and full-page multi-system scanned PDFs, as well as short final coda bars down to 6% width)
+ * along with vertical measure barline intervals for each detected staff.
  */
-export function detectStaffAndBarlines(
+export function detectAllStaffSystemsInGray(
   gray: Uint8Array,
   w: number,
   h: number,
-): { staffYs: number[]; intervals: Array<[number, number]> } {
+): DetectedRasterStaff[] {
   const minDark = Math.max(45, Math.floor(w * 0.055));
   const minSpan = Math.max(55, Math.floor(w * 0.06));
   const candRows: Array<[number, number, number]> = [];
@@ -81,7 +87,7 @@ export function detectStaffAndBarlines(
     }
     if (cnt < minDark) continue;
     const span = lastX - firstX + 1;
-    if (span >= minSpan && cnt / span >= 0.52) {
+    if (span >= minSpan && cnt / span >= 0.45) {
       candRows.push([y, firstX, lastX]);
     }
   }
@@ -103,10 +109,9 @@ export function detectStaffAndBarlines(
     }
   }
 
-  let bestStaff: number[] = [];
-  let staffL = 0;
-  let staffR = w - 1;
-  for (let i = 0; i <= lines.length - 6; i++) {
+  const results: DetectedRasterStaff[] = [];
+  let i = 0;
+  while (i <= lines.length - 6) {
     const sl = lines.slice(i, i + 6);
     const gaps = [
       sl[1]!.y - sl[0]!.y,
@@ -116,52 +121,62 @@ export function detectStaffAndBarlines(
       sl[5]!.y - sl[4]!.y,
     ];
     const med = [...gaps].sort((a, b) => a - b)[2]!;
-    if (med < 10 || med > 60) continue;
+    if (med < 8 || med > 65) { i++; continue; }
     const tol = Math.max(2.5, med * 0.18);
-    if (!gaps.every((g) => Math.abs(g - med) <= tol)) continue;
+    if (!gaps.every((g) => Math.abs(g - med) <= tol)) { i++; continue; }
 
     const lx = Math.min(...sl.map((v) => v.lx));
     const maxLx = Math.max(...sl.map((v) => v.lx));
     const rx = Math.max(...sl.map((v) => v.rx));
     const minRx = Math.min(...sl.map((v) => v.rx));
     const alignTol = Math.max(14, (rx - lx) * 0.08);
-    if (maxLx - lx <= alignTol && rx - minRx <= alignTol) {
-      bestStaff = sl.map((v) => v.y);
-      staffL = lx;
-      staffR = rx;
-      break;
+    if (maxLx - lx > alignTol || rx - minRx > alignTol) { i++; continue; }
+
+    const staffYs = sl.map((v) => v.y);
+    const y0 = Math.max(0, Math.round(staffYs[0]!));
+    const y5 = Math.min(h - 1, Math.round(staffYs[5]!));
+    const staffH = Math.max(1, y5 - y0 + 1);
+    const barCols: number[] = [];
+    for (let x = lx; x <= rx; x++) {
+      let dark = 0;
+      for (let y = y0; y <= y5; y++) {
+        if (gray[y * w + x]! < 185) dark++;
+      }
+      if (dark / staffH >= 0.85) barCols.push(x);
+    }
+
+    const barGroups: number[][] = [];
+    for (const x of barCols) {
+      const prev = barGroups[barGroups.length - 1];
+      if (!prev || x > prev[prev.length - 1]! + 22) barGroups.push([x]);
+      else prev.push(x);
+    }
+    const barXs = barGroups.map((g) => Math.round(g.reduce((a, v) => a + v, 0) / g.length));
+    if (barXs.length === 0 || barXs[0]! - lx > 25) barXs.unshift(lx);
+    if (rx - barXs[barXs.length - 1]! > 25) barXs.push(rx);
+
+    const intervals: Array<[number, number]> = [];
+    for (let b = 0; b < barXs.length - 1; b++) {
+      if (barXs[b + 1]! - barXs[b]! >= 45) intervals.push([barXs[b]!, barXs[b + 1]!]);
+    }
+    if (intervals.length > 0) {
+      results.push({ staffYs, intervals });
+      i += 6;
+    } else {
+      i++;
     }
   }
+  return results;
+}
 
-  if (bestStaff.length !== 6) return { staffYs: [], intervals: [] };
-
-  const y0 = Math.max(0, Math.round(bestStaff[0]!));
-  const y5 = Math.min(h - 1, Math.round(bestStaff[5]!));
-  const staffH = Math.max(1, y5 - y0 + 1);
-  const barCols: number[] = [];
-  for (let x = staffL; x <= staffR; x++) {
-    let dark = 0;
-    for (let y = y0; y <= y5; y++) {
-      if (gray[y * w + x]! < 185) dark++;
-    }
-    if (dark / staffH >= 0.85) barCols.push(x);
-  }
-
-  const barGroups: number[][] = [];
-  for (const x of barCols) {
-    const prev = barGroups[barGroups.length - 1];
-    if (!prev || x > prev[prev.length - 1]! + 22) barGroups.push([x]);
-    else prev.push(x);
-  }
-  const barXs = barGroups.map((g) => Math.round(g.reduce((a, v) => a + v, 0) / g.length));
-  if (barXs.length === 0 || barXs[0]! - staffL > 25) barXs.unshift(staffL);
-  if (staffR - barXs[barXs.length - 1]! > 25) barXs.push(staffR);
-
-  const intervals: Array<[number, number]> = [];
-  for (let i = 0; i < barXs.length - 1; i++) {
-    if (barXs[i + 1]! - barXs[i]! >= 45) intervals.push([barXs[i]!, barXs[i + 1]!]);
-  }
-  return { staffYs: bestStaff, intervals };
+/** Detects the first 6-string staff and its barlines inside a single-system grayscale bitmap. */
+export function detectStaffAndBarlines(
+  gray: Uint8Array,
+  w: number,
+  h: number,
+): { staffYs: number[]; intervals: Array<[number, number]> } {
+  const all = detectAllStaffSystemsInGray(gray, w, h);
+  return all[0] ?? { staffYs: [], intervals: [] };
 }
 
 /** Non-destructive staff-line removal preserving dark digit strokes (never slices '5' or '3'). */

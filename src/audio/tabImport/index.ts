@@ -16,13 +16,13 @@ export interface UnifiedTabImportResult extends PdfTabParseResult {
   readonly lowConfidenceCount?: number;
 }
 
-export const SUPPORTED_TAB_FILE_ACCEPT = '.pdf,.gp,.musicxml,.xml,application/pdf,application/xml,text/xml';
+export const SUPPORTED_TAB_FILE_ACCEPT = '.pdf,.gp,.gpx,.musicxml,.xml,application/pdf,application/xml,text/xml';
 
 export function isSupportedTabFileName(fileName: string): boolean {
-  return /\.(pdf|gp|musicxml|xml)$/i.test(fileName.trim());
+  return /\.(pdf|gp|gpx|musicxml|xml)$/i.test(fileName.trim());
 }
 
-/** Imports a guitar tab from `.gp`, `.musicxml`/`.xml`, or `.pdf` using the tiered zero-Python pipeline. */
+/** Imports a guitar tab from `.gp`/`.gpx`, `.musicxml`/`.xml`, or `.pdf` using the tiered zero-Python pipeline. */
 export async function importTabFromFile(
   file: File,
   geminiApiKey?: string,
@@ -30,18 +30,18 @@ export async function importTabFromFile(
 ): Promise<UnifiedTabImportResult> {
   const lower = file.name.toLowerCase();
 
-  if (lower.endsWith('.gp')) {
-    onProgress?.({ phase: 'parsing', message: 'Parsing Guitar Pro (.gp) archive…', logs: ['Tier 0: Reading Guitar Pro (.gp) archive'] });
+  if (lower.endsWith('.gp') || lower.endsWith('.gpx')) {
+    onProgress?.({ phase: 'parsing', message: 'Parsing Guitar Pro archive…', logs: ['Tier 0: Reading Guitar Pro (.gp/.gpx) archive'] });
     const bytes = new Uint8Array(await file.arrayBuffer());
     const parsed = await parseGuitarProFile(bytes);
     onProgress?.({
       phase: 'done',
       message: `Imported ${parsed.bars.length} lossless bars from Guitar Pro`,
       barsDetected: parsed.bars.length,
-      logs: [`Success: parsed ${parsed.bars.length} bars from Guitar Pro (.gp)`],
+      logs: [`Success: parsed ${parsed.bars.length} bars from Guitar Pro`],
     });
     return {
-      title: parsed.title || file.name.replace(/\.gp$/i, ''),
+      title: parsed.title || file.name.replace(/\.gpx?$/i, ''),
       artist: parsed.artist,
       bpm: parsed.bpm,
       tuning: parsed.tuning,

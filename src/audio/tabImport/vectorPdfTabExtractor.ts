@@ -161,76 +161,142 @@ function extractVectorLinesFromOps(
   return lines;
 }
 
-/** Groups horizontal vector staff lines into 6-line (or 7/8-line) tab systems sorted top-to-bottom. */
+/**
+ * Groups horizontal vector staff lines into 6-line (or 7/8-line) TAB systems sorted top-to-bottom.
+ * Merges co-linear broken horizontal segments FIRST (>= 4 pt) so Guitar Pro / MuseScore / LilyPond
+ * PDFs that break staff lines around dense fret numbers reconstruct complete string lines cleanly,
+ * and uses fret-token density to disambiguate 6-line TAB staves from paired 5-line treble staves.
+ */
 function detectVectorSystems(
   lines: VectorLine[],
+  tokens: PositionedToken[],
   stringCount: number,
 ): Array<{ staffYs: number[]; xMin: number; xMax: number; barXs: number[] }> {
-  const horiz = lines
-    .filter((l) => Math.abs(l.y1 - l.y0) <= 1.2 && Math.abs(l.x1 - l.x0) >= 120)
+  const rawHoriz = lines
+    .filter((l) => Math.abs(l.y1 - l.y0) <= 1.2 && Math.abs(l.x1 - l.x0) >= 4)
     .map((l) => ({
       y: 0.5 * (l.y0 + l.y1),
       x0: Math.min(l.x0, l.x1),
       x1: Math.max(l.x0, l.x1),
+      len: Math.abs(l.x1 - l.x0),
     }))
     .sort((a, b) => b.y - a.y); // PDF y goes bottom-up: higher y = top of page
 
-  // Deduplicate co-linear segments on same y
-  const mergedHoriz: Array<{ y: number; x0: number; x1: number }> = [];
-  for (const seg of horiz) {
-    const prev = mergedHoriz[mergedHoriz.length - 1];
-    if (prev && Math.abs(prev.y - seg.y) <= 1.5) {
+  // Merge co-linear segments on the same y (±1.1 pt) BEFORE filtering by full staff span
+  const clusters: Array<{ ySum: number; count: number; y: number; x0: number; x1: number; ink: number }> = [];
+  for (const seg of rawHoriz) {
+    const prev = clusters[clusters.length - 1];
+    if (prev && Math.abs(prev.y - seg.y) <= 1.1) {
+      prev.ySum += seg.y;
+      prev.count++;
+      prev.y = prev.ySum / prev.count;
       prev.x0 = Math.min(prev.x0, seg.x0);
       prev.x1 = Math.max(prev.x1, seg.x1);
+      prev.ink += seg.len;
     } else {
-      mergedHoriz.push({ ...seg });
+      clusters.push({ ySum: seg.y, count: 1, y: seg.y, x0: seg.x0, x1: seg.x1, ink: seg.len });
     }
   }
 
-  const systems: Array<{ staffYs: number[]; xMin: number; xMax: number; barXs: number[] }> = [];
-  let i = 0;
-  while (i + stringCount <= mergedHoriz.length) {
-    const group = mergedHoriz.slice(i, i + stringCount);
-    const diffs: number[] = [];
-    for (let k = 0; k < stringCount - 1; k++) diffs.push(group[k]!.y - group[k + 1]!.y);
-    const meanGap = diffs.reduce((a, v) => a + v, 0) / diffs.length;
-    const maxDev = Math.max(...diffs.map((d) => Math.abs(d - meanGap)));
+  const mergedHoriz = clusters
+    .filter((c) => {
+      const span = c.x1 - c.x0;
+      return span >= 80 && c.ink >= span * 0.18;
+    })
+    .map((c) => ({ y: c.y, x0: c.x0, x1: c.x1 }));
 
-    if (meanGap >= 5 && meanGap <= 22 && maxDev <= 1.8) {
+  const fretTokens = tokens.filter((t) => FRET_TOKEN_RE.test(t.str));
+
+  // Find 6-line arithmetic progressions (y0, y0 - g, ..., y0 - 5g) — completely immune to
+  // interleaved horizontal beam bars, ledger lines, or box borders between strings!
+  const usedLineIdx = new Set<number>();
+  const systems: Array<{ staffYs: number[]; xMin: number; xMax: number; barXs: number[] }> = [];
+
+  for (let i = 0; i < mergedHoriz.length; i++) {
+    if (usedLineIdx.has(i)) continue;
+    const top = mergedHoriz[i]!;
+    let bestMatch: { idxs: number[]; gap: number; err: number; frets: number } | null = null;
+
+    for (let j = i + 1; j < mergedHoriz.length; j++) {
+      if (usedLineIdx.has(j)) continue;
+      const g = top.y - mergedHoriz[j]!.y;
+      if (g < 4.5) continue;
+      if (g > 24) break;
+
+      const idxs = [i, j];
+      let errSum = 0;
+      let runningGap = g;
+      let ok = true;
+      for (let k = 2; k < stringCount; k++) {
+        const prevY = mergedHoriz[idxs[idxs.length - 1]!]!.y;
+        const targetY = prevY - runningGap;
+        const tol = Math.max(1.8, runningGap * 0.22);
+        let bestK = -1;
+        let bestErr = tol;
+        for (let m = idxs[idxs.length - 1]! + 1; m < mergedHoriz.length; m++) {
+          if (usedLineIdx.has(m)) continue;
+          const d = Math.abs(mergedHoriz[m]!.y - targetY);
+          if (d < bestErr) { bestErr = d; bestK = m; }
+          if (mergedHoriz[m]!.y < targetY - tol) break;
+        }
+        if (bestK < 0) { ok = false; break; }
+        idxs.push(bestK);
+        errSum += bestErr;
+        runningGap = (top.y - mergedHoriz[bestK]!.y) / k;
+      }
+      if (!ok) continue;
+
+      const group = idxs.map((idx) => mergedHoriz[idx]!);
       const yTop = group[0]!.y;
       const yBot = group[stringCount - 1]!.y;
-      const staffH = yTop - yBot;
-      const xMin = Math.min(...group.map((g) => g.x0));
-      const xMax = Math.max(...group.map((g) => g.x1));
+      const avgGap = (yTop - yBot) / (stringCount - 1);
+      const xMin = Math.min(...group.map((l) => l.x0));
+      const xMax = Math.max(...group.map((l) => l.x1));
+      const frets = fretTokens.filter((tok) => {
+        const cx = tok.x + tok.w * 0.5;
+        const cy = tok.y + tok.h * 0.28;
+        return cx >= xMin - 4 && cx <= xMax + 4 && cy >= yBot - avgGap * 0.45 && cy <= yTop + avgGap * 0.45 && tok.h <= avgGap * 1.45;
+      }).length;
+      if (fretTokens.length > 0 && frets === 0) continue;
 
-      // Vertical barlines spanning this staff
-      const barXsRaw = lines
-        .filter((l) => {
-          if (Math.abs(l.x1 - l.x0) > 1.5) return false;
-          const x = 0.5 * (l.x0 + l.x1);
-          if (x < xMin - 3 || x > xMax + 3) return false;
-          const ly0 = Math.min(l.y0, l.y1);
-          const ly1 = Math.max(l.y0, l.y1);
-          return ly1 >= yTop - 3 && ly0 <= yBot + 3 && ly1 - ly0 >= staffH * 0.85;
-        })
-        .map((l) => 0.5 * (l.x0 + l.x1))
-        .sort((a, b) => a - b);
-
-      const barXs: number[] = [];
-      for (const bx of barXsRaw) {
-        if (barXs.length === 0 || bx - barXs[barXs.length - 1]! > meanGap * 0.7) {
-          barXs.push(bx);
-        }
+      if (!bestMatch || frets > bestMatch.frets || (frets === bestMatch.frets && errSum < bestMatch.err)) {
+        bestMatch = { idxs, gap: avgGap, err: errSum, frets };
       }
-      if (barXs.length < 2) {
-        barXs.splice(0, barXs.length, xMin, xMax);
-      }
-
-      systems.push({ staffYs: group.map((g) => g.y), xMin, xMax, barXs });
-      i += stringCount;
-    } else {
-      i++;
     }
+
+    if (!bestMatch) continue;
+    for (const idx of bestMatch.idxs) usedLineIdx.add(idx);
+    const group = bestMatch.idxs.map((idx) => mergedHoriz[idx]!);
+    const meanGap = bestMatch.gap;
+    const yTop = group[0]!.y;
+    const yBot = group[stringCount - 1]!.y;
+    const staffH = yTop - yBot;
+    const xMin = Math.min(...group.map((g) => g.x0));
+    const xMax = Math.max(...group.map((g) => g.x1));
+
+    // Vertical barlines spanning this staff
+    const barXsRaw = lines
+      .filter((l) => {
+        if (Math.abs(l.x1 - l.x0) > 1.8) return false;
+        const x = 0.5 * (l.x0 + l.x1);
+        if (x < xMin - 4 || x > xMax + 4) return false;
+        const ly0 = Math.min(l.y0, l.y1);
+        const ly1 = Math.max(l.y0, l.y1);
+        return ly1 >= yTop - 3 && ly0 <= yBot + 3 && ly1 - ly0 >= staffH * 0.82;
+      })
+      .map((l) => 0.5 * (l.x0 + l.x1))
+      .sort((a, b) => a - b);
+
+    const barXs: number[] = [];
+    for (const bx of barXsRaw) {
+      if (barXs.length === 0 || bx - barXs[barXs.length - 1]! > meanGap * 1.4) {
+        barXs.push(bx);
+      }
+    }
+    if (barXs.length === 0 || barXs[0]! - xMin > meanGap * 2.5) barXs.unshift(xMin);
+    if (xMax - barXs[barXs.length - 1]! > meanGap * 2.5) barXs.push(xMax);
+
+    systems.push({ staffYs: group.map((g) => g.y), xMin, xMax, barXs });
   }
   return systems;
 }
@@ -257,17 +323,25 @@ export async function extractVectorPdfTabs(
     for (const item of textContent.items) {
       if (!('str' in item) || !item.str.trim()) continue;
       const tr = item.transform as number[];
-      tokens.push({
-        str: item.str.trim(),
-        x: tr[4] ?? 0,
-        y: tr[5] ?? 0,
-        w: item.width || 6,
-        h: Math.abs(tr[3] ?? item.height ?? 8),
-      });
+      const rawStr = item.str.trim();
+      const baseX = tr[4] ?? 0;
+      const baseY = tr[5] ?? 0;
+      const totalW = item.width || 6;
+      const h = Math.abs(tr[3] ?? item.height ?? 8);
+      // Split space-separated fret runs (e.g. "2 0", "7 7 7" in rapid Guitar Pro tremolos)
+      if (/^(?:\(?\d{1,2}\)?\s+)+\(?\d{1,2}\)?$/.test(rawStr)) {
+        const parts = rawStr.split(/\s+/);
+        const stepW = totalW / parts.length;
+        for (let pi = 0; pi < parts.length; pi++) {
+          tokens.push({ str: parts[pi]!, x: baseX + pi * stepW, y: baseY, w: stepW, h });
+        }
+      } else {
+        tokens.push({ str: rawStr, x: baseX, y: baseY, w: totalW, h });
+      }
     }
 
     const lines = extractVectorLinesFromOps(opList.fnArray, opList.argsArray as unknown[][], ops);
-    const systems = detectVectorSystems(lines, stringCount);
+    const systems = detectVectorSystems(lines, tokens, stringCount);
     page.cleanup();
     if (systems.length === 0) continue;
 
@@ -344,16 +418,19 @@ export async function extractVectorPdfTabs(
           }
         }
 
-        // Quantize notes onto 8 or 16 steps inside [bx0, bx1]
+        // Quantize notes onto 8, 16, or 32 steps inside [bx0, bx1] (never merging two notes on the same string!)
         rawNotes.sort((a, b2) => a.x - b2.x);
         const cols: Array<Array<{ s: number; f: number; x: number; tied: boolean }>> = [];
         for (const nt of rawNotes) {
           const prev = cols[cols.length - 1];
-          if (!prev || Math.abs(nt.x - prev[0]!.x) > gap * 0.5) cols.push([nt]);
-          else prev.push(nt);
+          if (!prev || Math.abs(nt.x - prev[0]!.x) > gap * 0.48 || prev.some((p) => p.s === nt.s)) {
+            cols.push([nt]);
+          } else {
+            prev.push(nt);
+          }
         }
 
-        const steps = cols.length > 8 ? 16 : 8;
+        const steps = cols.length > 16 ? Math.min(48, Math.max(32, cols.length)) : cols.length > 8 ? 16 : 8;
         const span = Math.max(1, bx1 - bx0);
         const usedSteps = new Set<number>();
         const notesOut: StructuredBarNoteInput[] = [];

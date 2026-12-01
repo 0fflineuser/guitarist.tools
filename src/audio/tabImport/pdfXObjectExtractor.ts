@@ -72,9 +72,9 @@ export function parseTuningLineFromText(text: string): GuitarTuningConfig | unde
   };
 }
 
-const MIN_SYSTEM_WIDTH = 600;
-const MIN_SYSTEM_HEIGHT = 110;
-const MIN_SYSTEM_ASPECT = 2.0;
+const MIN_SYSTEM_WIDTH = 400;
+const MIN_SYSTEM_HEIGHT = 80;
+const MIN_SYSTEM_ASPECT = 0.35;
 
 function rgbLikeToGray(data: Uint8ClampedArray | Uint8Array, width: number, height: number, kind: number): Uint8Array {
   const n = width * height;

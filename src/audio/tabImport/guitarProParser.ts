@@ -15,6 +15,7 @@ import {
   type GuitarTuningConfig,
 } from '../../domain/tuning';
 import type { NativeTabParseResult } from './musicXmlParser';
+import { extractGpifFromGpx } from './gpxDecompressor';
 
 function firstTag(xml: string, tag: string): string | undefined {
   const m = new RegExp(`<${tag}(?:\\s[^>]*)?>([\\s\\S]*?)<\\/${tag}>`, 'i').exec(xml);
@@ -222,27 +223,29 @@ export function parseGpifXml(gpifXml: string): NativeTabParseResult {
     const section = sectionBlock ? firstTag(sectionBlock, 'Text') || undefined : undefined;
     const barIds = (firstTag(mb, 'Bars') ?? '').split(/\s+/).filter(Boolean);
     const barId = barIds[trackIdx] ?? barIds[0];
-    const voiceIds = barId ? barMap.get(barId) ?? [] : [];
-    const primaryVoiceId = voiceIds.find((vid) => vid !== '-1');
-    const beatIds = primaryVoiceId ? voiceMap.get(primaryVoiceId) ?? [] : [];
-
+    const voiceIds = (barId ? barMap.get(barId) ?? [] : []).filter((vid) => vid !== '-1');
     const events: Array<{ pos16: number; dur16: number; notes: Array<{ s: number; f: number; tied: boolean; k?: string }>; isPm: boolean }> = [];
-    let pos16 = 0;
     let needs16 = false;
-    for (const bid of beatIds) {
-      const beat = beatMap.get(bid);
-      if (!beat) continue;
-      if (beat.sixteenths < 2 || pos16 % 2 !== 0) needs16 = true;
-      const beatNotes = beat.noteIds.map((nid) => noteMap.get(nid)).filter((x): x is NonNullable<typeof x> => Boolean(x));
-      if (beatNotes.length > 0) {
-        events.push({ pos16, dur16: beat.sixteenths, notes: beatNotes, isPm: beat.isPm });
+    let needs32 = false;
+    for (const vid of voiceIds) {
+      const beatIds = voiceMap.get(vid) ?? [];
+      let pos16 = 0;
+      for (const bid of beatIds) {
+        const beat = beatMap.get(bid);
+        if (!beat) continue;
+        if (beat.sixteenths < 1 || pos16 % 1 !== 0) needs32 = true;
+        else if (beat.sixteenths < 2 || pos16 % 2 !== 0) needs16 = true;
+        const beatNotes = beat.noteIds.map((nid) => noteMap.get(nid)).filter((x): x is NonNullable<typeof x> => Boolean(x));
+        if (beatNotes.length > 0) {
+          events.push({ pos16, dur16: beat.sixteenths, notes: beatNotes, isPm: beat.isPm });
+        }
+        pos16 += beat.sixteenths;
       }
-      pos16 += beat.sixteenths;
     }
 
     const total16 = Math.max(4, curBeats * 4);
-    const stepsPerBeat = needs16 ? 4 : 2;
-    const steps = curBeats * stepsPerBeat;
+    const stepsPerBeat = needs32 ? 8 : needs16 ? 4 : 2;
+    const steps = Math.min(48, curBeats * stepsPerBeat);
     const notesOut: StructuredBarNoteInput[] = [];
     for (const ev of events) {
       const t = Math.max(0, Math.min(steps - 1, Math.round((ev.pos16 / total16) * steps)));
@@ -283,8 +286,14 @@ export function parseGpifXml(gpifXml: string): NativeTabParseResult {
   };
 }
 
-/** Parses a modern `.gp` (ZIP containing `Content/score.gpif`) or raw GPIF XML file. */
+/** Parses a Guitar Pro `.gp` (GP7/8 ZIP), `.gpx` (GP6 BCFZ/BCFS), or raw GPIF XML file. */
 export async function parseGuitarProFile(fileBytes: Uint8Array): Promise<NativeTabParseResult> {
+  // Check Guitar Pro 6 (.gpx) BCFZ/BCFS container
+  const gpxXml = extractGpifFromGpx(fileBytes);
+  if (gpxXml) {
+    return parseGpifXml(gpxXml);
+  }
+
   // Check for ZIP magic "PK\x03\x04" (Guitar Pro 7/8 .gp files)
   if (fileBytes.length >= 4 && fileBytes[0] === 0x50 && fileBytes[1] === 0x4b) {
     const gpifBytes = await extractFileFromZip(fileBytes, 'score.gpif');
@@ -302,6 +311,6 @@ export async function parseGuitarProFile(fileBytes: Uint8Array): Promise<NativeT
   }
 
   throw new Error(
-    'Legacy binary .gp3/.gp4/.gp5/.gpx container detected. Please export as Guitar Pro 7/8 (.gp), MusicXML (.musicxml), or PDF.',
+    'Legacy binary .gp3/.gp4/.gp5 container detected. Please export as Guitar Pro (.gp/.gpx), MusicXML (.musicxml), or PDF.',
   );
 }

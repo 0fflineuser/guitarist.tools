@@ -128,7 +128,7 @@ function normalizeTechnique(k?: string): TabNote['technique'] | undefined {
 
 function resolveStepsPerBar(rawSteps: unknown, maxStep: number, beats: number): number {
   const numSteps = typeof rawSteps === 'number' && Number.isFinite(rawSteps) ? Math.round(rawSteps) : 0;
-  if (numSteps >= 4 && numSteps <= 24 && numSteps > maxStep) return numSteps;
+  if (numSteps >= 4 && numSteps <= 48 && numSteps > maxStep) return numSteps;
   const defaultEighths = Math.max(4, Math.round(beats * 2));
   const defaultSixteenths = Math.max(8, Math.round(beats * 4));
   return maxStep >= defaultEighths ? Math.max(defaultSixteenths, maxStep + 1) : defaultEighths;

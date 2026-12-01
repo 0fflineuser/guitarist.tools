@@ -4,6 +4,7 @@
  */
 import type { StructuredBarInput, StructuredBarNoteInput } from '../../domain/tabModel';
 import {
+  detectAllStaffSystemsInGray,
   detectPmSpansInBar,
   detectStaffAndBarlines,
   eraseStaffLinesSafe,
@@ -378,142 +379,164 @@ function extractStringGlyphs(
   return { glyphs, confSum, lowConf };
 }
 
-/** Runs complete Tier 2 deterministic geometry + Tiny CNN OMR on one grayscale system bitmap. */
+/** Runs Tier 2 deterministic geometry + Tiny CNN OMR on one or more stacked staves in a grayscale bitmap. */
 export function extractBarsFromGrayscaleSystem(
   gray: Uint8Array,
   w: number,
   h: number,
   startingBarNumber = 1,
 ): SystemOmrResult {
-  const { staffYs, intervals } = detectStaffAndBarlines(gray, w, h);
-  if (staffYs.length !== 6 || intervals.length === 0) {
+  const staves = detectAllStaffSystemsInGray(gray, w, h);
+  if (staves.length === 0) {
     return { bars: [], glyphCount: 0, confidenceSum: 0, lowConfidenceCount: 0 };
   }
 
-  const gap = (staffYs[5]! - staffYs[0]!) / 5;
-  const tempoBpm = startingBarNumber === 1 ? extractSystemTempoBpm(gray, w, h, staffYs, gap) : undefined;
-  const cleaned = eraseStaffLinesSafe(gray, w, h, staffYs);
-  const bars: StructuredBarInput[] = [];
-  let glyphCount = 0;
-  let confidenceSum = 0;
-  let lowConfidenceCount = 0;
+  const allBars: StructuredBarInput[] = [];
+  let totalGlyphs = 0;
+  let totalConfSum = 0;
+  let totalLowConf = 0;
+  let tempoBpm: number | undefined;
   let barNo = startingBarNumber;
 
-  for (const [bx0, bx1] of intervals) {
-    const rawX0 = Math.min(bx1 - 1, bx0 + 5);
-    const x1 = Math.max(rawX0 + 1, bx1 - 4);
-    const { x0, barClean, barW, barH, yTop, tallParens } = detectClefAndTallParens(
-      cleaned, w, h, staffYs, rawX0, x1, gap,
-    );
-
-    // Multi-bar rest (`|======|`): emit clean empty rest bar without misreading vertical endcaps
-    if (isMultiBarRest(gray, w, h, staffYs, x0, x1, gap)) {
-      bars.push({ barNumber: barNo++, steps: 8, notes: [] });
-      continue;
+  for (let stIdx = 0; stIdx < staves.length; stIdx++) {
+    const { staffYs, intervals } = staves[stIdx]!;
+    const gap = (staffYs[5]! - staffYs[0]!) / 5;
+    if (stIdx === 0 && startingBarNumber === 1) {
+      tempoBpm = extractSystemTempoBpm(gray, w, h, staffYs, gap);
     }
+    const cleaned = eraseStaffLinesSafe(gray, w, h, staffYs);
 
-    const has16th = detectHas16thBeam(gray, w, h, staffYs, x0, x1, gap);
-    const pmMask = detectPmSpansInBar(gray, w, h, staffYs, x0, x1, gap);
+    for (const [bx0, bx1] of intervals) {
+      const rawX0 = Math.min(bx1 - 1, bx0 + 5);
+      const x1 = Math.max(rawX0 + 1, bx1 - 4);
+      const { x0, barClean, barW, barH, yTop, tallParens } = detectClefAndTallParens(
+        cleaned, w, h, staffYs, rawX0, x1, gap,
+      );
 
-    const barNotes: Array<{ s: number; cx: number; fret: number; tied: boolean }> = [];
-    for (let sIdx = 0; sIdx < 6; sIdx++) {
-      const sy = staffYs[sIdx]!;
-      const res = extractStringGlyphs(barClean, barW, barH, x0, sy, yTop, gap);
-      glyphCount += res.glyphs.length;
-      confidenceSum += res.confSum;
-      lowConfidenceCount += res.lowConf;
-
-      const sorted = res.glyphs.sort((a, b) => a.x0 - b.x0);
-      const clusters: ClassifiedGlyph[][] = [];
-      for (const g of sorted) {
-        const prev = clusters[clusters.length - 1];
-        if (!prev || g.x0 - prev[prev.length - 1]!.x1 > gap * 0.36) clusters.push([g]);
-        else prev.push(g);
+      // Multi-bar rest (`|======|`): emit clean empty rest bar without misreading vertical endcaps
+      if (isMultiBarRest(gray, w, h, staffYs, x0, x1, gap)) {
+        allBars.push({ barNumber: barNo++, steps: 8, notes: [] });
+        continue;
       }
 
-      for (const cl of clusters) {
-        const chars = cl.map((g) => g.ch);
-        if (chars.every((c) => c === '/' || c === '\\' || c === 'X' || c === '(' || c === ')')) continue;
-        const cx = (cl[0]!.x0 + cl[cl.length - 1]!.x1) / 2;
-        let tied = chars.includes('(') || chars.includes(')');
-        if (!tied) {
-          for (const tp of tallParens) {
-            if (Math.abs(tp.cx - cx) <= gap * 1.15 && sy >= tp.y0 - 4 && sy <= tp.y1 + 4) {
-              tied = true;
-              break;
+      const has16th = detectHas16thBeam(gray, w, h, staffYs, x0, x1, gap);
+      const pmMask = detectPmSpansInBar(gray, w, h, staffYs, x0, x1, gap);
+
+      const barNotes: Array<{ s: number; cx: number; fret: number; tied: boolean; slide?: boolean }> = [];
+      for (let sIdx = 0; sIdx < 6; sIdx++) {
+        const sy = staffYs[sIdx]!;
+        const res = extractStringGlyphs(barClean, barW, barH, x0, sy, yTop, gap);
+        totalGlyphs += res.glyphs.length;
+        totalConfSum += res.confSum;
+        totalLowConf += res.lowConf;
+
+        const sorted = res.glyphs.sort((a, b) => a.x0 - b.x0);
+        const clusters: ClassifiedGlyph[][] = [];
+        for (const g of sorted) {
+          const prev = clusters[clusters.length - 1];
+          if (!prev || g.x0 - prev[prev.length - 1]!.x1 > gap * 0.36) clusters.push([g]);
+          else prev.push(g);
+        }
+
+        const stringNotes: Array<{ s: number; cx: number; fret: number; tied: boolean; slide?: boolean }> = [];
+        for (const cl of clusters) {
+          const chars = cl.map((g) => g.ch);
+          if (chars.every((c) => c === '/' || c === '\\')) {
+            // Mark the immediately preceding note on this string as a slide!
+            const prevNt = stringNotes[stringNotes.length - 1];
+            if (prevNt && !prevNt.tied) prevNt.slide = true;
+            continue;
+          }
+          if (chars.every((c) => c === 'X' || c === '(' || c === ')')) continue;
+          const cx = (cl[0]!.x0 + cl[cl.length - 1]!.x1) / 2;
+          let tied = chars.includes('(') || chars.includes(')');
+          if (!tied) {
+            for (const tp of tallParens) {
+              if (Math.abs(tp.cx - cx) <= gap * 1.15 && sy >= tp.y0 - 4 && sy <= tp.y1 + 4) {
+                tied = true;
+                break;
+              }
+            }
+          }
+          const digits = chars.filter((c) => c >= '0' && c <= '9').join('');
+          if (!digits) continue;
+          const fret = Number(digits);
+          if (fret <= 24) {
+            stringNotes.push({ s: sIdx + 1, cx, fret, tied });
+          } else if (digits.length === 3 && digits[0] === '1' && digits[2] === '1') {
+            stringNotes.push({ s: sIdx + 1, cx, fret: Number(digits[1]), tied: true });
+          } else {
+            for (const g of cl) {
+              if (g.ch >= '0' && g.ch <= '9') {
+                stringNotes.push({ s: sIdx + 1, cx: (g.x0 + g.x1) / 2, fret: Number(g.ch), tied });
+              }
             }
           }
         }
-        const digits = chars.filter((c) => c >= '0' && c <= '9').join('');
-        if (!digits) continue;
-        const fret = Number(digits);
-        if (fret <= 24) {
-          barNotes.push({ s: sIdx + 1, cx, fret, tied });
-        } else if (digits.length === 3 && digits[0] === '1' && digits[2] === '1') {
-          barNotes.push({ s: sIdx + 1, cx, fret: Number(digits[1]), tied: true });
+        barNotes.push(...stringNotes);
+      }
+
+      barNotes.sort((a, b) => a.cx - b.cx);
+      const cols: Array<Array<{ s: number; cx: number; fret: number; tied: boolean; slide?: boolean }>> = [];
+      for (const nt of barNotes) {
+        const prev = cols[cols.length - 1];
+        if (!prev) {
+          cols.push([nt]);
         } else {
-          for (const g of cl) {
-            if (g.ch >= '0' && g.ch <= '9') {
-              barNotes.push({ s: sIdx + 1, cx: (g.x0 + g.x1) / 2, fret: Number(g.ch), tied });
-            }
-          }
+          const prevCx = prev.reduce((a, v) => a + v.cx, 0) / prev.length;
+          if (Math.abs(nt.cx - prevCx) <= gap * 0.55) prev.push(nt);
+          else cols.push([nt]);
         }
       }
-    }
 
-    barNotes.sort((a, b) => a.cx - b.cx);
-    const cols: Array<Array<{ s: number; cx: number; fret: number; tied: boolean }>> = [];
-    for (const nt of barNotes) {
-      const prev = cols[cols.length - 1];
-      if (!prev) {
-        cols.push([nt]);
-      } else {
-        const prevCx = prev.reduce((a, v) => a + v.cx, 0) / prev.length;
-        if (Math.abs(nt.cx - prevCx) <= gap * 0.55) prev.push(nt);
-        else cols.push([nt]);
+      const steps = has16th || cols.length > 8 ? 16 : 8;
+      const spanX = Math.max(1, x1 - x0);
+      const usedSteps = new Set<number>();
+      const outNotes: StructuredBarNoteInput[] = [];
+
+      for (let cIdx = 0; cIdx < cols.length; cIdx++) {
+        const col = cols[cIdx]!;
+        const cx = col.reduce((a, v) => a + v.cx, 0) / col.length;
+        let step = Math.round(Math.max(0, Math.min(0.999, (cx - x0) / spanX)) * (steps - 1));
+        while (usedSteps.has(step) && step < steps - 1) step++;
+        usedSteps.add(step);
+
+        const nextCol = cols[cIdx + 1];
+        const nextStep = nextCol
+          ? Math.round(
+              Math.max(0, Math.min(0.999, (nextCol.reduce((a, v) => a + v.cx, 0) / nextCol.length - x0) / spanX)) *
+                (steps - 1),
+            )
+          : steps;
+        const d = Math.max(1, Math.min(steps - step, nextStep - step));
+        const lx = Math.max(0, Math.min(pmMask.length - 1, Math.round(cx - x0)));
+        const pm = pmMask[lx] === 1;
+
+        const seenStrings = new Set<number>();
+        for (const nt of col) {
+          if (seenStrings.has(nt.s)) continue;
+          seenStrings.add(nt.s);
+          const tech = nt.slide ? 's' : pm && !nt.tied ? 'pm' : undefined;
+          outNotes.push({
+            s: nt.s,
+            f: nt.fret,
+            t: step,
+            d,
+            ...(tech ? { k: tech } : {}),
+            ...(nt.tied ? { tie: true } : {}),
+          });
+        }
       }
+
+      allBars.push({ barNumber: barNo++, steps, notes: outNotes });
     }
-
-    const steps = has16th || cols.length > 8 ? 16 : 8;
-    const spanX = Math.max(1, x1 - x0);
-    const usedSteps = new Set<number>();
-    const outNotes: StructuredBarNoteInput[] = [];
-
-    for (let cIdx = 0; cIdx < cols.length; cIdx++) {
-      const col = cols[cIdx]!;
-      const cx = col.reduce((a, v) => a + v.cx, 0) / col.length;
-      let step = Math.round(Math.max(0, Math.min(0.999, (cx - x0) / spanX)) * (steps - 1));
-      while (usedSteps.has(step) && step < steps - 1) step++;
-      usedSteps.add(step);
-
-      const nextCol = cols[cIdx + 1];
-      const nextStep = nextCol
-        ? Math.round(
-            Math.max(0, Math.min(0.999, (nextCol.reduce((a, v) => a + v.cx, 0) / nextCol.length - x0) / spanX)) *
-              (steps - 1),
-          )
-        : steps;
-      const d = Math.max(1, Math.min(steps - step, nextStep - step));
-      const lx = Math.max(0, Math.min(pmMask.length - 1, Math.round(cx - x0)));
-      const pm = pmMask[lx] === 1;
-
-      const seenStrings = new Set<number>();
-      for (const nt of col) {
-        if (seenStrings.has(nt.s)) continue;
-        seenStrings.add(nt.s);
-        outNotes.push({
-          s: nt.s,
-          f: nt.fret,
-          t: step,
-          d,
-          ...(pm && !nt.tied ? { k: 'pm' } : {}),
-          ...(nt.tied ? { tie: true } : {}),
-        });
-      }
-    }
-
-    bars.push({ barNumber: barNo++, steps, notes: outNotes });
   }
 
-  return { bars, glyphCount, confidenceSum, lowConfidenceCount, tempoBpm };
+  return {
+    bars: allBars,
+    glyphCount: totalGlyphs,
+    confidenceSum: totalConfSum,
+    lowConfidenceCount: totalLowConf,
+    tempoBpm,
+  };
 }

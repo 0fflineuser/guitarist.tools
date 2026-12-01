@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { generateTabPdf } from '../../domain/pdf/tabPdfGenerator';
 import { structuredBarsToTabBars } from '../../domain/tabModel';
+import { extractFileFromBcfs } from './gpxDecompressor';
 import { parseGuitarProFile } from './guitarProParser';
 import { parsePdfTabLocally } from './localPdfTabEngine';
 import { parseMusicXmlTab } from './musicXmlParser';
@@ -246,5 +247,24 @@ describe('Zero-Python Tiered Tab Importer (Tier 0 GP/MusicXML, Tier 1 Vector PDF
       for (let x = 70; x < 230; x++) restGray[y * w + x] = 0;
     }
     expect(isMultiBarRest(restGray, w, h, staffYs, 20, 300, gap)).toBe(true);
+  });
+
+  it('Tier 0: extracts score.gpif from Guitar Pro 6 (.gpx) BCFS sector container', () => {
+    // Build a minimal 3-sector BCFS image: sector 0 header ("BCFS"), sector 1 file entry ("score.gpif"), sector 2 payload
+    const xml = '<GPIF><Score><Title>GPX Test</Title></Score></GPIF>';
+    const xmlBytes = new TextEncoder().encode(xml);
+    const bcfs = new Uint8Array(4 + 3 * 0x1000);
+    bcfs.set(new TextEncoder().encode('BCFS'), 0);
+    const view = new DataView(bcfs.buffer);
+    const sec1 = 4 + 0x1000;
+    view.setUint32(sec1, 2, true); // file entry
+    bcfs.set(new TextEncoder().encode('score.gpif'), sec1 + 4);
+    view.setUint32(sec1 + 140, xmlBytes.length, true);
+    view.setUint32(sec1 + 148, 2, true); // data in sector 2
+    bcfs.set(xmlBytes, 4 + 2 * 0x1000);
+
+    const extracted = extractFileFromBcfs(bcfs, 'score.gpif');
+    expect(extracted).not.toBeNull();
+    expect(new TextDecoder().decode(extracted!)).toBe(xml);
   });
 });
