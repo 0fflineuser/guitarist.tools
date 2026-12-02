@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useRef, useState } from 'react';
+import { memo, startTransition, useCallback, useEffect, useRef, useState } from 'react';
 import type { PlaybackTimeListener } from '../../tracks/useMultiTrackAudio';
 import styles from '../../pages/TrackExtractionPage.module.css';
 
@@ -142,27 +142,30 @@ export const WaveformCanvas = memo(function WaveformCanvas({
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const sync = () => {
+    let settleTimer: number | null = null;
+    const sync = (immediate: boolean) => {
       const nextW = Math.round(canvas.clientWidth);
-      if (nextW > 0 && Math.abs(nextW - widthRef.current) >= 2) {
-        widthRef.current = nextW;
+      if (nextW <= 0 || Math.abs(nextW - widthRef.current) < 4) return;
+      widthRef.current = nextW;
+      if (immediate) {
         setMeasuredWidth(nextW);
+        return;
       }
+      if (settleTimer !== null) window.clearTimeout(settleTimer);
+      settleTimer = window.setTimeout(() => {
+        settleTimer = null;
+        startTransition(() => {
+          setMeasuredWidth(widthRef.current);
+        });
+      }, 170);
     };
-    sync();
+    sync(true);
     if (typeof ResizeObserver === 'undefined') return;
-    let rafId: number | null = null;
-    const observer = new ResizeObserver(() => {
-      if (rafId !== null) return;
-      rafId = requestAnimationFrame(() => {
-        rafId = null;
-        sync();
-      });
-    });
+    const observer = new ResizeObserver(() => sync(false));
     observer.observe(canvas);
     return () => {
       observer.disconnect();
-      if (rafId !== null) cancelAnimationFrame(rafId);
+      if (settleTimer !== null) window.clearTimeout(settleTimer);
     };
   }, []);
 

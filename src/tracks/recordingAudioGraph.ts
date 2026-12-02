@@ -67,6 +67,7 @@ export class PlayAlongAudioGraph {
   private readonly sourceChannels: number;
   private currentGuitarGain: number;
   private currentBackingGain: number;
+  private monitorConnected = false;
   private disposed = false;
 
   constructor(options: PlayAlongAudioGraphOptions) {
@@ -132,9 +133,13 @@ export class PlayAlongAudioGraph {
     this.merger.connect(this.guitarAnalyser);
     this.guitarGainNode.connect(this.safetyLimiter);
 
-    // Optional software headphone monitor (kept muted by default for hardware-monitored amp modelers)
+    // Optional software headphone monitor: keep disconnected from ctx.destination while muted so
+    // attaching the recorder graph during live playback never perturbs the active AudioContext output bus.
     this.guitarGainNode.connect(this.monitorGainNode);
-    this.monitorGainNode.connect(ctx.destination);
+    if (options.monitorGuitar) {
+      this.monitorGainNode.connect(ctx.destination);
+      this.monitorConnected = true;
+    }
 
     // Wire Track Extraction master mix tap -> syncDelay -> backingGain -> limiter -> recorder
     this.mixOutputBus.connect(this.backingSyncDelayNode);
@@ -178,6 +183,17 @@ export class PlayAlongAudioGraph {
 
   public setMonitorGuitar(enabled: boolean): void {
     if (this.disposed) return;
+    if (enabled && !this.monitorConnected) {
+      this.monitorGainNode.connect(this.ctx.destination);
+      this.monitorConnected = true;
+    } else if (!enabled && this.monitorConnected) {
+      try {
+        this.monitorGainNode.disconnect(this.ctx.destination);
+      } catch {
+        // Already disconnected.
+      }
+      this.monitorConnected = false;
+    }
     this.monitorGainNode.gain.setTargetAtTime(enabled ? 1 : 0, this.ctx.currentTime, 0.012);
   }
 

@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { memo, startTransition, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { formatTrackTime } from '../../tracks/audioWaveforms';
 import type { EffectiveBeat } from '../../tracks/beatMapMath';
 import {
@@ -136,19 +136,36 @@ export const TrackLoopTimeline = memo(function TrackLoopTimeline({
     return [visibleLoop.startTime / duration, visibleLoop.endTime / duration];
   }, [visibleLoop, duration]);
 
-  // Re-measure & redraw whenever the desktop window expands or shrinks
+  // Re-measure & redraw cleanly after layout settles so opening the video panel or dragging the splitter stays 60fps
   useEffect(() => {
     const viewport = scrollViewportRef.current;
     if (!viewport) return;
-    const syncSize = () => {
-      setViewportWidth(viewport.clientWidth);
-      onViewportResize();
+    let settleTimer: number | null = null;
+    const syncSize = (immediate: boolean) => {
+      const nextW = Math.round(viewport.clientWidth);
+      if (nextW <= 0) return;
+      if (immediate) {
+        setViewportWidth(nextW);
+        onViewportResize();
+        return;
+      }
+      if (settleTimer !== null) window.clearTimeout(settleTimer);
+      settleTimer = window.setTimeout(() => {
+        settleTimer = null;
+        startTransition(() => {
+          setViewportWidth((prev) => (Math.abs(prev - nextW) >= 4 ? nextW : prev));
+          onViewportResize();
+        });
+      }, 120);
     };
-    syncSize();
+    syncSize(true);
     if (typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver(syncSize);
+    const observer = new ResizeObserver(() => syncSize(false));
     observer.observe(viewport);
-    return () => observer.disconnect();
+    return () => {
+      if (settleTimer !== null) window.clearTimeout(settleTimer);
+      observer.disconnect();
+    };
   }, [scrollViewportRef, onViewportResize]);
 
   // Ctrl/Cmd + Wheel zooms around cursor; Shift + Wheel scrolls horizontally

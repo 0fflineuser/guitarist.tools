@@ -1166,6 +1166,12 @@
   }
 
   /* Split workspace: Song + Synced Tabs on left (default 70%), draggable splitter, Video Recorder on right (default 30%) */
+  .workspaceSingle {
+    display: block;
+    inline-size: 100%;
+    min-inline-size: 0;
+  }
+
   .workspaceSplit {
     display: grid;
     grid-template-columns: minmax(0, var(--song-pane-fr, 70fr)) 12px minmax(17.5rem, var(--video-pane-fr, 30fr));
@@ -1239,7 +1245,13 @@
   }
 
   @media (max-width: 960px) {
-    .workspaceSplit {
+    .workspaceSingle {
+    display: block;
+    inline-size: 100%;
+    min-inline-size: 0;
+  }
+
+  .workspaceSplit {
       grid-template-columns: minmax(0, 1fr);
       gap: var(--space-4);
     }

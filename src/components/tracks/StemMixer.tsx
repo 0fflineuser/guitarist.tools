@@ -157,10 +157,11 @@ export function StemMixer({
   const lastNonZeroMasterVolRef = useRef(savedMixPreset?.masterVolume || 1.0);
 
   // Resizable right-panel video split state (default 70% song / 30% video)
-  const [dragSplitRatio, setDragSplitRatio] = useState<number | null>(null);
+  const [isDraggingSplitter, setIsDraggingSplitter] = useState(false);
   const splitContainerRef = useRef<HTMLDivElement | null>(null);
   const dragSplitRatioRef = useRef<number>(trackPrefs.recorderSplitRatio);
-  const effectiveVideoSplitRatio = dragSplitRatio ?? trackPrefs.recorderSplitRatio;
+  const splitterRafRef = useRef<number | null>(null);
+  const effectiveVideoSplitRatio = trackPrefs.recorderSplitRatio;
 
   // Full-song zoom & horizontal scroll viewport state (shared across Master Timeline & all Stems)
   const [zoom, setZoom] = useState(1);
@@ -369,6 +370,22 @@ export function StemMixer({
     setIsRecorderOpen(false);
   }, [recorder]);
 
+  const applyLiveSplitStyle = useCallback((ratio: number) => {
+    const container = splitContainerRef.current;
+    if (!container) return;
+    const vidPct = Math.round(ratio * 100);
+    container.style.setProperty('--song-pane-fr', `${100 - vidPct}fr`);
+    container.style.setProperty('--video-pane-fr', `${vidPct}fr`);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (splitterRafRef.current !== null) {
+        cancelAnimationFrame(splitterRafRef.current);
+      }
+    };
+  }, []);
+
   const handleSplitterPointerDown = useCallback(
     (event: ReactPointerEvent<HTMLDivElement>) => {
       const container = splitContainerRef.current;
@@ -379,35 +396,49 @@ export function StemMixer({
       if (rect.width <= 0) return;
       const next = clampRecorderSplitRatio((rect.right - event.clientX) / rect.width);
       dragSplitRatioRef.current = next;
-      setDragSplitRatio(next);
+      setIsDraggingSplitter(true);
+      applyLiveSplitStyle(next);
     },
-    [],
+    [applyLiveSplitStyle],
   );
 
-  const handleSplitterPointerMove = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
-    if (dragSplitRatio === null) return;
-    const container = splitContainerRef.current;
-    if (!container) return;
-    const rect = container.getBoundingClientRect();
-    if (rect.width <= 0) return;
-    const next = clampRecorderSplitRatio((rect.right - event.clientX) / rect.width);
-    dragSplitRatioRef.current = next;
-    setDragSplitRatio(next);
-  }, [dragSplitRatio]);
+  const handleSplitterPointerMove = useCallback(
+    (event: ReactPointerEvent<HTMLDivElement>) => {
+      if (!isDraggingSplitter) return;
+      const container = splitContainerRef.current;
+      if (!container) return;
+      const rect = container.getBoundingClientRect();
+      if (rect.width <= 0) return;
+      const next = clampRecorderSplitRatio((rect.right - event.clientX) / rect.width);
+      dragSplitRatioRef.current = next;
+      if (splitterRafRef.current === null) {
+        splitterRafRef.current = requestAnimationFrame(() => {
+          splitterRafRef.current = null;
+          applyLiveSplitStyle(dragSplitRatioRef.current);
+        });
+      }
+    },
+    [applyLiveSplitStyle, isDraggingSplitter],
+  );
 
   const handleSplitterPointerUp = useCallback(
     (event: ReactPointerEvent<HTMLDivElement>) => {
-      if (dragSplitRatio === null) return;
+      if (!isDraggingSplitter) return;
+      if (splitterRafRef.current !== null) {
+        cancelAnimationFrame(splitterRafRef.current);
+        splitterRafRef.current = null;
+      }
       try {
         event.currentTarget.releasePointerCapture(event.pointerId);
       } catch {
         // Ignore if capture was already released.
       }
       const committed = clampRecorderSplitRatio(dragSplitRatioRef.current);
-      setDragSplitRatio(null);
+      applyLiveSplitStyle(committed);
+      setIsDraggingSplitter(false);
       updateTrackStudioPrefs({ recorderSplitRatio: committed });
     },
-    [dragSplitRatio, updateTrackStudioPrefs],
+    [applyLiveSplitStyle, isDraggingSplitter, updateTrackStudioPrefs],
   );
 
   const handleSplitterKeyDown = useCallback(
@@ -1269,44 +1300,44 @@ export function StemMixer({
         </div>
       )}
 
-      {isRecorderOpen ? (
-        <div
-          ref={splitContainerRef}
-          className={`${styles.workspaceSplit} ${dragSplitRatio !== null ? styles.workspaceSplitDragging : ''}`}
-          style={splitStyle}
-        >
-          {songWorkspace}
+      <div
+        ref={splitContainerRef}
+        className={`${isRecorderOpen ? styles.workspaceSplit : styles.workspaceSingle} ${isDraggingSplitter ? styles.workspaceSplitDragging : ''}`}
+        style={isRecorderOpen ? splitStyle : undefined}
+      >
+        {songWorkspace}
 
-          <div
-            role="separator"
-            tabIndex={0}
-            aria-orientation="vertical"
-            aria-label="Resize song and video panels"
-            aria-valuemin={Math.round((1 - MAX_RECORDER_SPLIT_RATIO) * 100)}
-            aria-valuemax={Math.round((1 - MIN_RECORDER_SPLIT_RATIO) * 100)}
-            aria-valuenow={songPanePct}
-            aria-valuetext={`${songPanePct}% song, ${videoPanePct}% video`}
-            title="Drag to resize song & video split (double-click to reset to 70% / 30%)"
-            className={`${styles.workspaceSplitter} ${dragSplitRatio !== null ? styles.workspaceSplitterActive : ''}`}
-            onPointerDown={handleSplitterPointerDown}
-            onPointerMove={handleSplitterPointerMove}
-            onPointerUp={handleSplitterPointerUp}
-            onPointerCancel={handleSplitterPointerUp}
-            onDoubleClick={() =>
-              updateTrackStudioPrefs({ recorderSplitRatio: DEFAULT_RECORDER_SPLIT_RATIO })
-            }
-            onKeyDown={handleSplitterKeyDown}
-          >
-            <span className={styles.workspaceSplitterGrip} aria-hidden="true" />
-          </div>
+        {isRecorderOpen && (
+          <>
+            <div
+              role="separator"
+              tabIndex={0}
+              aria-orientation="vertical"
+              aria-label="Resize song and video panels"
+              aria-valuemin={Math.round((1 - MAX_RECORDER_SPLIT_RATIO) * 100)}
+              aria-valuemax={Math.round((1 - MIN_RECORDER_SPLIT_RATIO) * 100)}
+              aria-valuenow={songPanePct}
+              aria-valuetext={`${songPanePct}% song, ${videoPanePct}% video`}
+              title="Drag to resize song & video split (double-click to reset to 70% / 30%)"
+              className={`${styles.workspaceSplitter} ${isDraggingSplitter ? styles.workspaceSplitterActive : ''}`}
+              onPointerDown={handleSplitterPointerDown}
+              onPointerMove={handleSplitterPointerMove}
+              onPointerUp={handleSplitterPointerUp}
+              onPointerCancel={handleSplitterPointerUp}
+              onDoubleClick={() =>
+                updateTrackStudioPrefs({ recorderSplitRatio: DEFAULT_RECORDER_SPLIT_RATIO })
+              }
+              onKeyDown={handleSplitterKeyDown}
+            >
+              <span className={styles.workspaceSplitterGrip} aria-hidden="true" />
+            </div>
 
-          <aside className={styles.workspaceVideoPane} aria-label="Video recording panel">
-            <VideoRecorderPanel recorder={recorder} onClose={handleCloseRecorder} />
-          </aside>
-        </div>
-      ) : (
-        songWorkspace
-      )}
+            <aside className={styles.workspaceVideoPane} aria-label="Video recording panel">
+              <VideoRecorderPanel recorder={recorder} onClose={handleCloseRecorder} />
+            </aside>
+          </>
+        )}
+      </div>
     </>
   );
 }

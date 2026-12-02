@@ -604,7 +604,7 @@ export const TabSheetView = memo(function TabSheetView({
         startTransition(() => {
           setContainerWidthPx((prev) => (Math.abs(prev - rounded) >= 12 ? rounded : prev));
         });
-      }, 140);
+      }, 240);
     };
     commitWidth(el.clientWidth, true);
     if (typeof ResizeObserver === 'undefined') return;
