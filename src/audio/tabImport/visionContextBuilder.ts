@@ -1,0 +1,261 @@
+/**
+ * LEGATO 2-inspired Vision OMR context builders & image-chunk normalizers:
+ *  - Dark-mode screenshot auto-inversion onto crisp white staves
+ *  - OMR-as-Context (§2.5): runs zero-cost local `rasterTabOmr` (95% raw fret+string F1)
+ *    and formats a compact per-bar fret/string anchor draft alongside the image
+ *  - Prior-strip carry-over (§2.2): formats the last 1–2 transcribed bars so bar numbers,
+ *    tempo, meter, section headers, and cross-system ties stay coherent across strips
+ */
+import type { StructuredBarInput, TabBar } from '../../domain/tabModel';
+import {
+  detectTabSystemsInRgba,
+  renderAnnotatedSystemsCanvas,
+  type DetectedTabSystem,
+} from '../tabImageAnnotator';
+import { extractBarsFromGrayscaleSystem } from './rasterTabOmr';
+
+const DARK_MODE_LUMA_THRESHOLD = 115;
+const MAX_IMAGE_WIDTH = 2048;
+const MAX_PRIOR_CONTEXT_BARS = 2;
+
+export interface VisionStripChunk {
+  readonly base64Png: string;
+  readonly label: string;
+  readonly pageNumber: number;
+  readonly omrContext?: string;
+}
+
+/** Returns true when a tab screenshot uses a dark background (e.g. Songsterr/UG dark theme). */
+export function isDarkModeRgba(rgba: Uint8ClampedArray | Uint8Array, width: number, height: number): boolean {
+  const totalPixels = width * height;
+  if (totalPixels === 0) return false;
+  const step = Math.max(1, Math.floor(totalPixels / 2000));
+  let lumaSum = 0;
+  let sampled = 0;
+  for (let p = 0; p < totalPixels; p += step) {
+    const idx = p * 4;
+    lumaSum += (rgba[idx]! * 77 + rgba[idx + 1]! * 150 + rgba[idx + 2]! * 29) >> 8;
+    sampled += 1;
+  }
+  return sampled > 0 && lumaSum / sampled < DARK_MODE_LUMA_THRESHOLD;
+}
+
+/** Inverts a dark-mode canvas onto a light background so staff detection & OMR operate uniformly. */
+function invertCanvasToLightMode(source: HTMLCanvasElement): HTMLCanvasElement {
+  const out = document.createElement('canvas');
+  out.width = source.width;
+  out.height = source.height;
+  const ctx = out.getContext('2d');
+  if (!ctx) return source;
+  ctx.drawImage(source, 0, 0);
+  const img = ctx.getImageData(0, 0, out.width, out.height);
+  const d = img.data;
+  for (let i = 0; i < d.length; i += 4) {
+    d[i] = 255 - d[i]!;
+    d[i + 1] = 255 - d[i + 1]!;
+    d[i + 2] = 255 - d[i + 2]!;
+  }
+  ctx.putImageData(img, 0, 0);
+  return out;
+}
+
+function rgbaToGrayscaleCrop(
+  rgba: Uint8ClampedArray,
+  width: number,
+  topY: number,
+  bottomY: number,
+): { gray: Uint8Array; height: number } {
+  const height = Math.max(1, bottomY - topY + 1);
+  const gray = new Uint8Array(width * height);
+  for (let y = 0; y < height; y++) {
+    const srcRow = (topY + y) * width * 4;
+    const dstRow = y * width;
+    for (let x = 0; x < width; x++) {
+      const idx = srcRow + x * 4;
+      gray[dstRow + x] = (rgba[idx]! * 77 + rgba[idx + 1]! * 150 + rgba[idx + 2]! * 29) >> 8;
+    }
+  }
+  return { gray, height };
+}
+
+/** Formats local deterministic `rasterTabOmr` bars into a compact fret/string anchor draft for Gemini. */
+export function formatLocalOmrDraft(
+  bars: readonly StructuredBarInput[],
+  lowConfidenceCount = 0,
+): string | undefined {
+  if (bars.length === 0) return undefined;
+  const lines: string[] = [];
+  for (let i = 0; i < bars.length; i++) {
+    const bar = bars[i]!;
+    const notes = bar.notes ?? [];
+    if (notes.length === 0) {
+      lines.push(`Bar ${i + 1}: (rest/empty)`);
+      continue;
+    }
+    // Group notes by step so stacked chords appear as `4:7+5:7+6:5`
+    const byStep = new Map<number, string[]>();
+    for (const n of notes) {
+      const tag = `${n.s}:${n.dead ? 'X' : n.f}${n.tie ? '~' : ''}${n.k === 'pm' ? '(pm)' : ''}`;
+      const list = byStep.get(n.t) ?? [];
+      list.push(tag);
+      byStep.set(n.t, list);
+    }
+    const events = Array.from(byStep.entries())
+      .sort((a, b) => a[0] - b[0])
+      .map(([, list]) => list.join('+'))
+      .join(' ');
+    lines.push(`Bar ${i + 1}: ${events}`);
+  }
+  if (lowConfidenceCount > 0) {
+    lines.push(`(Note: ${lowConfidenceCount} glyph(s) had low local CNN confidence — verify closely against image.)`);
+  }
+  return lines.join('\n');
+}
+
+/** Runs local `rasterTabOmr` on a slice of detected systems to produce OMR-as-Context anchor text. */
+function extractOmrContextForSlice(
+  rgba: Uint8ClampedArray,
+  width: number,
+  systems: readonly DetectedTabSystem[],
+): string | undefined {
+  const allBars: StructuredBarInput[] = [];
+  let lowConf = 0;
+  let nextBarNo = 1;
+  for (const sys of systems) {
+    const { gray, height } = rgbaToGrayscaleCrop(rgba, width, sys.cropTopY, sys.cropBottomY);
+    const omr = extractBarsFromGrayscaleSystem(gray, width, height, nextBarNo);
+    allBars.push(...omr.bars);
+    nextBarNo += omr.bars.length;
+    lowConf += omr.lowConfidenceCount;
+  }
+  return formatLocalOmrDraft(allBars, lowConf);
+}
+
+/**
+ * Formats compact left-truncated prior-strip context (LEGATO 2 §2.2) from the last 1–2 bars
+ * transcribed in earlier chunks so bar numbers, BPM, meter, section, and cross-system ties carry over.
+ */
+export function formatPriorStripContext(
+  priorBars: readonly TabBar[],
+  activeBpm?: number,
+): string | undefined {
+  if (priorBars.length === 0) return undefined;
+
+  const tail = priorBars.slice(-MAX_PRIOR_CONTEXT_BARS);
+  let lastSection: string | undefined;
+  let lastBpm = activeBpm;
+  for (let i = priorBars.length - 1; i >= 0; i--) {
+    const b = priorBars[i]!;
+    if (!lastSection && b.section) lastSection = b.section;
+    if (!lastBpm && b.bpm) lastBpm = b.bpm;
+    if (lastSection && lastBpm) break;
+  }
+
+  const lastBar = tail[tail.length - 1]!;
+  const headerParts: string[] = [
+    `Last bar transcribed: #${lastBar.barNumber ?? priorBars.length}`,
+    `meter=${lastBar.beats ?? 4}/${lastBar.beatType ?? 4}`,
+    `steps=${lastBar.stepsPerBar}`,
+  ];
+  if (lastBpm) headerParts.push(`active_bpm=${lastBpm}`);
+  if (lastSection) headerParts.push(`active_section="${lastSection}"`);
+
+  const lines = [headerParts.join(', ')];
+  const lastActiveCol = [...lastBar.columns].reverse().find((c) => c.notes.length > 0);
+  if (lastActiveCol) {
+    const trailingNotes = lastActiveCol.notes
+      .map((n) => `s${n.stringIndex + 1}:f${n.fret}`)
+      .join(', ');
+    lines.push(`Trailing notes at end of last bar (step ${lastActiveCol.stepInBar}/${lastBar.stepsPerBar}): ${trailingNotes}`);
+  }
+  return lines.join('\n');
+}
+
+/**
+ * Detects TAB systems on a rendered canvas (inverting dark-mode screenshots automatically),
+ * builds color-annotated PNG strips, and attaches zero-cost local `rasterTabOmr` drafts.
+ */
+export function buildAnnotatedChunksFromCanvas(
+  rawCanvas: HTMLCanvasElement,
+  pageNumber: number,
+  systemsPerChunk: number,
+  labelPrefix: string,
+): VisionStripChunk[] {
+  const rawCtx = rawCanvas.getContext('2d');
+  if (!rawCtx) return [];
+
+  const rawData = rawCtx.getImageData(0, 0, rawCanvas.width, rawCanvas.height);
+  const workCanvas = isDarkModeRgba(rawData.data, rawCanvas.width, rawCanvas.height)
+    ? invertCanvasToLightMode(rawCanvas)
+    : rawCanvas;
+  const workCtx = workCanvas.getContext('2d');
+  if (!workCtx) return [];
+
+  const imgData = workCtx.getImageData(0, 0, workCanvas.width, workCanvas.height);
+  const systems = detectTabSystemsInRgba(imgData.data, workCanvas.width, workCanvas.height);
+
+  if (systems.length === 0) {
+    const dataUrl = workCanvas.toDataURL('image/png');
+    const commaIdx = dataUrl.indexOf(',');
+    if (commaIdx < 0) return [];
+    const omr = extractBarsFromGrayscaleSystem(
+      rgbaToGrayscaleCrop(imgData.data, workCanvas.width, 0, workCanvas.height - 1).gray,
+      workCanvas.width,
+      workCanvas.height,
+      1,
+    );
+    return [
+      {
+        base64Png: dataUrl.slice(commaIdx + 1),
+        label: labelPrefix,
+        pageNumber,
+        omrContext: formatLocalOmrDraft(omr.bars, omr.lowConfidenceCount),
+      },
+    ];
+  }
+
+  const chunks: VisionStripChunk[] = [];
+  for (let s = 0; s < systems.length; s += systemsPerChunk) {
+    const slice = systems.slice(s, s + systemsPerChunk);
+    const annotated = renderAnnotatedSystemsCanvas(workCanvas, slice);
+    const dataUrl = annotated.toDataURL('image/png');
+    const commaIdx = dataUrl.indexOf(',');
+    if (commaIdx < 0) continue;
+    chunks.push({
+      base64Png: dataUrl.slice(commaIdx + 1),
+      label: `${labelPrefix} sys ${s + 1}–${s + slice.length}`,
+      pageNumber,
+      omrContext: extractOmrContextForSlice(imgData.data, workCanvas.width, slice),
+    });
+  }
+  return chunks;
+}
+
+/** Loads a standalone PNG/JPG/WebP tab image onto a crisp light-mode canvas and chunks its TAB systems. */
+export async function renderAnnotatedImageChunks(
+  file: File,
+  systemsPerChunk = 2,
+): Promise<VisionStripChunk[] | null> {
+  if (typeof document === 'undefined' || typeof Image === 'undefined') return null;
+  const url = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('Could not decode tab image.'));
+      el.src = url;
+    });
+    const scale = Math.min(2.0, MAX_IMAGE_WIDTH / Math.max(1, img.naturalWidth));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
+    canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+    return buildAnnotatedChunksFromCanvas(canvas, 1, systemsPerChunk, 'img');
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
