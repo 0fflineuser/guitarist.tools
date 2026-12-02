@@ -1410,7 +1410,7 @@ dependencies = [
 
 [[package]]
 name = "guitarist-tools-desktop"
-version = "2.5.0"
+version = "2.5.1"
 dependencies = [
  "coreaudio-sys",
  "cpal",
