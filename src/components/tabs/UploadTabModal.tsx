@@ -106,13 +106,16 @@ export function UploadTabModal({
       setSelectedFile(null);
       return;
     }
-    const ok = file.type === 'application/pdf' || isSupportedTabFileName(file.name);
+    const ok =
+      file.type === 'application/pdf' ||
+      file.type.startsWith('image/') ||
+      isSupportedTabFileName(file.name);
     if (!ok) {
-      setError('Please select a .pdf, Guitar Pro (.gp), or MusicXML (.musicxml / .xml) file.');
+      setError('Please select a .pdf, tab image (.png / .jpg / .webp), Guitar Pro (.gp), or MusicXML (.musicxml / .xml) file.');
       return;
     }
     setSelectedFile(file);
-    if (!songTitle) setSongTitle(file.name.replace(/\.(pdf|gp|musicxml|xml)$/i, ''));
+    if (!songTitle) setSongTitle(file.name.replace(/\.(pdf|png|jpe?g|webp|gp|gpx|musicxml|xml)$/i, ''));
   };
 
   const handleDropPdf = (e: DragEvent<HTMLButtonElement>) => {
@@ -191,7 +194,7 @@ export function UploadTabModal({
       const finalTitle =
         songTitle.trim() ||
         detectedTitle ||
-        selectedFile?.name.replace(/\.(pdf|gp|musicxml|xml)$/i, '') ||
+        selectedFile?.name.replace(/\.(pdf|png|jpe?g|webp|gp|gpx|musicxml|xml)$/i, '') ||
         'Untitled Tab';
       const freshDoc: CustomTabDocument = {
         id: createUid('tabdoc'),
@@ -223,7 +226,7 @@ export function UploadTabModal({
   return (
     <ModalDialog
       open={open}
-      title="Upload Tab (PDF, Guitar Pro, MusicXML, or ASCII)"
+      title="Upload Tab (PDF, Image, Guitar Pro, MusicXML, or ASCII)"
       onClose={onClose}
       footer={
         <>
@@ -402,7 +405,7 @@ export function UploadTabModal({
                 </span>
               </>
             ) : (
-              <span>Click to choose or drop a PDF (.pdf), Guitar Pro (.gp), or MusicXML (.musicxml)</span>
+              <span>Click to choose or drop a PDF (.pdf), Tab Image (.png/.jpg/.webp), Guitar Pro (.gp), or MusicXML</span>
             )}
           </button>
 
@@ -411,8 +414,8 @@ export function UploadTabModal({
               Tab Importer Engine{' '}
               <span className={styles.optionalTag}>
                 {data.geminiApiKey?.trim()
-                  ? `(Gemini Vision ${GEMINI_TAB_MODEL} for Ultimate Guitar & scanned PDFs · instant local parser for Vector PDF, .gp/.gpx & MusicXML)`
-                  : `(Gemini API key required for Ultimate Guitar & raster PDFs · .gp/.gpx, MusicXML & Vector PDFs work offline)`}
+                  ? `(Gemini Vision ${GEMINI_TAB_MODEL} + local OMR context for Ultimate Guitar, scanned PDFs & tab images · instant offline parser for Vector PDF, .gp/.gpx & MusicXML)`
+                  : `(Gemini API key required for Ultimate Guitar, raster PDFs & tab images · .gp/.gpx, MusicXML & Vector PDFs work offline)`}
               </span>
             </span>
             <Link to="/settings" onClick={onClose} style={{ fontSize: 'var(--text-xs)', color: 'var(--accent-primary)' }}>

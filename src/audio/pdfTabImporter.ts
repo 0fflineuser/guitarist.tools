@@ -8,12 +8,14 @@ import {
   type TabBar,
 } from '../domain/tabModel';
 import type { GuitarTuningConfig } from '../domain/tuning';
-import {
-  detectTabSystemsInRgba,
-  renderAnnotatedSystemsCanvas,
-} from './tabImageAnnotator';
 import { parsePdfTabLocally } from './tabImport/localPdfTabEngine';
 import { parseTuningLineFromText } from './tabImport/pdfXObjectExtractor';
+import {
+  buildAnnotatedChunksFromCanvas,
+  formatPriorStripContext,
+  renderAnnotatedImageChunks,
+  type VisionStripChunk,
+} from './tabImport/visionContextBuilder';
 
 /** Primary Gemini model ID for multimodal PDF tab transcription. */
 export const GEMINI_TAB_MODEL = 'gemini-4-hydrogen';
@@ -89,12 +91,13 @@ STRICT READING RULES:
    - Look straight DOWN from each note's rhythm stem to see whether "P.M." or its dashed extension ("P.M. - - - |") sits directly under THAT specific stem.
    - A lone "P.M." centered under ONE stem applies ONLY to that single note — NEVER to adjacent notes to its left or right!
    - NEVER smear "k": "pm" onto unmuted notes outside the dashed bracket.
-5. TECHNIQUES ("k"):
-   - Unison bends: keep the stationary upper string note without "k" and mark ONLY the bent lower string note with "k": "b" at the same step "t".
-   - Mark EVERY articulation printed on or above the staff: bends ("b", including 1/4, 1/2, 3/4, 1, full, bend-release), hammer-ons ("h" on the origin note under an H slur or grace hammer-on), pull-offs ("p" on the origin note under a P slur), slides ("s" for / or \\ slide-in/out/legato), vibrato ("v" under wavy/sawtooth ~~~~ lines above the staff — include "v" even on sustained/tied notes!), and palm mutes ("pm").
-   - NEVER mistake vocal lyrics printed below the rhythm beams for "P.M."!
-6. METADATA & COMPLETENESS:
-   - Read "title", "artist", initial "bpm", and per-bar "barNumber", "section" ("Intro", "Verse 1", "Pre-Chorus", "Chorus", "Solo 1", "Bridge", "Outro", etc. — including left-edge clipped headers like "erse 1" -> "Verse 1"), and mid-song "bpm" ("♩ = 180", "♩ = 208") whenever printed.
+5. TECHNIQUES, INTONATION & ARTICULATIONS:
+   - BENDS ("k": "b", "bend", "bendStyle"): ALWAYS capture the exact bend pitch amount in semitones in "bend" (0.5 = 1/4 bend or unlabeled small arrow, 1 = 1/2 step, 1.5 = 3/4, 2 = full / "1", 3 = 1 1/2, 4 = 2, 5 = 2 1/2) and contour in "bendStyle" ("bend" = up arrow, "bend-release" = up+down or double-headed arrow, "pre-bend" = straight vertical up arrow).
+   - Unison bends: keep the stationary upper string note without "k" and mark ONLY the bent lower string note with "k": "b" + "bend" at the same step "t".
+   - Mark EVERY articulation printed on or above the staff: hammer-ons ("h" on origin note under H slur), pull-offs ("p" on origin note under P slur), slides ("s" for / or \\ slide-in/out/legato), vibrato ("v" under wavy/sawtooth ~~~~ lines — include "v" even on sustained/tied notes!), palm mutes ("pm"), dead notes ("dead": true for X), ghost notes ("ghost": true for parenthesized (n) WITHOUT a tie arc), accents ("accent": true for > above staff), harmonics ("harmonic": "natural" for <12> or "pinch" for P.H.), let ring ("letRing": true under "let ring - - -"), dotted notes ("dotted": true for stem + dot), and triplets ("tuplet": 3 with "steps": 12 for 4/4 triplet bars).
+   - NEVER mistake vocal lyrics printed below the rhythm beams for "P.M." or "let ring"!
+6. METADATA, REPEATS & COMPLETENESS:
+   - Read "title", "artist", initial "bpm", and per-bar "barNumber", "section" ("Intro", "Verse 1", "Pre-Chorus", "Chorus", "Solo 1", "Bridge", "Outro", etc. — including left-edge clipped headers like "erse 1" -> "Verse 1"), mid-song "bpm" ("♩ = 180", "♩ = 208"), compound meter "beatType" (8 for 6/8 or 12/8), "repeatStart" (|:), "repeatEnd" (:| repeat count), and "volta" (1st/2nd ending bracket) whenever printed.
    - Skip ONLY multi-measure rest blocks before the guitar enters (e.g. a bold "4" rest bar). Transcribe EVERY playable or tied bar left-to-right, top-to-bottom without skipping repeats.
 
 WORKED REFERENCE EXAMPLE (16th-16th-8th + cross-bar tie + exact single-note P.M.):
@@ -119,25 +122,44 @@ const GEMINI_RESPONSE_SCHEMA = {
         type: 'OBJECT',
         properties: {
           barNumber: { type: 'INTEGER', description: 'Printed measure number above the bar.' },
-          steps: { type: 'INTEGER', description: 'Steps in this bar (8 or 16 for 4/4; 10/20 for 5/4; 4/8 for 2/4).' },
-          beats: { type: 'INTEGER', description: 'Beats per bar if not 4/4 (e.g. 5 for 5/4, 2 for 2/4).' },
+          steps: { type: 'INTEGER', description: 'Steps in this bar (8 or 16 for 4/4; 12 for 4/4 triplets; 10/20 for 5/4; 4/8 for 2/4).' },
+          beats: { type: 'INTEGER', description: 'Beats per bar if not 4/4 (e.g. 5 for 5/4, 2 for 2/4, 6 for 6/8, 12 for 12/8).' },
+          beatType: { type: 'INTEGER', description: 'Time signature denominator (4 default; 8 for 6/8 or 12/8).' },
           bpm: { type: 'INTEGER', description: 'Mid-song tempo change printed above this bar, if any.' },
           section: { type: 'STRING', description: 'Printed section label above this bar (e.g. Intro 1, Verse 2, Chorus, Solo).' },
           sustain: { type: 'BOOLEAN', description: 'True when the bar only holds tied notes from the prior bar.' },
+          repeatStart: { type: 'BOOLEAN', description: 'True when a repeat-open barline (|:) starts this bar.' },
+          repeatEnd: { type: 'INTEGER', description: 'Repeat count (>=2) when a repeat-close barline (:|) ends this bar.' },
+          volta: { type: 'INTEGER', description: 'Alternate ending number (1 or 2) when a volta bracket covers this bar.' },
           notes: {
             type: 'ARRAY',
             items: {
               type: 'OBJECT',
               properties: {
                 s: { type: 'INTEGER', description: 'String 1 (top/high e, Blue) to 6 (bottom/low E, Red).' },
-                f: { type: 'INTEGER', description: 'Fret number 0..24.' },
+                f: { type: 'INTEGER', description: 'Fret number 0..24 (0 for dead note X).' },
                 t: { type: 'INTEGER', description: '0-based step index inside the bar.' },
                 d: { type: 'INTEGER', description: 'Duration in grid steps (e.g. on 16-step bar: 1=16th, 2=8th, 4=quarter; on 8-step bar: 1=8th, 2=quarter).' },
+                dotted: { type: 'BOOLEAN', description: 'True when the note stem has a rhythm dot (1.5x duration).' },
+                tuplet: { type: 'INTEGER', description: 'Set to 3 when this note is part of a triplet bracket.' },
+                dead: { type: 'BOOLEAN', description: 'True for a percussive muted/dead note printed as X.' },
+                ghost: { type: 'BOOLEAN', description: 'True for a soft ghost note in parentheses (n) WITHOUT a tie arc.' },
+                accent: { type: 'BOOLEAN', description: 'True when an accent mark (>) is printed above this note.' },
+                harmonic: { type: 'STRING', description: 'Optional harmonic: "natural" (<12>) or "pinch" (P.H.).' },
+                letRing: { type: 'BOOLEAN', description: 'True when covered by a "let ring - - -" span.' },
                 tie: { type: 'BOOLEAN', description: 'True when this note is a tied sustain continuation printed in parentheses like (7).' },
                 k: {
                   type: 'STRING',
                   description:
                     'Optional technique: h, p, b, s, v, or pm. Set "pm" STRICTLY on notes directly aligned with a printed P.M. label/dash; omit on unmuted notes.',
+                },
+                bend: {
+                  type: 'NUMBER',
+                  description: 'Exact bend pitch in semitones when k="b": 0.5 (1/4), 1 (1/2), 1.5 (3/4), 2 (full/1), 3 (1.5), 4 (2), 5 (2.5).',
+                },
+                bendStyle: {
+                  type: 'STRING',
+                  description: 'Bend contour when k="b": "bend" (up), "bend-release" (up+down), or "pre-bend" (vertical up).',
                 },
               },
               required: ['s', 'f', 't'],
@@ -189,20 +211,25 @@ export function resolveImportedBpm(
   return { bpm: DEFAULT_FALLBACK_BPM, source: 'default' };
 }
 
-/** Builds a Gemini generateContent payload tailored to Gemini 4 or Gemini 3.x models (PDF or high-res page PNG). */
+export type GeminiVisionMimeType = 'application/pdf' | 'image/png' | 'image/jpeg' | 'image/webp';
+
+/** Builds a Gemini generateContent payload tailored to Gemini 4 or Gemini 3.x models (PDF or high-res strip/image). */
 export function buildGeminiTabRequest(
   base64Data: string,
   opts: {
     model?: string;
     minimal?: boolean;
-    mimeType?: 'application/pdf' | 'image/png';
+    mimeType?: GeminiVisionMimeType;
     pageIndex?: number;
     totalPages?: number;
+    omrContext?: string;
+    priorContext?: string;
   } = {},
 ) {
   const model = opts.model ?? GEMINI_TAB_MODEL;
   const isGemini4 = model.startsWith('gemini-4');
   const mimeType = opts.mimeType ?? 'application/pdf';
+  const isImage = mimeType.startsWith('image/');
 
   const generationConfig: Record<string, unknown> = {
     responseMimeType: 'application/json',
@@ -213,7 +240,7 @@ export function buildGeminiTabRequest(
     generationConfig.responseSchema = GEMINI_RESPONSE_SCHEMA;
     if (isGemini4) {
       generationConfig.thinkingConfig = {
-        thinkingLevel: mimeType === 'image/png' ? 'medium' : 'low',
+        thinkingLevel: isImage ? 'medium' : 'low',
       };
     }
   }
@@ -223,12 +250,20 @@ export function buildGeminiTabRequest(
       ? `\n\nPAGE CONTEXT: You are transcribing PAGE ${opts.pageIndex + 1} of ${opts.totalPages}. Transcribe EVERY measure visible on this single page in exact order from top-left to bottom-right.`
       : '';
 
+  const priorContextHint = opts.priorContext
+    ? `\n\nPRECEDING STRIP CONTEXT (read-only continuity for bar numbering, active tempo/meter/section, and cross-system ties — DO NOT re-output these prior bars):\n${opts.priorContext}`
+    : '';
+
+  const omrContextHint = opts.omrContext
+    ? `\n\nOPTIONAL LOCAL PIXEL-LEVEL OMR DRAFT (accurate on raw fret digits & string lines, but incomplete on rhythm, bends, legato, slides, vibrato, ties, and P.M. — use it as a cross-check to avoid shifting strings or misreading digits, and ALWAYS prefer the image if they conflict):\n${opts.omrContext}`
+    : '';
+
   return {
     contents: [
       {
         role: 'user',
         parts: [
-          { text: `${GEMINI_PROMPT}${pageScopeHint}` },
+          { text: `${GEMINI_PROMPT}${pageScopeHint}${priorContextHint}${omrContextHint}` },
           { inlineData: { mimeType, data: base64Data } },
         ],
       },
@@ -581,16 +616,9 @@ async function streamGeminiPdf(
 const MAX_VISION_PAGES = 20;
 const MAX_PAGE_PNG_WIDTH = 2048;
 const SYSTEMS_PER_CHUNK = 2;
-const CONCURRENT_VISION_CHUNKS = 3;
-
-interface VisionImageChunk {
-  base64Png: string;
-  label: string;
-  pageNumber: number;
-}
 
 interface ExtractedPdfVisionBundle {
-  chunks: VisionImageChunk[];
+  chunks: VisionStripChunk[];
   page1Title?: string;
   page1Artist?: string;
   page1Tuning?: GuitarTuningConfig;
@@ -599,8 +627,8 @@ interface ExtractedPdfVisionBundle {
 
 /**
  * Renders each PDF page at crisp 2× DPI, detects every 6-line TAB staff deterministically,
- * slices into zoomed 2-system horizontal strips, and overlays color-coded `1:e..6:E` guides
- * so Gemini Vision reads every string line, duration, tie, and P.M. bracket accurately.
+ * slices into zoomed 2-system horizontal strips with color-coded `1:e..6:E` guides,
+ * and attaches zero-cost local `rasterTabOmr` fret/string drafts (LEGATO 2 §2.5).
  * Returns `null` when Canvas 2D is unavailable (e.g. headless Node unit tests).
  */
 async function renderAnnotatedPdfChunks(file: File): Promise<ExtractedPdfVisionBundle | null> {
@@ -616,7 +644,7 @@ async function renderAnnotatedPdfChunks(file: File): Promise<ExtractedPdfVisionB
     const bytes = new Uint8Array(await file.arrayBuffer());
     const doc = await pdfjs.getDocument({ data: bytes }).promise;
     const totalPages = Math.min(doc.numPages, MAX_VISION_PAGES);
-    const chunks: VisionImageChunk[] = [];
+    const chunks: VisionStripChunk[] = [];
     let page1Title: string | undefined;
     let page1Artist: string | undefined;
     let page1Tuning: GuitarTuningConfig | undefined;
@@ -659,36 +687,7 @@ async function renderAnnotatedPdfChunks(file: File): Promise<ExtractedPdfVisionB
       ctx.fillRect(0, 0, canvas.width, canvas.height);
       await page.render({ canvasContext: ctx, viewport, canvas }).promise;
 
-      const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
-      const systems = detectTabSystemsInRgba(imgData.data, canvas.width, canvas.height);
-
-      if (systems.length > 0) {
-        for (let s = 0; s < systems.length; s += SYSTEMS_PER_CHUNK) {
-          const slice = systems.slice(s, s + SYSTEMS_PER_CHUNK);
-          const annotated = renderAnnotatedSystemsCanvas(canvas, slice);
-          const dataUrl = annotated.toDataURL('image/png');
-          const commaIdx = dataUrl.indexOf(',');
-          if (commaIdx >= 0) {
-            chunks.push({
-              base64Png: dataUrl.slice(commaIdx + 1),
-              label: `p.${p} sys ${s + 1}–${s + slice.length}`,
-              pageNumber: p,
-            });
-          }
-        }
-      } else {
-        // Fallback: send full page PNG if no horizontal 6-line staff was detected
-        const dataUrl = canvas.toDataURL('image/png');
-        const commaIdx = dataUrl.indexOf(',');
-        if (commaIdx >= 0) {
-          chunks.push({
-            base64Png: dataUrl.slice(commaIdx + 1),
-            label: `p.${p}`,
-            pageNumber: p,
-          });
-        }
-      }
-
+      chunks.push(...buildAnnotatedChunksFromCanvas(canvas, p, SYSTEMS_PER_CHUNK, `p.${p}`));
       page.cleanup();
     }
 
@@ -740,10 +739,12 @@ export function stitchParsedTabPages(pages: readonly PdfTabParseResult[]): PdfTa
 
 async function requestGeminiWithFailover(opts: {
   base64Data: string;
-  mimeType: 'application/pdf' | 'image/png';
+  mimeType: GeminiVisionMimeType;
   apiKey: string;
   pageIndex?: number;
   totalPages?: number;
+  omrContext?: string;
+  priorContext?: string;
   priorChars: number;
   priorBars: number;
   emit: (
@@ -756,8 +757,8 @@ async function requestGeminiWithFailover(opts: {
   const attemptErrors: string[] = [];
   const pageTag =
     opts.pageIndex !== undefined && opts.totalPages !== undefined
-      ? `Page ${opts.pageIndex + 1}/${opts.totalPages}`
-      : 'PDF';
+      ? `Strip ${opts.pageIndex + 1}/${opts.totalPages}`
+      : 'Tab';
 
   for (let i = 0; i < GEMINI_FALLBACK_MODELS.length; i++) {
     const model = GEMINI_FALLBACK_MODELS[i]!;
@@ -787,6 +788,8 @@ async function requestGeminiWithFailover(opts: {
       mimeType: opts.mimeType,
       pageIndex: opts.pageIndex,
       totalPages: opts.totalPages,
+      omrContext: opts.omrContext,
+      priorContext: opts.priorContext,
     };
 
     let res = await streamGeminiPdf(
@@ -865,9 +868,62 @@ async function requestGeminiWithFailover(opts: {
 }
 
 /**
- * Uses Gemini 4 Hydrogen with high-DPI page-by-page Vision OMR (and inline PDF fallback),
- * live SSE streaming progress, and automatic failover across
- * (`gemini-4-neon`, `gemini-4-carbon`, `gemini-3.8-flash`, `gemini-4-argon`).
+ * Transcribes annotated system strips sequentially with LEGATO 2 prior-strip carry-over (§2.2)
+ * and zero-cost local `rasterTabOmr` fret/string context (§2.5).
+ */
+async function transcribeVisionStripChunks(
+  chunks: readonly VisionStripChunk[],
+  apiKey: string,
+  emit: (
+    phase: PdfImportProgress['phase'],
+    message: string,
+    extra?: Partial<Omit<PdfImportProgress, 'phase' | 'message' | 'logs'>>,
+    appendLog?: string,
+  ) => void,
+): Promise<{ stitched: PdfTabParseResult; totalChars: number }> {
+  const chunkResults: PdfTabParseResult[] = [];
+  const accumulatedBars: TabBar[] = [];
+  let activeBpm: number | undefined;
+  let totalChars = 0;
+
+  for (let c = 0; c < chunks.length; c++) {
+    const chunk = chunks[c]!;
+    const priorContext = formatPriorStripContext(accumulatedBars, activeBpm);
+    const { parsed, rawChars } = await requestGeminiWithFailover({
+      base64Data: chunk.base64Png,
+      mimeType: 'image/png',
+      apiKey,
+      pageIndex: c,
+      totalPages: chunks.length,
+      omrContext: chunk.omrContext,
+      priorContext,
+      priorChars: totalChars,
+      priorBars: accumulatedBars.length,
+      emit,
+    });
+    chunkResults.push(parsed);
+    accumulatedBars.push(...parsed.bars);
+    if (parsed.bpm) activeBpm = parsed.bpm;
+    for (const b of parsed.bars) {
+      if (b.bpm) activeBpm = b.bpm;
+    }
+    totalChars += rawChars;
+
+    const omrTag = chunk.omrContext ? ' + local OMR anchor' : '';
+    emit(
+      'parsing',
+      `Completed ${c + 1}/${chunks.length} strips (${chunk.label} · ${accumulatedBars.length} bars)…`,
+      { model: parsed.model, charsReceived: totalChars, barsDetected: accumulatedBars.length },
+      `Strip ${c + 1}/${chunks.length} (${chunk.label}${omrTag}): ${parsed.bars.length} bars by ${parsed.model ?? GEMINI_TAB_MODEL}`,
+    );
+  }
+
+  return { stitched: stitchParsedTabPages(chunkResults), totalChars };
+}
+
+/**
+ * Uses Gemini 4 Hydrogen with high-DPI system-by-system Vision OMR (plus local OMR-as-Context
+ * and sequential prior-strip continuity), live SSE streaming progress, and automatic failover.
  */
 async function parseWithGeminiPdf(
   file: File,
@@ -891,54 +947,20 @@ async function parseWithGeminiPdf(
     onProgress?.({ phase, message, logs: [...logs], ...extra });
   };
 
-  emit('encoding', 'Rendering high-DPI staff strips & string guides…', undefined, `Preparing ${file.name} (${(file.size / 1024).toFixed(0)} KB)`);
+  emit('encoding', 'Rendering high-DPI staff strips & local OMR anchors…', undefined, `Preparing ${file.name} (${(file.size / 1024).toFixed(0)} KB)`);
   const bundle = await renderAnnotatedPdfChunks(file);
 
   try {
     if (bundle && bundle.chunks.length > 0) {
+      const omrCount = bundle.chunks.filter((c) => Boolean(c.omrContext)).length;
       emit(
         'encoding',
         `Prepared ${bundle.chunks.length} color-guided system strips across ${bundle.totalPages} pages…`,
         undefined,
-        `Detected & color-annotated ${bundle.chunks.length} system strips (${bundle.totalPages} pages) for exact string/rhythm OMR`,
+        `Detected ${bundle.chunks.length} system strips (${omrCount} with local OMR fret/string drafts) across ${bundle.totalPages} pages`,
       );
 
-      const chunkResults: PdfTabParseResult[] = new Array(bundle.chunks.length);
-      let totalChars = 0;
-      let totalBars = 0;
-      let completedCount = 0;
-
-      // Process up to CONCURRENT_VISION_CHUNKS strips in parallel while preserving exact bar order
-      for (let start = 0; start < bundle.chunks.length; start += CONCURRENT_VISION_CHUNKS) {
-        const batch = bundle.chunks.slice(start, start + CONCURRENT_VISION_CHUNKS);
-        await Promise.all(
-          batch.map(async (chunk, offset) => {
-            const c = start + offset;
-            const { parsed, rawChars } = await requestGeminiWithFailover({
-              base64Data: chunk.base64Png,
-              mimeType: 'image/png',
-              apiKey,
-              pageIndex: c,
-              totalPages: bundle.chunks.length,
-              priorChars: totalChars,
-              priorBars: totalBars,
-              emit,
-            });
-            chunkResults[c] = parsed;
-            totalChars += rawChars;
-            totalBars += parsed.bars.length;
-            completedCount += 1;
-            emit(
-              'parsing',
-              `Completed ${completedCount}/${bundle.chunks.length} strips (${chunk.label} · ${totalBars} bars)…`,
-              { model: parsed.model, charsReceived: totalChars, barsDetected: totalBars },
-              `Strip ${c + 1}/${bundle.chunks.length} (${chunk.label}): ${parsed.bars.length} bars by ${parsed.model ?? GEMINI_TAB_MODEL}`,
-            );
-          }),
-        );
-      }
-
-      const stitched = stitchParsedTabPages(chunkResults);
+      const { stitched, totalChars } = await transcribeVisionStripChunks(bundle.chunks, apiKey, emit);
       const tunedBars = bundle.page1Tuning
         ? recomputeBarsMidiForTuning(stitched.bars, bundle.page1Tuning)
         : stitched.bars;
@@ -1117,4 +1139,88 @@ export async function importTabPdf(
 
   // Step 3: No Gemini API key configured -> try selectable ASCII text, otherwise ask for Gemini key
   return parseLocallyFromPdfText(file, onProgress, logs);
+}
+
+function resolveImageMimeType(file: File): GeminiVisionMimeType {
+  if (file.type === 'image/jpeg' || /\.jpe?g$/i.test(file.name)) return 'image/jpeg';
+  if (file.type === 'image/webp' || /\.webp$/i.test(file.name)) return 'image/webp';
+  return 'image/png';
+}
+
+/**
+ * Transcribes a standalone guitar tab image/screenshot (`.png`, `.jpg`, `.webp`) using
+ * dark-mode auto-inversion, color-coded string guides, local `rasterTabOmr` OMR-as-Context,
+ * sequential prior-strip carry-over, and Gemini Vision.
+ */
+export async function importTabImage(
+  file: File,
+  geminiApiKey?: string,
+  onProgress?: (progress: PdfImportProgress) => void,
+): Promise<PdfTabParseResult> {
+  if (file.size > MAX_INLINE_PDF_BYTES) {
+    throw new Error(
+      `Image is ${(file.size / (1024 * 1024)).toFixed(1)} MB, which exceeds the 18 MB upload limit.`,
+    );
+  }
+  const key = geminiApiKey?.trim();
+  if (!key) {
+    throw new Error(
+      'Importing tab screenshots/photos requires a Gemini API key in Settings. (.gp/.gpx, MusicXML, and native Vector PDFs work offline.)',
+    );
+  }
+
+  const logs: string[] = [];
+  const emit = (
+    phase: PdfImportProgress['phase'],
+    message: string,
+    extra?: Partial<Omit<PdfImportProgress, 'phase' | 'message' | 'logs'>>,
+    appendLog?: string,
+  ) => {
+    if (appendLog) logs.push(appendLog);
+    onProgress?.({ phase, message, logs: [...logs], ...extra });
+  };
+
+  const fallbackTitle = file.name.replace(/\.(png|jpe?g|webp)$/i, '');
+  emit('encoding', 'Detecting TAB staves, dark-mode theme & local OMR anchors…', undefined, `Preparing image ${file.name}`);
+
+  const chunks = await renderAnnotatedImageChunks(file, SYSTEMS_PER_CHUNK);
+  if (chunks && chunks.length > 0) {
+    const omrCount = chunks.filter((c) => Boolean(c.omrContext)).length;
+    emit(
+      'encoding',
+      `Prepared ${chunks.length} color-guided strip(s) from image…`,
+      undefined,
+      `Detected ${chunks.length} strip(s) (${omrCount} with local OMR fret/string drafts)`,
+    );
+    const { stitched, totalChars } = await transcribeVisionStripChunks(chunks, key, emit);
+    const finalResult: PdfTabParseResult = {
+      ...stitched,
+      title: stitched.title || fallbackTitle,
+    };
+    emit(
+      'done',
+      `Imported ${finalResult.bars.length} bars from tab image`,
+      { model: finalResult.model, charsReceived: totalChars, barsDetected: finalResult.bars.length },
+      `Success: ${finalResult.bars.length} bars transcribed from ${file.name}`,
+    );
+    return finalResult;
+  }
+
+  // Fallback for headless/non-canvas environments: send raw image bytes directly
+  const base64 = arrayBufferToBase64(await file.arrayBuffer());
+  const { parsed, rawChars } = await requestGeminiWithFailover({
+    base64Data: base64,
+    mimeType: resolveImageMimeType(file),
+    apiKey: key,
+    priorChars: 0,
+    priorBars: 0,
+    emit,
+  });
+  emit(
+    'done',
+    `Imported ${parsed.bars.length} bars from tab image`,
+    { model: parsed.model, charsReceived: rawChars, barsDetected: parsed.bars.length },
+    `Success: ${parsed.bars.length} bars transcribed by ${parsed.model ?? GEMINI_TAB_MODEL}`,
+  );
+  return { ...parsed, title: parsed.title || fallbackTitle };
 }

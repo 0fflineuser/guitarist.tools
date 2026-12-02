@@ -4,12 +4,14 @@ import {
   DEFAULT_FALLBACK_BPM,
   GEMINI_FALLBACK_MODELS,
   GEMINI_TAB_MODEL,
+  importTabImage,
   importTabPdf,
   isRetryableGeminiStatus,
   parseGeminiTabResponse,
   resolveImportedBpm,
   stitchParsedTabPages,
 } from './pdfTabImporter';
+import { importTabFromFile, isSupportedTabFileName } from './tabImport';
 
 describe('pdfTabImporter (Gemini 4 Hydrogen, structured bars, truncated recovery & 503 failover)', () => {
   it('uses Gemini 4 Hydrogen with 65536 maxOutputTokens, structured bar schema, and fallback models', () => {
@@ -305,6 +307,123 @@ describe('pdfTabImporter (Gemini 4 Hydrogen, structured bars, truncated recovery
       expect(result.bpm).toBe(104);
       expect(result.bars[0]!.section).toBe('Intro');
       expect(result.bars[0]!.columns[2]!.notes[0]!.technique).toBe('b');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('injects LEGATO 2 OMR-as-Context and prior-strip carry-over into Gemini Vision requests', () => {
+    const req = buildGeminiTabRequest('iVBORw0KGgo=', {
+      mimeType: 'image/png',
+      pageIndex: 2,
+      totalPages: 6,
+      priorContext: 'Last bar transcribed: #12, meter=4/4, steps=16, active_bpm=164',
+      omrContext: 'Bar 1: 5:0(pm) 5:2 5:3',
+    });
+    const prompt = (req.contents[0]!.parts[0] as { text: string }).text;
+    expect(prompt).toContain('PRECEDING STRIP CONTEXT');
+    expect(prompt).toContain('Last bar transcribed: #12');
+    expect(prompt).toContain('OPTIONAL LOCAL PIXEL-LEVEL OMR DRAFT');
+    expect(prompt).toContain('ALWAYS prefer the image if they conflict');
+    expect(prompt).toContain('Bar 1: 5:0(pm) 5:2 5:3');
+  });
+
+  it('preserves full bend amounts/contours, vibrato on ties, tuplets, dead/ghost/harmonic/accent/letRing, and repeats', () => {
+    const raw = JSON.stringify({
+      title: 'Solo Showcase',
+      bpm: 148,
+      bars: [
+        {
+          barNumber: 130,
+          section: 'Solo',
+          beats: 6,
+          beatType: 8,
+          steps: 12,
+          repeatStart: true,
+          repeatEnd: 2,
+          volta: 1,
+          notes: [
+            { s: 2, f: 15, t: 0, d: 4, k: 'b', bend: 2, bendStyle: 'bend-release' },
+            { s: 3, f: 17, t: 4, d: 2, k: 'b', bend: 0.5, bendStyle: 'bend', dotted: true, tuplet: 3 },
+            { s: 3, f: 9, t: 6, d: 2, harmonic: 'natural', accent: true, letRing: true },
+            { s: 4, f: 0, t: 8, d: 1, dead: true },
+            { s: 5, f: 5, t: 9, d: 1, ghost: true },
+            { s: 2, f: 20, t: 10, d: 2, tie: true, k: 'v' },
+          ],
+        },
+      ],
+    });
+
+    const parsed = parseGeminiTabResponse(raw);
+    const bar = parsed.bars[0]!;
+    expect(bar.beats).toBe(6);
+    expect(bar.beatType).toBe(8);
+    expect(bar.repeatStart).toBe(true);
+    expect(bar.repeatEnd).toBe(2);
+    expect(bar.volta).toBe(1);
+
+    const n0 = bar.columns[0]!.notes[0]!;
+    expect(n0.technique).toBe('b');
+    expect(n0.bendSemitones).toBe(2);
+    expect(n0.bendStyle).toBe('bend-release');
+
+    const n1 = bar.columns[4]!.notes[0]!;
+    expect(n1.bendSemitones).toBe(0.5);
+    expect(n1.dotted).toBe(true);
+    expect(n1.tuplet).toBe(3);
+
+    const n2 = bar.columns[6]!.notes[0]!;
+    expect(n2.harmonic).toBe('natural');
+    expect(n2.accent).toBe(true);
+    expect(n2.letRing).toBe(true);
+
+    expect(bar.columns[8]!.notes[0]!.dead).toBe(true);
+    expect(bar.columns[9]!.notes[0]!.ghost).toBe(true);
+
+    const n5 = bar.columns[10]!.notes[0]!;
+    expect(n5.tied).toBe(true);
+    expect(n5.technique).toBe('v');
+  });
+
+  it('supports standalone tab image uploads (.png/.jpg/.webp) via unified importTabFromFile', async () => {
+    expect(isSupportedTabFileName('riff-screenshot.png')).toBe(true);
+    expect(isSupportedTabFileName('photo.jpeg')).toBe(true);
+    expect(isSupportedTabFileName('dark-tab.webp')).toBe(true);
+
+    const imgFile = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], 'solo-shot.png', {
+      type: 'image/png',
+    });
+    await expect(importTabImage(imgFile, '')).rejects.toThrow(/Gemini API key/i);
+
+    const fetchMock = vi.fn().mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    text: JSON.stringify({
+                      bpm: 128,
+                      bars: [{ steps: 8, notes: [{ s: 1, f: 12, t: 0, d: 2, k: 'b', bend: 1 }] }],
+                    }),
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+        { status: 200 },
+      ),
+    );
+
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      const res = await importTabFromFile(imgFile, 'AIzaImgKey');
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(res.title).toBe('solo-shot');
+      expect(res.bpm).toBe(128);
+      expect(res.bars[0]!.columns[0]!.notes[0]!.bendSemitones).toBe(1);
     } finally {
       vi.unstubAllGlobals();
     }

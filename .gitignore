@@ -19,7 +19,6 @@ __pycache__/
 *.pyc
 .pytest_cache/
 *.local
-experiments/
 
 # Editor directories and files
 .vscode/*

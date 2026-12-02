@@ -149,22 +149,34 @@ function stringLetterToIndex(
 }
 
 export interface StructuredBarNoteInput {
-  s: number; // 1 (high e) .. 6 (low E)
+  s: number; // 1 (high e) .. stringCount (low E)
   f: number; // fret 0..24
-  t: number; // step index 0..19
+  t: number; // step index 0..63
   d?: number; // optional duration in steps (1=16th on 16-step bar, 2=8th, 4=quarter, etc.)
+  dotted?: boolean; // true when note duration is dotted (1.5x base value)
+  tuplet?: 3; // triplet subdivision marker
+  dead?: boolean; // percussive muted/dead note (X)
+  ghost?: boolean; // soft ghost note printed in parentheses without tie
+  accent?: boolean; // accented note (>)
+  harmonic?: HarmonicKind; // natural (<12>) or pinch (P.H.)
+  letRing?: boolean; // rings across subsequent notes
   tie?: boolean; // true when this note is a tied sustain continuation printed in parentheses e.g. (7)
   k?: string; // optional technique: h, p, b, s, v, pm
-  bend?: number; // optional bend pitch in semitones (1=half, 2=full, 3=1.5, 4=2)
+  bend?: number; // optional bend pitch in semitones (0.5=1/4, 1=half, 1.5=3/4, 2=full, 3=1.5, 4=2)
+  bendStyle?: BendStyle; // optional bend contour: bend, bend-release, pre-bend
 }
 
 export interface StructuredBarInput {
   barNumber?: number;
   steps?: number;
   beats?: number;
+  beatType?: 4 | 8;
   bpm?: number;
   section?: string;
   sustain?: boolean;
+  repeatStart?: boolean;
+  repeatEnd?: number;
+  volta?: number;
   notes?: StructuredBarNoteInput[];
 }
 
@@ -174,6 +186,21 @@ function normalizeTechnique(k?: string): TabNote['technique'] | undefined {
   if (v === 'h' || v === 'p' || v === 'b' || v === 's' || v === 'v' || v === 'pm') return v;
   if (v === '/' || v === '\\' || v === 'slide') return 's';
   if (v === '~' || v === 'vib') return 'v';
+  return undefined;
+}
+
+function normalizeBendStyle(style?: string): BendStyle | undefined {
+  if (!style) return undefined;
+  const v = style.toLowerCase().trim();
+  if (v === 'bend' || v === 'bend-release' || v === 'pre-bend') return v;
+  if (v === 'release') return 'bend-release';
+  return undefined;
+}
+
+function normalizeHarmonic(kind?: string): HarmonicKind | undefined {
+  if (!kind) return undefined;
+  const v = kind.toLowerCase().trim();
+  if (v === 'natural' || v === 'pinch') return v;
   return undefined;
 }
 
@@ -211,6 +238,52 @@ export function recomputeBarsMidiForTuning(
   }));
 }
 
+function buildTabNoteFromStructured(
+  n: StructuredBarNoteInput,
+  stringIndex: number,
+  openMidi: number,
+  step: number,
+  stepsPerBar: number,
+): TabNote {
+  const fret = Math.max(0, Math.min(24, Math.round(n.f)));
+  const rawDur =
+    typeof n.d === 'number' && Number.isFinite(n.d) && n.d >= 1
+      ? Math.min(stepsPerBar - step, Math.round(n.d))
+      : undefined;
+  const isTied = Boolean(n.tie);
+  const rawTech = normalizeTechnique(n.k);
+  const bendSemitones =
+    typeof n.bend === 'number' && Number.isFinite(n.bend) && n.bend > 0 && n.bend <= 6
+      ? Math.round(n.bend * 2) / 2
+      : undefined;
+  const bendStyle = normalizeBendStyle(n.bendStyle);
+  const harmonic = normalizeHarmonic(n.harmonic);
+  // Keep sustain-compatible articulations (`v` vibrato, `s` slide-out) even on tied continuations
+  const technique = isTied
+    ? rawTech === 'v' || rawTech === 's'
+      ? rawTech
+      : undefined
+    : (rawTech ?? (bendSemitones !== undefined || bendStyle !== undefined ? 'b' : undefined));
+
+  return {
+    stringIndex,
+    fret,
+    midiNote: openMidi + fret,
+    ...(rawDur !== undefined ? { durationSteps: rawDur } : {}),
+    ...(n.dotted ? { dotted: true } : {}),
+    ...(n.tuplet === 3 ? { tuplet: 3 as const } : {}),
+    ...(n.dead ? { dead: true } : {}),
+    ...(n.ghost ? { ghost: true } : {}),
+    ...(n.accent ? { accent: true } : {}),
+    ...(harmonic ? { harmonic } : {}),
+    ...(n.letRing ? { letRing: true } : {}),
+    ...(isTied ? { tied: true } : {}),
+    ...(technique ? { technique } : {}),
+    ...(bendSemitones !== undefined ? { bendSemitones } : {}),
+    ...(bendStyle ? { bendStyle } : {}),
+  };
+}
+
 /** Converts compact structured JSON bar objects from Gemini into playable `TabBar[]`. */
 export function structuredBarsToTabBars(
   rawBars: readonly StructuredBarInput[],
@@ -222,39 +295,24 @@ export function structuredBarsToTabBars(
   for (const raw of rawBars) {
     const rawNotes = Array.isArray(raw?.notes) ? raw.notes : [];
     const beats =
-      typeof raw?.beats === 'number' && Number.isFinite(raw.beats) && raw.beats >= 2 && raw.beats <= 7
+      typeof raw?.beats === 'number' && Number.isFinite(raw.beats) && raw.beats >= 2 && raw.beats <= 12
         ? Math.round(raw.beats)
         : 4;
+    const beatType = raw?.beatType === 8 ? 8 : undefined;
     const maxStep = rawNotes.reduce((acc, n) => Math.max(acc, Number.isFinite(n?.t) ? Math.round(n.t) : 0), 0);
     const stepsPerBar = resolveStepsPerBar(raw?.steps, maxStep, beats);
     const colMap = new Map<number, TabNote[]>();
 
     for (const n of rawNotes) {
-      if (!n || typeof n.s !== 'number' || typeof n.f !== 'number' || typeof n.t !== 'number') continue;
-      // Accept 1..stringCount (standard guitar numbering) cleanly
+      if (!n || typeof n.s !== 'number' || typeof n.t !== 'number') continue;
+      if (typeof n.f !== 'number' && !n.dead) continue;
       const stringIndex = Math.max(0, Math.min(maxStringIdx, Math.round(n.s) - 1));
-      const fret = Math.max(0, Math.min(24, Math.round(n.f)));
       const step = Math.max(0, Math.min(stepsPerBar - 1, Math.round(n.t)));
       const openMidi = tuning.midiNotes[stringIndex] ?? 40;
       const existing = colMap.get(step) ?? [];
-      // Avoid duplicate note on the exact same string & step
       if (!existing.some((e) => e.stringIndex === stringIndex)) {
-        const rawDur =
-          typeof n.d === 'number' && Number.isFinite(n.d) && n.d >= 1
-            ? Math.min(stepsPerBar - step, Math.round(n.d))
-            : undefined;
-        const isTied = Boolean(n.tie);
-        existing.push({
-          stringIndex,
-          fret,
-          midiNote: openMidi + fret,
-          ...(rawDur !== undefined ? { durationSteps: rawDur } : {}),
-          ...(isTied ? { tied: true } : {}),
-          technique: isTied ? undefined : normalizeTechnique(n.k),
-          ...(typeof n.bend === 'number' && Number.isFinite(n.bend) && n.bend > 0
-            ? { bendSemitones: n.bend }
-            : {}),
-        });
+        const safeNote = typeof n.f === 'number' ? n : { ...n, f: 0 };
+        existing.push(buildTabNoteFromStructured(safeNote, stringIndex, openMidi, step, stepsPerBar));
         colMap.set(step, existing);
       }
     }
@@ -286,6 +344,14 @@ export function structuredBarsToTabBars(
         ? Math.round(raw.barNumber)
         : undefined;
     const section = typeof raw?.section === 'string' && raw.section.trim() ? raw.section.trim() : undefined;
+    const repeatEnd =
+      typeof raw?.repeatEnd === 'number' && Number.isFinite(raw.repeatEnd) && raw.repeatEnd >= 2
+        ? Math.round(raw.repeatEnd)
+        : undefined;
+    const volta =
+      typeof raw?.volta === 'number' && Number.isFinite(raw.volta) && raw.volta >= 1 && raw.volta <= 4
+        ? Math.round(raw.volta)
+        : undefined;
 
     const columns: TabColumn[] = Array.from({ length: stepsPerBar }, (_, stepInBar) => {
       const notes = colMap.get(stepInBar) ?? [];
@@ -302,8 +368,12 @@ export function structuredBarsToTabBars(
       ...(barNumber !== undefined ? { barNumber } : {}),
       stepsPerBar,
       ...(beats !== 4 ? { beats } : {}),
+      ...(beatType ? { beatType } : {}),
       ...(bpm !== undefined ? { bpm } : {}),
       ...(section ? { section } : {}),
+      ...(raw?.repeatStart ? { repeatStart: true } : {}),
+      ...(repeatEnd !== undefined ? { repeatEnd } : {}),
+      ...(volta !== undefined ? { volta } : {}),
       columns,
     });
   }

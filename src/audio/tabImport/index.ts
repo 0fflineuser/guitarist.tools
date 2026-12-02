@@ -2,10 +2,15 @@
  * Unified Tab Importer entry point:
  *   Tier 0 — Native Guitar Pro (.gp / .gpx) & MusicXML (.musicxml / .xml) (100% lossless, <30 ms)
  *   Tier 1 — Native Vector PDF (Guitar Pro / MuseScore / LilyPond / guitarist.tools, >99% F1, <200 ms)
- *   Tier 2 — Gemini Vision (primary path for Ultimate Guitar & raster/scanned PDFs with full articulations & sections)
+ *   Tier 2 — Gemini Vision + Local OMR-as-Context (Ultimate Guitar, raster/scanned PDFs & tab images/screenshots)
  */
 import type { GuitarTuningConfig } from '../../domain/tuning';
-import { importTabPdf, type PdfImportProgress, type PdfTabParseResult } from '../pdfTabImporter';
+import {
+  importTabImage,
+  importTabPdf,
+  type PdfImportProgress,
+  type PdfTabParseResult,
+} from '../pdfTabImporter';
 import { parseGuitarProFile } from './guitarProParser';
 import { parseMusicXmlTab } from './musicXmlParser';
 
@@ -15,13 +20,23 @@ export interface UnifiedTabImportResult extends PdfTabParseResult {
   readonly lowConfidenceCount?: number;
 }
 
-export const SUPPORTED_TAB_FILE_ACCEPT = '.pdf,.gp,.gpx,.musicxml,.xml,application/pdf,application/xml,text/xml';
+export const SUPPORTED_TAB_FILE_ACCEPT =
+  '.pdf,.png,.jpg,.jpeg,.webp,.gp,.gpx,.musicxml,.xml,application/pdf,image/png,image/jpeg,image/webp,application/xml,text/xml';
 
 export function isSupportedTabFileName(fileName: string): boolean {
-  return /\.(pdf|gp|gpx|musicxml|xml)$/i.test(fileName.trim());
+  return /\.(pdf|png|jpe?g|webp|gp|gpx|musicxml|xml)$/i.test(fileName.trim());
 }
 
-/** Imports a guitar tab from `.gp`/`.gpx`, `.musicxml`/`.xml`, or `.pdf` using the tiered zero-Python pipeline. */
+export function isTabImageFile(file: Pick<File, 'name' | 'type'>): boolean {
+  return (
+    file.type === 'image/png' ||
+    file.type === 'image/jpeg' ||
+    file.type === 'image/webp' ||
+    /\.(png|jpe?g|webp)$/i.test(file.name.trim())
+  );
+}
+
+/** Imports a guitar tab from `.gp`/`.gpx`, `.musicxml`/`.xml`, `.pdf`, or tab images (`.png`/`.jpg`/`.webp`). */
 export async function importTabFromFile(
   file: File,
   geminiApiKey?: string,
@@ -73,6 +88,10 @@ export async function importTabFromFile(
       meanConfidence: 1.0,
       lowConfidenceCount: 0,
     };
+  }
+
+  if (isTabImageFile(file)) {
+    return importTabImage(file, geminiApiKey, onProgress);
   }
 
   return importTabPdf(file, geminiApiKey, onProgress);
