@@ -76,7 +76,11 @@
     min-block-size: var(--target-size);
   }
 
-  :where(select) {
+  :where(
+      select,
+      input:not([type='checkbox'], [type='radio'], [type='range'], [type='button'], [type='submit'], [type='file']),
+      textarea
+    ) {
     padding-block: var(--space-1);
     padding-inline: var(--space-2);
     line-height: 1.25;
@@ -84,10 +88,20 @@
     background-color: var(--control-bg);
     border: 1px solid var(--border-subtle);
     color: var(--text-primary);
+    transition: border-color var(--duration-fast) var(--ease-standard),
+      background-color var(--duration-fast) var(--ease-standard);
   }
 
-  :where(select:hover) {
+  :where(
+      select:hover,
+      input:not([type='checkbox'], [type='radio'], [type='range'], [type='button'], [type='submit'], [type='file']):hover,
+      textarea:hover
+    ) {
     border-color: var(--border-strong);
+  }
+
+  :where(input::placeholder, textarea::placeholder) {
+    color: var(--text-muted);
   }
 
   /* Tactile studio range sliders (browser-ui-theming) */

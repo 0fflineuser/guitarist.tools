@@ -1199,7 +1199,7 @@
     touch-action: none;
     border-radius: 999px;
     background: transparent;
-    transition: background var(--dur-fast) var(--ease-out);
+    transition: background var(--duration-fast) var(--ease-standard);
   }
 
   .workspaceSplitter:hover,
@@ -1218,8 +1218,8 @@
     border-radius: 999px;
     background: var(--border-strong);
     transition:
-      background var(--dur-fast) var(--ease-out),
-      block-size var(--dur-fast) var(--ease-out);
+      background var(--duration-fast) var(--ease-standard),
+      block-size var(--duration-fast) var(--ease-standard);
   }
 
   .workspaceSplitter:hover .workspaceSplitterGrip,

@@ -183,9 +183,9 @@ export function ModalDialog({
       {...({ closedby: 'any' } as Record<string, string>)}
     >
       <div className={styles.modalHeader}>
-        <h1 id={titleId} className={styles.modalTitle}>
+        <h2 id={titleId} className={styles.modalTitle}>
           {title}
-        </h1>
+        </h2>
         <button type="button" className={styles.closeBtn} onClick={onClose} aria-label="Close dialog">
           <span className="material-symbols-outlined" aria-hidden="true">
             close

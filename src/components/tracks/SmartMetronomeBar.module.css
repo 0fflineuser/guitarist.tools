@@ -59,7 +59,7 @@
   .powerBtnActive {
     background: var(--accent-primary);
     border-color: var(--accent-primary);
-    color: var(--accent-on-primary, #ffffff);
+    color: var(--accent-contrast, #ffffff);
   }
 
   .readoutGroup {

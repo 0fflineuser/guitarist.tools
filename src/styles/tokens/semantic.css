@@ -66,6 +66,8 @@
 
     --status-warning-light: var(--palette-amber-600);
     --status-warning-dark: var(--palette-amber-300);
+    --status-warning-soft-light: rgba(217, 119, 6, 0.11);
+    --status-warning-soft-dark: rgba(252, 211, 77, 0.13);
 
     --status-danger-light: var(--palette-crimson-600);
     --status-danger-dark: var(--palette-crimson-400);
@@ -105,6 +107,7 @@
     --status-success: var(--status-success-light);
     --status-success-soft: var(--status-success-soft-light);
     --status-warning: var(--status-warning-light);
+    --status-warning-soft: var(--status-warning-soft-light);
     --status-danger: var(--status-danger-light);
     --status-danger-soft: var(--status-danger-soft-light);
     --status-info: var(--status-info-light);
@@ -135,6 +138,7 @@
       --status-success: var(--status-success-dark);
       --status-success-soft: var(--status-success-soft-dark);
       --status-warning: var(--status-warning-dark);
+      --status-warning-soft: var(--status-warning-soft-dark);
       --status-danger: var(--status-danger-dark);
       --status-danger-soft: var(--status-danger-soft-dark);
       --status-info: var(--status-info-dark);
@@ -169,6 +173,7 @@
       --status-success: light-dark(var(--status-success-light), var(--status-success-dark));
       --status-success-soft: light-dark(var(--status-success-soft-light), var(--status-success-soft-dark));
       --status-warning: light-dark(var(--status-warning-light), var(--status-warning-dark));
+      --status-warning-soft: light-dark(var(--status-warning-soft-light), var(--status-warning-soft-dark));
       --status-danger: light-dark(var(--status-danger-light), var(--status-danger-dark));
       --status-danger-soft: light-dark(var(--status-danger-soft-light), var(--status-danger-soft-dark));
       --status-info: light-dark(var(--status-info-light), var(--status-info-dark));

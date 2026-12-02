@@ -76,9 +76,9 @@
     color: var(--text-secondary);
     cursor: pointer;
     transition:
-      background var(--dur-fast) var(--ease-out),
-      color var(--dur-fast) var(--ease-out),
-      border-color var(--dur-fast) var(--ease-out);
+      background var(--duration-fast) var(--ease-standard),
+      color var(--duration-fast) var(--ease-standard),
+      border-color var(--duration-fast) var(--ease-standard);
   }
 
   .iconActionBtn:hover:not(:disabled) {
@@ -238,7 +238,7 @@
     background: rgba(9, 9, 11, 0.84);
     color: #f4f4f5;
     cursor: pointer;
-    transition: background var(--dur-fast) var(--ease-out);
+    transition: background var(--duration-fast) var(--ease-standard);
   }
 
   .overlayIconBtn:hover {

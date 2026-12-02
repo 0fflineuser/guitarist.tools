@@ -104,7 +104,7 @@
     font-family: var(--font-mono);
     font-size: var(--text-2xs);
     cursor: pointer;
-    transition: background var(--dur-fast) var(--ease-out);
+    transition: background var(--duration-fast) var(--ease-standard);
   }
 
   .nudgeBtn:hover:not(:disabled) {

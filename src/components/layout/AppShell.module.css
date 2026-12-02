@@ -196,8 +196,8 @@
   }
 
   .mainFluid {
-    padding-block: var(--space-4) var(--space-8);
-    padding-inline: clamp(var(--space-4), 1.8vw, var(--space-6));
+    padding-block: var(--space-5) var(--space-10);
+    padding-inline: clamp(var(--space-4), 3vw, var(--space-8));
   }
 
   .container {

@@ -1,7 +1,7 @@
 import { useMemo } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { getPracticeStreak, getWeeklyMinutes } from '../domain/progress';
-import { getRoutinePlayStats, getWorkoutExactDurationMin } from '../domain/routineStats';
+import { formatLoggedDuration, getRoutinePlayStats, getWorkoutExactDurationMin } from '../domain/routineStats';
 import {
   formatWidgetSummary,
   getWidgetBadgeLabel,
@@ -36,6 +36,7 @@ export default function TodayPage() {
     <div className={styles.page}>
       <header className={styles.header}>
         <div>
+          <span className={styles.kicker}>Daily Focus &amp; Active Routine</span>
           <h1 className={styles.title}>Daily Practice</h1>
         </div>
 
@@ -60,7 +61,7 @@ export default function TodayPage() {
         </div>
         <div className={styles.statCell}>
           <span className={styles.statLabel}>Last 7 Days</span>
-          <span className={`${styles.statValue} mono-tabular`}>{weeklyMin} min</span>
+          <span className={`${styles.statValue} mono-tabular`}>{formatLoggedDuration(weeklyMin * 60)}</span>
         </div>
       </section>
 
@@ -197,7 +198,7 @@ export default function TodayPage() {
                   <div className={styles.heroActions}>
                     {!isActiveToday && (
                       <Button
-                        variant={todayWorkout ? 'secondary' : 'primary'}
+                        variant="secondary"
                         size="sm"
                         icon="today"
                         onClick={() => setActiveTodayWorkout(routine.id)}

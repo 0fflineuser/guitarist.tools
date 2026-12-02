@@ -523,8 +523,7 @@ export default function TabBuilderPage() {
           <span className={styles.kicker}>Local Tab Library · Compose, Upload &amp; Edit</span>
           <h1 className={styles.title}>Tabs</h1>
           <p className={styles.subtitle}>
-            Upload PDF or ASCII tabs, compose multi-measure tablature with hammer-ons, pull-offs, bends, palm mutes, and NAM playback.
-            Organize tabs in nested directories—drag to move or right-click to rename and delete.
+            Upload PDF, Guitar Pro (.gp), MusicXML, or ASCII tabs, compose multi-measure tablature with Guitar Pro-style shortcuts and NAM playback, and organize tabs in nested folders.
           </p>
         </div>
 
