@@ -115,7 +115,7 @@ const ROUTE_TITLES: ReadonlyArray<{ match: (path: string) => boolean; title: str
 ];
 
 export function AppShell({ children }: { children: ReactNode }) {
-  const { engineBadgeLabel, isDesktopApp } = getRuntimeCapabilities();
+  const { isDesktopApp } = getRuntimeCapabilities();
   const location = useLocation();
   const navigate = useNavigate();
   const { hasDirtyGuard, guardAction } = useNavigationGuard();
@@ -220,11 +220,6 @@ export function AppShell({ children }: { children: ReactNode }) {
             </div>
           ))}
         </nav>
-
-        <div className={styles.sidebarFooter}>
-          <span className={styles.statusDot} aria-hidden="true" />
-          <span className="mono-tabular">{engineBadgeLabel}</span>
-        </div>
       </aside>
 
       <div className={styles.contentColumn}>

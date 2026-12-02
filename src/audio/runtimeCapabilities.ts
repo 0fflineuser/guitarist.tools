@@ -13,8 +13,6 @@ export interface RuntimeCapabilities {
   readonly isTrackExtractionAvailable: boolean;
   /** Concise short label for audio connection buttons ("Interface" vs "Mic"). */
   readonly inputShortLabel: string;
-  /** Studio footer badge label describing the active audio engine. */
-  readonly engineBadgeLabel: string;
 }
 
 /**
@@ -29,6 +27,5 @@ export function getRuntimeCapabilities(isDesktopOverride?: boolean): RuntimeCapa
     isTabUploadAvailable: true,
     isTrackExtractionAvailable: isDesktopApp,
     inputShortLabel: isDesktopApp ? 'Interface' : 'Mic',
-    engineBadgeLabel: isDesktopApp ? 'Native Audio · 48 kHz' : 'Web Audio · 48 kHz DI',
   };
 }

@@ -198,26 +198,6 @@
     flex-shrink: 0;
   }
 
-  .sidebarFooter {
-    display: flex;
-    align-items: center;
-    gap: var(--space-2);
-    padding: 0.35rem var(--space-2);
-    border-radius: var(--radius-sm);
-    border: 1px solid var(--border-subtle);
-    background: var(--surface-panel);
-    font-size: 0.6875rem;
-    color: var(--text-muted);
-  }
-
-  .statusDot {
-    inline-size: 0.38rem;
-    block-size: 0.38rem;
-    border-radius: var(--radius-full);
-    background: var(--status-success);
-    flex-shrink: 0;
-  }
-
   .contentColumn {
     flex: 1;
     min-inline-size: 0;

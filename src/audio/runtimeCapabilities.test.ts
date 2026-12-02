@@ -9,7 +9,6 @@ describe('runtimeCapabilities (Desktop Tauri+Rust vs Web fallback)', () => {
     expect(caps.isTabUploadAvailable).toBe(true);
     expect(caps.isTrackExtractionAvailable).toBe(true);
     expect(caps.inputShortLabel).toBe('Interface');
-    expect(caps.engineBadgeLabel).toContain('Native Audio');
   });
 
   it('falls back to Web Audio getUserMedia and disables Desktop-only features in Web mode', () => {
@@ -19,7 +18,6 @@ describe('runtimeCapabilities (Desktop Tauri+Rust vs Web fallback)', () => {
     expect(caps.isTabUploadAvailable).toBe(true);
     expect(caps.isTrackExtractionAvailable).toBe(false);
     expect(caps.inputShortLabel).toBe('Mic');
-    expect(caps.engineBadgeLabel).toContain('Web Audio');
   });
 
   it('defaults to Web mode when __TAURI_INTERNALS__ is absent', () => {
