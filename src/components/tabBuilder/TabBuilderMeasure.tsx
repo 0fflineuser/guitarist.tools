@@ -249,13 +249,11 @@ export const TabBuilderMeasure = memo(function TabBuilderMeasure({
         .join(' ')}
       onContextMenu={(e) => {
         e.preventDefault();
-      }}
-      onPointerUp={(e) => {
-        if (e.button === 2 || e.ctrlKey) {
-          e.preventDefault();
-          e.stopPropagation();
-          onBarContextMenu(bar.index, e.clientX, e.clientY);
-        }
+        e.stopPropagation();
+        const rect = e.currentTarget.getBoundingClientRect();
+        const x = e.clientX === 0 && e.clientY === 0 ? rect.left + rect.width / 2 : e.clientX;
+        const y = e.clientX === 0 && e.clientY === 0 ? rect.top + 24 : e.clientY;
+        window.requestAnimationFrame(() => onBarContextMenu(bar.index, x, y));
       }}
     >
       <div className={styles.measureMetaRow}>

@@ -120,6 +120,8 @@ export default function SettingsPage() {
               type="file"
               accept="application/json"
               className="sr-only"
+              tabIndex={-1}
+              aria-label="Import backup JSON file"
               onChange={(e) => {
                 void handleImportFile(e.target.files?.[0]);
                 e.target.value = '';

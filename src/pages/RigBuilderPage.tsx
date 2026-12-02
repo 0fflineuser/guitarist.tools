@@ -20,8 +20,15 @@ export default function RigBuilderPage() {
   }>({ state: 'idle' });
 
   const activeSavedRig = data.savedRigs.find((r) => r.id === data.activeRigId) ?? data.savedRigs[0] ?? null;
+  const activeSavedRigId = activeSavedRig?.id ?? null;
+  const [trackedRigId, setTrackedRigId] = useState<string | null>(activeSavedRigId);
   const [rigNameDraft, setRigNameDraft] = useState(activeSavedRig?.name ?? 'My Custom Rig');
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
+
+  if (trackedRigId !== activeSavedRigId) {
+    setTrackedRigId(activeSavedRigId);
+    setRigNameDraft(activeSavedRig?.name ?? 'My Custom Rig');
+  }
 
   useEffect(() => {
     const engine = new TabPlaybackEngine();
@@ -71,9 +78,17 @@ export default function RigBuilderPage() {
 
   const handleSaveAsNew = () => {
     const baseName = rigNameDraft.trim() || 'Custom Rig';
-    const uniqueName = data.savedRigs.some((r) => r.name.toLowerCase() === baseName.toLowerCase())
-      ? `${baseName} Copy`
-      : baseName;
+    const existingNames = new Set(data.savedRigs.map((r) => r.name.trim().toLowerCase()));
+    let uniqueName = baseName;
+    if (existingNames.has(uniqueName.toLowerCase())) {
+      const copyBase = baseName.replace(/\s+Copy(\s+\d+)?$/i, '');
+      uniqueName = `${copyBase} Copy`;
+      let suffix = 2;
+      while (existingNames.has(uniqueName.toLowerCase())) {
+        uniqueName = `${copyBase} Copy ${suffix}`;
+        suffix += 1;
+      }
+    }
     const next: SavedRigPreset = {
       id: `rig-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
       name: uniqueName,
@@ -171,6 +186,12 @@ export default function RigBuilderPage() {
                 value={rigNameDraft}
                 placeholder="e.g. Thrash Rhythm 5150, Texas Blues…"
                 onChange={(e) => setRigNameDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    handleSaveCurrent();
+                  }
+                }}
               />
             </label>
           </div>

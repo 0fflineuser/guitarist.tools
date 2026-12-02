@@ -330,7 +330,11 @@ export default function SessionPage() {
   const [startedAtMs] = useState<number>(() => Date.now());
   const [finishedSummary, setFinishedSummary] = useState<{ elapsedMin: number; completedCount: number } | null>(null);
 
-  const activeBlock = workout?.blocks[stepIndex] ?? workout?.blocks[0] ?? null;
+  const safeStepIndex =
+    workout && workout.blocks.length > 0
+      ? Math.max(0, Math.min(workout.blocks.length - 1, stepIndex))
+      : 0;
+  const activeBlock = workout?.blocks[safeStepIndex] ?? null;
 
   if (!workout || !activeBlock) {
     return (
@@ -351,8 +355,8 @@ export default function SessionPage() {
     nextDone.add(activeBlock.id);
     setCompletedIds(nextDone);
 
-    if (stepIndex < workout.blocks.length - 1) {
-      setStepIndex(stepIndex + 1);
+    if (safeStepIndex < workout.blocks.length - 1) {
+      setStepIndex(safeStepIndex + 1);
       return;
     }
 
@@ -421,12 +425,13 @@ export default function SessionPage() {
 
       <nav className={styles.stepStrip} aria-label="Workout exercises">
         {workout.blocks.map((blk, idx) => {
-          const isCurrent = idx === stepIndex;
+          const isCurrent = idx === safeStepIndex;
           const isDone = completedIds.has(blk.id);
           return (
             <button
               key={blk.id}
               type="button"
+              aria-current={isCurrent ? 'step' : undefined}
               className={`${styles.stepPill} ${isCurrent ? styles.stepCurrent : ''} ${isDone ? styles.stepDone : ''}`}
               onClick={() => setStepIndex(idx)}
             >
@@ -439,7 +444,7 @@ export default function SessionPage() {
       <ActiveBlockRunner
         key={activeBlock.id}
         block={activeBlock}
-        isLastStep={stepIndex >= workout.blocks.length - 1}
+        isLastStep={safeStepIndex >= workout.blocks.length - 1}
         onComplete={handleCompleteAndNext}
       />
     </div>

@@ -75,9 +75,16 @@ export default function WorkoutsPage() {
   }, [extractedJobs, tabCandidates]);
 
   const requestedId = searchParams.get('id');
+  const [trackedRequestedId, setTrackedRequestedId] = useState<string | null>(requestedId);
   const [selectedId, setSelectedId] = useState<string>(
     () => requestedId || data.activeTodayWorkoutId || data.customWorkouts[0]?.id || '',
   );
+  if (trackedRequestedId !== requestedId) {
+    setTrackedRequestedId(requestedId);
+    if (requestedId) {
+      setSelectedId(requestedId);
+    }
+  }
   const [editingBlock, setEditingBlock] = useState<WorkoutBlock | null>(null);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
   const [liveAnnouncement, setLiveAnnouncement] = useState('');
@@ -95,7 +102,11 @@ export default function WorkoutsPage() {
 
   // Honor /workouts?new=1 from Today by immediately creating a fresh routine on canvas
   useEffect(() => {
-    if (searchParams.get('new') !== '1' || handledNewParamRef.current) return;
+    if (searchParams.get('new') !== '1') {
+      handledNewParamRef.current = false;
+      return;
+    }
+    if (handledNewParamRef.current) return;
     handledNewParamRef.current = true;
     const nextParams = new URLSearchParams(searchParams);
     nextParams.delete('new');
@@ -268,6 +279,11 @@ export default function WorkoutsPage() {
                       className={styles.titleInput}
                       value={selectedWorkout.name}
                       onChange={(e) => persistDraft({ ...selectedWorkout, name: e.target.value })}
+                      onBlur={() => {
+                        if (!selectedWorkout.name.trim()) {
+                          persistDraft({ ...selectedWorkout, name: 'Untitled Routine' });
+                        }
+                      }}
                     />
                     <span className={`material-symbols-outlined ${styles.titleEditIcon}`} aria-hidden="true">
                       edit

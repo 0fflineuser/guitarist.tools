@@ -180,6 +180,7 @@ export function BarContextMenu({
       >
         <div
           ref={groupRef}
+          role="menu"
           className={styles.barContextMenuGroup}
           aria-label={`Actions for Bar ${barNumber}`}
           {...({ focusgroup: 'menu nomemory' } as Record<string, string>)}
@@ -188,6 +189,7 @@ export function BarContextMenu({
 
           <button
             type="button"
+            role="menuitem"
             className={styles.barContextItem}
             onPointerMove={(e) => e.currentTarget.focus({ preventScroll: true })}
             onClick={() => runAction(onInsertAfter)}
@@ -200,6 +202,7 @@ export function BarContextMenu({
 
           <button
             type="button"
+            role="menuitem"
             className={styles.barContextItem}
             onPointerMove={(e) => e.currentTarget.focus({ preventScroll: true })}
             onClick={() => runAction(onDuplicate)}
@@ -212,6 +215,7 @@ export function BarContextMenu({
 
           <button
             type="button"
+            role="menuitem"
             className={styles.barContextItem}
             onPointerMove={(e) => e.currentTarget.focus({ preventScroll: true })}
             onClick={() => runAction(onCopy)}
@@ -224,6 +228,7 @@ export function BarContextMenu({
 
           <button
             type="button"
+            role="menuitem"
             className={styles.barContextItem}
             disabled={!canPaste}
             onPointerMove={(e) => !e.currentTarget.disabled && e.currentTarget.focus({ preventScroll: true })}
@@ -237,6 +242,7 @@ export function BarContextMenu({
 
           <button
             type="button"
+            role="menuitem"
             className={styles.barContextItem}
             disabled={!canPaste}
             onPointerMove={(e) => !e.currentTarget.disabled && e.currentTarget.focus({ preventScroll: true })}
@@ -252,6 +258,7 @@ export function BarContextMenu({
 
           <button
             type="button"
+            role="menuitem"
             className={styles.barContextItem}
             onPointerMove={(e) => e.currentTarget.focus({ preventScroll: true })}
             onClick={() => runAction(onLoopBar)}
@@ -264,6 +271,7 @@ export function BarContextMenu({
 
           <button
             type="button"
+            role="menuitem"
             className={styles.barContextItem}
             onPointerMove={(e) => e.currentTarget.focus({ preventScroll: true })}
             onClick={() => runAction(onToggleRepeatStart)}
@@ -276,6 +284,7 @@ export function BarContextMenu({
 
           <button
             type="button"
+            role="menuitem"
             className={styles.barContextItem}
             onPointerMove={(e) => e.currentTarget.focus({ preventScroll: true })}
             onClick={() => runAction(onToggleRepeatEnd)}
@@ -288,6 +297,7 @@ export function BarContextMenu({
 
           <button
             type="button"
+            role="menuitem"
             className={styles.barContextItem}
             onPointerMove={(e) => e.currentTarget.focus({ preventScroll: true })}
             onClick={() => runAction(onCycleVolta)}
@@ -300,6 +310,7 @@ export function BarContextMenu({
 
           <button
             type="button"
+            role="menuitem"
             className={styles.barContextItem}
             onPointerMove={(e) => e.currentTarget.focus({ preventScroll: true })}
             onClick={() => runAction(onEditLabel)}
@@ -312,6 +323,7 @@ export function BarContextMenu({
 
           <button
             type="button"
+            role="menuitem"
             className={styles.barContextItem}
             onPointerMove={(e) => e.currentTarget.focus({ preventScroll: true })}
             onClick={() => runAction(onEditTempo)}
@@ -326,6 +338,7 @@ export function BarContextMenu({
 
           <button
             type="button"
+            role="menuitem"
             className={`${styles.barContextItem} ${styles.barContextDanger}`}
             disabled={!canDelete}
             onPointerMove={(e) => !e.currentTarget.disabled && e.currentTarget.focus({ preventScroll: true })}

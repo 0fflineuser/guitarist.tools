@@ -5,7 +5,6 @@ import {
   useState,
   type DragEvent,
   type MouseEvent,
-  type PointerEvent as ReactPointerEvent,
 } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import {
@@ -102,9 +101,12 @@ export default function TabBuilderPage() {
 
   const handleSaveDraft = useCallback(() => {
     if (!workingTab || !isDirty) return;
-    upsertTab(workingTab);
-    setDraftState({ tabId: workingTab.id, doc: workingTab, dirty: false });
-    showAppToast({ tone: 'info', message: `Saved "${workingTab.title || 'Untitled Tab'}".` });
+    const normalizedTitle = workingTab.title.trim() || 'Untitled Riff';
+    const normalizedDoc =
+      normalizedTitle === workingTab.title ? workingTab : { ...workingTab, title: normalizedTitle };
+    upsertTab(normalizedDoc);
+    setDraftState({ tabId: normalizedDoc.id, doc: normalizedDoc, dirty: false });
+    showAppToast({ tone: 'info', message: `Saved "${normalizedTitle}".` });
   }, [isDirty, upsertTab, workingTab]);
 
   const handleDiscardDraft = useCallback(() => {
@@ -223,19 +225,10 @@ export default function TabBuilderPage() {
   const handleItemContextMenu = (target: DriveContextTarget, e: MouseEvent) => {
     e.preventDefault();
     e.stopPropagation();
-    // Keyboard ContextMenu / Shift+F10 fires contextmenu at (0, 0) without pointerup
-    if (e.clientX === 0 && e.clientY === 0) {
-      const rect = e.currentTarget.getBoundingClientRect();
-      openContextMenuAtCoords(target, rect.left + rect.width / 2, rect.top + rect.height / 2);
-    }
-  };
-
-  // Open native popover="auto" on pointerup (button 2 / Ctrl+click) so pointer release never light-dismisses it
-  const handleItemPointerUp = (target: DriveContextTarget, e: ReactPointerEvent) => {
-    if (!(e.button === 2 || (e.button === 0 && e.ctrlKey))) return;
-    e.preventDefault();
-    e.stopPropagation();
-    openContextMenuAtCoords(target, e.clientX, e.clientY);
+    const rect = e.currentTarget.getBoundingClientRect();
+    const x = e.clientX === 0 && e.clientY === 0 ? rect.left + rect.width / 2 : e.clientX;
+    const y = e.clientX === 0 && e.clientY === 0 ? rect.top + rect.height / 2 : e.clientY;
+    window.requestAnimationFrame(() => openContextMenuAtCoords(target, x, y));
   };
 
   const handleContextRename = (target: DriveContextTarget) => {
@@ -652,7 +645,6 @@ export default function TabBuilderPage() {
                       onDragLeave={() => setDropZoneKey((prev) => (prev === cardKey ? null : prev))}
                       onDrop={(e) => handleDropOnFolder(folder.id, e)}
                       onContextMenu={(e) => handleItemContextMenu({ kind: 'folder', item: folder }, e)}
-                      onPointerUp={(e) => handleItemPointerUp({ kind: 'folder', item: folder }, e)}
                     >
                       <button
                         type="button"
@@ -726,7 +718,6 @@ export default function TabBuilderPage() {
                       onDragStart={(e) => handleDragStartItem({ kind: 'tab', id: doc.id }, e)}
                       onDragEnd={handleDragEndItem}
                       onContextMenu={(e) => handleItemContextMenu({ kind: 'tab', item: doc }, e)}
-                      onPointerUp={(e) => handleItemPointerUp({ kind: 'tab', item: doc }, e)}
                     >
                       <Card className={styles.tabCard}>
                         <div className={styles.tabCardTop}>

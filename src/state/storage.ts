@@ -23,6 +23,8 @@ export function createInitialPracticeData(): PracticeData {
     };
   }
 
+  const defaultWorkouts = createDefaultCustomWorkouts();
+
   return {
     version: 2,
     activeStageId: 'stage-1',
@@ -35,7 +37,8 @@ export function createInitialPracticeData(): PracticeData {
     lastBpmByExercise: {},
     bpmLogs: [],
     sessions: [],
-    customWorkouts: createDefaultCustomWorkouts(),
+    customWorkouts: defaultWorkouts,
+    activeTodayWorkoutId: defaultWorkouts[0]?.id,
     tabSongs: [],
     pedalboard: createDefaultPedalboard(),
     savedRigs: createDefaultSavedRigs(),
