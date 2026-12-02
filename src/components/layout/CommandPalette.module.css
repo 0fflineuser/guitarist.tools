@@ -1,0 +1,116 @@
+@layer components {
+  .searchWrap {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    padding: 0.45rem var(--space-3);
+    border-radius: var(--radius-md);
+    border: 1px solid var(--border-strong);
+    background: var(--surface-sunken);
+    margin-block-end: var(--space-3);
+  }
+
+  .searchWrap :global(.material-symbols-outlined) {
+    font-size: 1.05rem;
+    color: var(--text-muted);
+    flex-shrink: 0;
+  }
+
+  .searchInput {
+    flex: 1;
+    min-inline-size: 0;
+    border: none;
+    background: transparent;
+    color: var(--text-primary);
+    font-size: var(--text-sm);
+    padding: 0;
+    min-block-size: 1.5rem;
+  }
+
+  .searchInput:focus {
+    outline: none;
+    box-shadow: none;
+  }
+
+  .list {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    max-block-size: 20rem;
+    overflow-y: auto;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .itemBtn {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-3);
+    padding: 0.5rem var(--space-3);
+    border-radius: var(--radius-sm);
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--text-primary);
+    text-align: start;
+    font-size: var(--text-sm);
+    transition: background-color var(--duration-fast) var(--ease-standard),
+      border-color var(--duration-fast) var(--ease-standard);
+  }
+
+  .itemBtn:hover,
+  .itemActive {
+    background: var(--accent-soft);
+    border-color: color-mix(in oklab, var(--accent-primary) 30%, transparent);
+  }
+
+  .itemLeft {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    min-inline-size: 0;
+  }
+
+  .itemLeft :global(.material-symbols-outlined) {
+    font-size: 1rem;
+    color: var(--accent-primary);
+    flex-shrink: 0;
+  }
+
+  .itemGroup {
+    font-family: var(--font-mono);
+    font-size: 0.68rem;
+    color: var(--text-muted);
+    flex-shrink: 0;
+  }
+
+  .empty {
+    padding: var(--space-5);
+    text-align: center;
+    color: var(--text-muted);
+    font-size: var(--text-sm);
+  }
+
+  .hintRow {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-3);
+    width: 100%;
+    font-size: 0.72rem;
+    color: var(--text-muted);
+  }
+
+  .hintRow kbd {
+    display: inline-block;
+    padding: 0.08rem 0.3rem;
+    border-radius: var(--radius-xs);
+    border: 1px solid var(--border-strong);
+    background: var(--surface-elevated);
+    font-family: var(--font-mono);
+    font-size: 0.66rem;
+    color: var(--text-primary);
+  }
+}

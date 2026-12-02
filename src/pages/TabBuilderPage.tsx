@@ -362,6 +362,7 @@ export default function TabBuilderPage() {
       <div className={styles.page}>
         <header className={styles.editorHeader}>
           <div className={styles.editorHeaderLeft}>
+            <h1 className="sr-only">{workingTab.title.trim() || 'Untitled Riff'} — Tab Editor</h1>
             <Button
               variant="secondary"
               size="sm"

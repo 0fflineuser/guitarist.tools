@@ -140,6 +140,7 @@ export function NamAmpPanel({ board, engineStatus, onChangeBoard }: NamAmpPanelP
             accept=".nam,application/json"
             className="sr-only"
             tabIndex={-1}
+            aria-label="Load custom NAM amp model file"
             onChange={(e) => {
               void handleUploadNam(e.target.files?.[0] ?? null);
               e.target.value = '';
@@ -325,6 +326,7 @@ export function NamAmpPanel({ board, engineStatus, onChangeBoard }: NamAmpPanelP
             accept=".wav,audio/wav"
             className="sr-only"
             tabIndex={-1}
+            aria-label="Load custom speaker cabinet IR WAV file"
             onChange={(e) => {
               void handleUploadIr(e.target.files?.[0] ?? null);
               e.target.value = '';

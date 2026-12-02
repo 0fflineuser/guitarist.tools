@@ -304,7 +304,7 @@ export function CagedStepper({
               ? `CAGED Shape Drill · ${completed.size}/${shapes.length} done · Play highlighted box (Frets ${primaryWindow[0]}–${primaryWindow[1]})`
               : `Scale Heatmap · Free Play · ${heatmapScope === 'ALL' ? 'Full Neck' : `${heatmapScope} Shape (Frets ${activeFretWindow?.[0] ?? 0}–${activeFretWindow?.[1] ?? 4})`}`}
           </div>
-          <h3 className={styles.scaleHeading}>
+          <h2 className={styles.scaleHeading}>
             {formatScaleTitle(keyIndex, scaleType)} —{' '}
             <span className={styles.shapeAccent}>
               {drillMode === 'shapes'
@@ -313,7 +313,7 @@ export function CagedStepper({
                   ? 'Full Neck Heatmap'
                   : `${heatmapScope} Shape Heatmap`}
             </span>
-          </h3>
+          </h2>
         </div>
 
         <div className={styles.topRightControls}>

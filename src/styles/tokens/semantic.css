@@ -38,8 +38,8 @@
     --text-primary-dark: var(--palette-ink-50);
     --text-secondary-light: var(--palette-ink-600);
     --text-secondary-dark: var(--palette-ink-400);
-    --text-muted-light: var(--palette-ink-500);
-    --text-muted-dark: #787885;
+    --text-muted-light: #5b5b66;
+    --text-muted-dark: #8c8c9c;
 
     /* Vercel Geist Monochrome Primary Action Polarity (high-craft, zero screaming yellow slabs) */
     --btn-primary-bg-light: #171717;
@@ -74,7 +74,7 @@
     --status-danger-soft-light: rgba(220, 38, 38, 0.09);
     --status-danger-soft-dark: rgba(248, 113, 113, 0.12);
 
-    --status-info-light: var(--palette-sky-600);
+    --status-info-light: #0369a1;
     --status-info-dark: var(--palette-sky-400);
     --status-info-soft-light: rgba(2, 132, 199, 0.1);
     --status-info-soft-dark: rgba(56, 189, 248, 0.12);

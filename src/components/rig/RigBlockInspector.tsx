@@ -53,11 +53,11 @@ export function RigBlockInspector({
               aria-hidden="true"
             />
             <div>
-              <h3 className={styles.inspectorTitle}>
+              <h2 className={styles.inspectorTitle}>
                 {isAmp
                   ? `${ampSpec.brand} ${ampSpec.model} — Neural Amp Modeler`
                   : 'Speaker Cabinet Impulse Response (IR)'}
-              </h3>
+              </h2>
               <p className={styles.inspectorDesc}>
                 {isAmp
                   ? 'Select a bundled TONE3000 .nam amp capture, import custom .nam files, and shape gain, gate, EQ, and pickup voicing.'
@@ -101,9 +101,9 @@ export function RigBlockInspector({
             aria-hidden="true"
           />
           <div>
-            <h3 className={styles.inspectorTitle}>
+            <h2 className={styles.inspectorTitle}>
               {spec.brand} {spec.title} ({spec.modelCode})
-            </h3>
+            </h2>
             <p className={styles.inspectorDesc}>{catalog.description}</p>
           </div>
         </div>

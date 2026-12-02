@@ -1,8 +1,11 @@
-import { useEffect, useId, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
+import { useEffect, useId, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
 import { NavLink, useLocation, useNavigate } from 'react-router-dom';
 import { getRuntimeCapabilities } from '../../audio/runtimeCapabilities';
+import { formatTuningShortName } from '../../domain/tuning';
 import { useNavigationGuard } from '../../state/navigationGuard';
+import { usePractice } from '../../state/store';
 import { AppToastHost } from '../ui/AppToastHost';
+import { CommandPalette } from './CommandPalette';
 import styles from './AppShell.module.css';
 
 function BrandLogoMark({ size }: { size: number }) {
@@ -91,15 +94,49 @@ const NAV_GROUPS: readonly NavGroup[] = [
 
 const MOBILE_TABS: readonly NavItem[] = [...NAV_GROUPS[0]!.items];
 
+const ROUTE_TITLES: ReadonlyArray<{ match: (path: string) => boolean; title: string }> = [
+  { match: (p) => p === '/', title: 'Daily Practice · guitarist.tools' },
+  { match: (p) => p.startsWith('/exercises'), title: 'Exercises · guitarist.tools' },
+  { match: (p) => p.startsWith('/workouts'), title: 'Routine Builder · guitarist.tools' },
+  { match: (p) => p.startsWith('/session'), title: 'Practice Session · guitarist.tools' },
+  { match: (p) => p.startsWith('/tabs'), title: 'Tabs · guitarist.tools' },
+  { match: (p) => p.startsWith('/statistics'), title: 'Statistics · guitarist.tools' },
+  { match: (p) => p.startsWith('/rig-builder'), title: 'Rig Builder · guitarist.tools' },
+  { match: (p) => p.startsWith('/track-extraction'), title: 'Songs Studio · guitarist.tools' },
+  { match: (p) => p.startsWith('/tools'), title: 'Studio Tools · guitarist.tools' },
+  { match: (p) => p.startsWith('/settings'), title: 'Settings · guitarist.tools' },
+];
+
 export function AppShell({ children }: { children: ReactNode }) {
   const { engineBadgeLabel, isDesktopApp } = getRuntimeCapabilities();
+  const { data } = usePractice();
   const location = useLocation();
   const navigate = useNavigate();
   const { hasDirtyGuard, guardAction } = useNavigationGuard();
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const tuningShortLabel = formatTuningShortName(data.guitarTuning);
   const isFullWidthStudio =
     location.pathname === '/track-extraction' ||
     location.pathname.startsWith('/session/') ||
     location.pathname.startsWith('/tabs');
+
+  // Keep document.title synchronized with the active SPA route (WCAG 2.4.2)
+  useEffect(() => {
+    const entry = ROUTE_TITLES.find((r) => r.match(location.pathname));
+    document.title = entry ? entry.title : 'guitarist.tools — Studio Precision Practice';
+  }, [location.pathname]);
+
+  // Global Cmd/Ctrl+K shortcut for Quick Command Palette
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
+        event.preventDefault();
+        setPaletteOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
 
   const handleGuardedNavClick = (event: ReactMouseEvent<HTMLAnchorElement>, targetTo: string) => {
     if (!hasDirtyGuard) return;
@@ -129,18 +166,31 @@ export function AppShell({ children }: { children: ReactNode }) {
         Skip to content
       </a>
 
-      <aside className={styles.sidebar} aria-label="Primary navigation">
+      <aside className={styles.sidebar}>
         <div className={styles.brand}>
           <span className={styles.brandMark} aria-hidden="true">
             <BrandLogoMark size={30} />
           </span>
           <div className={styles.brandCopy}>
             <div className={styles.brandName}>guitarist.tools</div>
-            <div className={styles.brandSub}>Std E · 440 Hz</div>
+            <div className={styles.brandSub}>{tuningShortLabel} · 440 Hz</div>
           </div>
         </div>
 
-        <nav className={styles.sideNav}>
+        <button
+          type="button"
+          className={styles.quickJumpBtn}
+          onClick={() => setPaletteOpen(true)}
+          aria-label="Open Quick Command Palette (Cmd+K)"
+        >
+          <span className="material-symbols-outlined" aria-hidden="true">
+            search
+          </span>
+          <span className={styles.quickJumpLabel}>Quick jump…</span>
+          <kbd className={styles.quickJumpKbd}>⌘K</kbd>
+        </button>
+
+        <nav className={styles.sideNav} aria-label="Primary">
           {NAV_GROUPS.map((group) => (
             <div key={group.label} className={styles.navGroup}>
               <div className={styles.navGroupLabel}>{group.label}</div>
@@ -230,7 +280,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         </main>
       </div>
 
-      <nav className={styles.mobileBar} aria-label="Primary navigation">
+      <nav className={styles.mobileBar} aria-label="Mobile">
         {MOBILE_TABS.map((item) => (
           <NavLink
             key={item.to}
@@ -248,6 +298,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           </NavLink>
         ))}
       </nav>
+      {paletteOpen && <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} />}
       <AppToastHost />
     </div>
   );

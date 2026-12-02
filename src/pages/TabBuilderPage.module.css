@@ -171,7 +171,7 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    inline-size: 1.35rem;
+    inline-size: 1.5rem;
     min-block-size: 1.75rem;
     padding: 0;
     color: var(--text-muted);

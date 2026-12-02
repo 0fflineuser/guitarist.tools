@@ -716,6 +716,8 @@
   }
 
   .ampPowerSwitch {
+    min-inline-size: 1.65rem;
+    min-block-size: 1.5rem;
     padding: 0.14rem 0.34rem;
     border-radius: 2px;
     border: 1px solid rgb(0 0 0 / 0.55);

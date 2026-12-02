@@ -88,6 +88,50 @@
     color: var(--text-muted);
   }
 
+  .quickJumpBtn {
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+    inline-size: 100%;
+    min-block-size: 1.85rem;
+    padding: 0.28rem var(--space-2);
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-subtle);
+    background: var(--surface-panel);
+    color: var(--text-muted);
+    font-size: var(--text-xs);
+    text-align: start;
+    transition: border-color var(--duration-fast) var(--ease-standard),
+      color var(--duration-fast) var(--ease-standard),
+      background-color var(--duration-fast) var(--ease-standard);
+  }
+
+  .quickJumpBtn:hover {
+    border-color: var(--border-strong);
+    color: var(--text-primary);
+    background: var(--surface-elevated);
+  }
+
+  .quickJumpBtn :global(.material-symbols-outlined) {
+    font-size: 0.92rem;
+    opacity: 0.85;
+  }
+
+  .quickJumpLabel {
+    flex: 1;
+    min-inline-size: 0;
+  }
+
+  .quickJumpKbd {
+    font-family: var(--font-mono);
+    font-size: 0.62rem;
+    padding: 0.06rem 0.28rem;
+    border-radius: var(--radius-xs);
+    border: 1px solid var(--border-subtle);
+    background: var(--surface-sunken);
+    color: var(--text-secondary);
+  }
+
   .navGroupList {
     display: flex;
     flex-direction: column;
