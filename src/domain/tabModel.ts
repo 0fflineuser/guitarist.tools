@@ -15,6 +15,8 @@ export interface TabNote {
   /** True when this note is a tied sustain continuation (printed in parentheses like `(7)` — held, not re-plucked). */
   tied?: boolean;
   technique?: 'h' | 'p' | 'b' | 's' | 'v' | 'pm';
+  /** Optional bend pitch amount in semitones (1 = ½ step, 2 = full/1 step [default], 3 = 1½, 4 = 2). */
+  bendSemitones?: number;
 }
 
 export interface TabColumn {
@@ -105,6 +107,7 @@ export interface StructuredBarNoteInput {
   d?: number; // optional duration in steps (1=16th on 16-step bar, 2=8th, 4=quarter, etc.)
   tie?: boolean; // true when this note is a tied sustain continuation printed in parentheses e.g. (7)
   k?: string; // optional technique: h, p, b, s, v, pm
+  bend?: number; // optional bend pitch in semitones (1=half, 2=full, 3=1.5, 4=2)
 }
 
 export interface StructuredBarInput {
@@ -128,7 +131,7 @@ function normalizeTechnique(k?: string): TabNote['technique'] | undefined {
 
 function resolveStepsPerBar(rawSteps: unknown, maxStep: number, beats: number): number {
   const numSteps = typeof rawSteps === 'number' && Number.isFinite(rawSteps) ? Math.round(rawSteps) : 0;
-  if (numSteps >= 4 && numSteps <= 48 && numSteps > maxStep) return numSteps;
+  if (numSteps >= 4 && numSteps <= 64 && numSteps > maxStep) return numSteps;
   const defaultEighths = Math.max(4, Math.round(beats * 2));
   const defaultSixteenths = Math.max(8, Math.round(beats * 4));
   return maxStep >= defaultEighths ? Math.max(defaultSixteenths, maxStep + 1) : defaultEighths;
@@ -200,6 +203,9 @@ export function structuredBarsToTabBars(
           ...(rawDur !== undefined ? { durationSteps: rawDur } : {}),
           ...(isTied ? { tied: true } : {}),
           technique: isTied ? undefined : normalizeTechnique(n.k),
+          ...(typeof n.bend === 'number' && Number.isFinite(n.bend) && n.bend > 0
+            ? { bendSemitones: n.bend }
+            : {}),
         });
         colMap.set(step, existing);
       }

@@ -155,6 +155,13 @@ class JobRecord(BaseModel):
     status: JobStatus
     progress: int
     stage_message: str
+    stage_progress: int | None = None
+    stage_detail: str | None = None
+    stage_started_at: str | None = None
+    stage_eta_seconds: float | None = None
+    stage_items_completed: int | None = None
+    stage_items_total: int | None = None
+    stage_unit: str | None = None
     duration_seconds: float | None = None
     created_at: str
     updated_at: str

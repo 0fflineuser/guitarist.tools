@@ -262,11 +262,14 @@
   .clefTopSpacer {
     box-sizing: border-box;
     flex-shrink: 0;
-    block-size: 1.02rem;
+    block-size: 1.05rem;
   }
 
-  .clefTopTall {
-    block-size: 1.45rem;
+  .clefArtBand,
+  .measureArtBand {
+    box-sizing: border-box;
+    flex-shrink: 0;
+    block-size: 1.85rem;
   }
 
   .clefStaff {
@@ -396,13 +399,9 @@
     display: flex;
     align-items: flex-end;
     gap: 0.18rem;
-    block-size: 1.02rem;
+    block-size: 1.05rem;
     padding-inline: 0.12rem;
     padding-block-end: 0.06rem;
-  }
-
-  .measureMetaTall {
-    block-size: 1.45rem;
   }
 
   .measureNum {
@@ -481,31 +480,41 @@
     background: var(--surface-elevated);
   }
 
-  .artTrack {
-    flex: 1;
-    display: grid;
-    align-items: end;
+  .articulationOverlaySvg {
+    position: absolute;
+    inset-block: 0;
+    inset-inline: 0.12rem;
+    inline-size: calc(100% - 0.24rem);
     block-size: 100%;
-  }
-
-  .artCell {
-    display: flex;
-    align-items: flex-end;
-    justify-content: center;
-    block-size: 100%;
-    color: var(--text-secondary);
-  }
-
-  .bendSvg {
-    inline-size: 1.15rem;
-    block-size: 1.25rem;
+    color: var(--text-primary);
+    pointer-events: none;
     overflow: visible;
+    z-index: 4;
   }
 
-  .artBadge {
-    font-size: 0.64rem;
-    font-weight: var(--weight-bold);
+  .bendPitchGroup {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px;
+    border-radius: var(--radius-sm);
+    border: 1px solid color-mix(in oklab, var(--accent-primary) 42%, var(--border-subtle));
+    background: var(--surface-sunken);
+  }
+
+  .bendPitchBtn {
+    min-inline-size: 1.35rem;
+    min-block-size: 1.5rem;
+    padding: 0 0.28rem;
+    border-radius: var(--radius-xs);
+    font-size: 0.68rem;
+    font-weight: var(--weight-semibold);
+    color: var(--text-secondary);
     line-height: 1;
+  }
+
+  .bendPitchBtn[aria-pressed='true'] {
+    background: var(--accent-soft);
+    color: var(--accent-primary);
   }
 
   .measureStaff {
@@ -550,7 +559,7 @@
   }
 
   .colBeatGuide {
-    border-inline-start: 1px dashed color-mix(in oklab, var(--border-strong) 42%, transparent);
+    border-inline-start: 1px dashed color-mix(in oklab, var(--border-strong) 26%, transparent);
   }
 
   .colSelected {
@@ -662,10 +671,11 @@
 
   .rhythmSvg {
     inline-size: 100%;
-    block-size: 0.88rem;
+    block-size: 1.05rem;
     color: var(--text-secondary);
-    opacity: 0.82;
+    opacity: 0.88;
     display: block;
+    overflow: visible;
   }
 
   .pmGrid {

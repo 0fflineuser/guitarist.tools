@@ -67,6 +67,7 @@ function DesktopTrackExtractionStudio() {
   const [contextMenu, setContextMenu] = useState<TrackJobContextMenuState | null>(null);
   const [isUploading, setIsUploading] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
+  const [lastHeartbeatAt, setLastHeartbeatAt] = useState<string | null>(null);
 
   const apiBaseUrl = engineStatus?.running ? engineStatus.apiUrl : null;
   const selectedJob = jobs.find((job) => job.id === selectedJobId) ?? null;
@@ -123,21 +124,30 @@ function DesktopTrackExtractionStudio() {
     };
   }, [hydrateFromEngine]);
 
+  const isSelectedJobActive =
+    selectedJob !== null && selectedJob.status !== 'completed' && selectedJob.status !== 'failed';
+
   useEffect(() => {
-    if (!apiBaseUrl || !selectedJob) return;
-    if (selectedJob.status === 'completed' || selectedJob.status === 'failed') return;
+    if (!apiBaseUrl || !selectedJobId || !isSelectedJobActive) return;
 
     return subscribeToTrackJob(
       apiBaseUrl,
-      selectedJob.id,
-      (updated) => setJobs((prev) => upsertJob(prev, updated)),
+      selectedJobId,
+      (updated) => {
+        setLastHeartbeatAt(updated.updated_at);
+        setJobs((prev) => upsertJob(prev, updated));
+      },
       () => {
-        void getTrackJob(apiBaseUrl, selectedJob.id)
-          .then((latest) => setJobs((prev) => upsertJob(prev, latest)))
+        void getTrackJob(apiBaseUrl, selectedJobId)
+          .then((latest) => {
+            setLastHeartbeatAt(latest.updated_at);
+            setJobs((prev) => upsertJob(prev, latest));
+          })
           .catch(() => {});
       },
+      (heartbeatIso) => setLastHeartbeatAt(heartbeatIso),
     );
-  }, [apiBaseUrl, selectedJob]);
+  }, [apiBaseUrl, selectedJobId, isSelectedJobActive]);
 
   const handleStartOrSetup = async () => {
     setBooting(true);
@@ -446,9 +456,11 @@ function DesktopTrackExtractionStudio() {
             <TrackJobProgress
               apiBaseUrl={apiBaseUrl}
               job={selectedJob}
+              lastHeartbeatAt={lastHeartbeatAt}
               onReset={handleOpenUpload}
               onBackToLibrary={handleBackToLibrary}
               onEditMetadata={setEditingMetadataJob}
+              onRequestDeleteJob={setPendingDelete}
             />
           )}
         </div>
@@ -471,12 +483,18 @@ function DesktopTrackExtractionStudio() {
 
       <ModalDialog
         open={pendingDelete !== null}
-        title="Delete extracted track?"
+        title={
+          pendingDelete && pendingDelete.status !== 'completed' && pendingDelete.status !== 'failed'
+            ? 'Cancel processing and delete track?'
+            : 'Delete extracted track?'
+        }
         onClose={() => setPendingDelete(null)}
         footer={
           <>
             <Button variant="danger" onClick={() => void handleConfirmDelete()}>
-              Delete Track &amp; Stems
+              {pendingDelete && pendingDelete.status !== 'completed' && pendingDelete.status !== 'failed'
+                ? 'Stop & Delete Track'
+                : 'Delete Track & Stems'}
             </Button>
             <Button variant="secondary" autoFocus onClick={() => setPendingDelete(null)}>
               Cancel
@@ -485,9 +503,19 @@ function DesktopTrackExtractionStudio() {
         }
       >
         <p className={styles.subtitle}>
-          This permanently removes{' '}
-          <strong>{pendingDelete ? getTrackDisplayMetadata(pendingDelete).title : ''}</strong> and its extracted audio
-          stems from your Desktop data folder.
+          {pendingDelete && pendingDelete.status !== 'completed' && pendingDelete.status !== 'failed' ? (
+            <>
+              This immediately stops stem separation for{' '}
+              <strong>{getTrackDisplayMetadata(pendingDelete).title}</strong> and removes its temporary files from your
+              Desktop data folder.
+            </>
+          ) : (
+            <>
+              This permanently removes{' '}
+              <strong>{pendingDelete ? getTrackDisplayMetadata(pendingDelete).title : ''}</strong> and its extracted
+              audio stems from your Desktop data folder.
+            </>
+          )}
         </p>
       </ModalDialog>
     </div>

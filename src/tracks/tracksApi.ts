@@ -1,5 +1,6 @@
 import { isTauriRuntime } from '../audio/nativeRhythmBridge';
 import type { TabBar, TabTrackRole } from '../domain/tabModel';
+import { extractEmbeddedId3Artwork } from './id3Artwork';
 import type { TabSyncResult } from './tabSyncMath';
 import type {
   BeatMap,
@@ -102,12 +103,26 @@ export async function uploadTrackForExtraction(
   file: File,
   options: TrackUploadOptions,
 ): Promise<TrackJobRecord> {
+  let embeddedArtwork: Blob | null = null;
+  if (file.name.toLowerCase().endsWith('.mp3')) {
+    try {
+      embeddedArtwork = extractEmbeddedId3Artwork(await file.arrayBuffer());
+    } catch {
+      embeddedArtwork = null;
+    }
+  }
+
   const uploadFile = await maybeDecodeAudioNativelyToWav(file);
   const formData = new FormData();
   formData.append('file', uploadFile);
   formData.append('mode', options.mode);
   formData.append('output_format', options.outputFormat);
   formData.append('split_guitar', String(options.splitGuitar));
+  formData.append('original_filename', file.name);
+  if (embeddedArtwork) {
+    const ext = embeddedArtwork.type === 'image/png' ? 'png' : 'jpg';
+    formData.append('artwork', embeddedArtwork, `cover.${ext}`);
+  }
 
   const response = await fetch(`${apiBaseUrl}/jobs`, {
     method: 'POST',
@@ -150,6 +165,7 @@ export function subscribeToTrackJob(
   jobId: string,
   onUpdate: (job: TrackJobRecord) => void,
   onError: () => void,
+  onHeartbeat?: (timestampIso: string) => void,
 ): () => void {
   const source = new EventSource(`${apiBaseUrl}/jobs/${encodeURIComponent(jobId)}/events`);
   const handleProgress = (event: MessageEvent<string>) => {
@@ -163,8 +179,18 @@ export function subscribeToTrackJob(
       onError();
     }
   };
+  const handleHeartbeat = (event: MessageEvent<string>) => {
+    if (!onHeartbeat) return;
+    try {
+      const payload = JSON.parse(event.data) as { ts?: string };
+      onHeartbeat(payload.ts ?? new Date().toISOString());
+    } catch {
+      onHeartbeat(new Date().toISOString());
+    }
+  };
 
   source.addEventListener('progress', handleProgress as EventListener);
+  source.addEventListener('heartbeat', handleHeartbeat as EventListener);
   source.onerror = () => {
     source.close();
     onError();
@@ -172,6 +198,7 @@ export function subscribeToTrackJob(
 
   return () => {
     source.removeEventListener('progress', handleProgress as EventListener);
+    source.removeEventListener('heartbeat', handleHeartbeat as EventListener);
     source.close();
   };
 }

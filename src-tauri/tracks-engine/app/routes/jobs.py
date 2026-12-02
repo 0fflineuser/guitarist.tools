@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import uuid
 from pathlib import Path
 from typing import AsyncIterator
 
-from fastapi import APIRouter, Form, Request, UploadFile, status
+from fastapi import APIRouter, File, Form, Request, UploadFile, status
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict
 
@@ -24,12 +25,13 @@ from app.models import (
     OutputFormat,
     SeparationMode,
 )
+from app.services.artwork import MAX_UPLOADED_ARTWORK_BYTES, save_uploaded_artwork
 from app.services.media import validate_filename
-from app.services.store import JobStore
+from app.services.store import JobStore, utc_now_iso
 from app.services.worker import EventBroker, JobWorker
 
 UPLOAD_CHUNK_BYTES = 1024 * 1024  # 1 MiB
-SSE_HEARTBEAT_SECONDS = 15.0
+SSE_HEARTBEAT_SECONDS = 5.0
 TERMINAL_STATUSES = frozenset({JobStatus.COMPLETED, JobStatus.FAILED})
 MEDIA_TYPE_BY_FORMAT = {
     OutputFormat.WAV: "audio/wav",
@@ -70,15 +72,18 @@ def build_jobs_router(
         mode: SeparationMode = Form(SeparationMode.ENSEMBLE),
         output_format: OutputFormat = Form(OutputFormat.WAV),
         split_guitar: bool = Form(True),
+        artwork: UploadFile | None = File(default=None),
+        original_filename: str | None = Form(default=None),
     ) -> JobRecord:
         """Accept an MP3, MP4, or WAV upload and queue it for stem separation."""
-        original_name = Path(file.filename or "").name
-        extension = validate_filename(original_name, settings.allowed_extensions)
+        uploaded_name = Path(file.filename or "").name
+        extension = validate_filename(uploaded_name, settings.allowed_extensions)
+        display_filename = Path(original_filename).name if original_filename and original_filename.strip() else uploaded_name
         job_id = uuid.uuid4().hex[:12]
 
         record = store.create_job(
             job_id=job_id,
-            original_filename=original_name,
+            original_filename=display_filename,
             mode=mode,
             output_format=output_format,
             split_guitar=split_guitar,
@@ -86,6 +91,11 @@ def build_jobs_router(
         uploaded_path = store.job_dir(job_id) / f"source{extension}"
         try:
             await _save_upload_with_limit(file, uploaded_path, settings.max_upload_bytes)
+            if artwork is not None:
+                art_bytes = await artwork.read(MAX_UPLOADED_ARTWORK_BYTES + 1)
+                saved_art = save_uploaded_artwork(art_bytes, store.artwork_path(job_id))
+                if saved_art is not None:
+                    record = store.update_job(job_id, has_artwork=True)
         except Exception:
             store.delete_job(job_id)
             raise
@@ -105,7 +115,8 @@ def build_jobs_router(
 
     @router.delete("/jobs/{job_id}", status_code=status.HTTP_204_NO_CONTENT)
     def delete_job(job_id: str) -> None:
-        """Delete a job and all associated audio files."""
+        """Stop active or queued processing for a job, then delete its record and audio files."""
+        worker.cancel_job(job_id)
         store.delete_job(job_id)
 
     @router.get("/jobs/{job_id}/events")
@@ -259,8 +270,10 @@ async def _job_event_stream(
                     subscriber_queue.get(), timeout=SSE_HEARTBEAT_SECONDS
                 )
             except asyncio.TimeoutError:
-                yield ": heartbeat\n\n"
+                yield f"event: heartbeat\ndata: {json.dumps({'ts': utc_now_iso()})}\n\n"
                 continue
+            if update is None:
+                return
             yield _format_sse(update)
             if update.status in TERMINAL_STATUSES:
                 return

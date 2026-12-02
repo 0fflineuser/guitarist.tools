@@ -71,6 +71,7 @@ const NAV_GROUPS: readonly NavGroup[] = [
     label: 'Practice',
     items: [
       { to: '/', label: 'Today', icon: 'play_circle', end: true },
+      { to: '/exercises', label: 'Exercises', icon: 'graphic_eq' },
       { to: '/workouts', label: 'Builder', icon: 'tune' },
       { to: '/tabs', label: 'Tabs', icon: 'queue_music' },
       { to: '/statistics', label: 'Statistics', icon: 'bar_chart' },

@@ -27,6 +27,56 @@ class _VisualStreamInfo:
     is_attached_pic: bool
 
 
+MAX_UPLOADED_ARTWORK_BYTES = 10 * 1024 * 1024  # 10 MiB
+
+
+def save_uploaded_artwork(raw_bytes: bytes, output_jpg_path: Path) -> Path | None:
+    """Persist client-extracted embedded cover art to artwork.jpg (normalizing to JPEG when FFmpeg is available)."""
+    if not raw_bytes or len(raw_bytes) > MAX_UPLOADED_ARTWORK_BYTES:
+        return None
+    is_jpeg = raw_bytes.startswith(b"\xff\xd8\xff")
+    is_png = raw_bytes.startswith(b"\x89PNG\r\n\x1a\n")
+    is_webp = raw_bytes.startswith(b"RIFF") and raw_bytes[8:12] == b"WEBP"
+    if not (is_jpeg or is_png or is_webp):
+        return None
+
+    output_jpg_path.parent.mkdir(parents=True, exist_ok=True)
+    raw_tmp = output_jpg_path.with_suffix(".upload.tmp")
+    jpg_tmp = output_jpg_path.with_suffix(".tmp.jpg")
+    raw_tmp.write_bytes(raw_bytes)
+    try:
+        scale_filter = (
+            f"scale='min({MAX_ARTWORK_DIM},iw)':'min({MAX_ARTWORK_DIM},ih)':"
+            "force_original_aspect_ratio=decrease"
+        )
+        result = _run_quiet(
+            [
+                "ffmpeg",
+                "-y",
+                "-v",
+                "error",
+                "-i",
+                str(raw_tmp),
+                "-frames:v",
+                "1",
+                "-vf",
+                scale_filter,
+                "-q:v",
+                "2",
+                str(jpg_tmp),
+            ]
+        )
+        if result.returncode == 0 and jpg_tmp.is_file() and jpg_tmp.stat().st_size > 0:
+            jpg_tmp.replace(output_jpg_path)
+            return output_jpg_path
+        jpg_tmp.unlink(missing_ok=True)
+        raw_tmp.replace(output_jpg_path)
+        return output_jpg_path
+    finally:
+        raw_tmp.unlink(missing_ok=True)
+        jpg_tmp.unlink(missing_ok=True)
+
+
 def extract_artwork(
     input_path: Path,
     output_jpg_path: Path,

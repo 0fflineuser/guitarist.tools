@@ -101,6 +101,13 @@ export interface TrackJobRecord {
   readonly status: JobStatus;
   readonly progress: number;
   readonly stage_message: string;
+  readonly stage_progress?: number | null;
+  readonly stage_detail?: string | null;
+  readonly stage_started_at?: string | null;
+  readonly stage_eta_seconds?: number | null;
+  readonly stage_items_completed?: number | null;
+  readonly stage_items_total?: number | null;
+  readonly stage_unit?: string | null;
   readonly duration_seconds: number | null;
   readonly created_at: string;
   readonly updated_at: string;

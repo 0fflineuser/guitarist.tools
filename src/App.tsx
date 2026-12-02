@@ -6,6 +6,7 @@ import { RouteErrorBoundary } from './components/layout/RouteErrorBoundary';
 import { lazyWithRetry } from './utils/lazyWithRetry';
 
 const TodayPage = lazyWithRetry(() => import('./pages/TodayPage'), 'today');
+const ExercisesPage = lazyWithRetry(() => import('./pages/ExercisesPage'), 'exercises');
 const SessionPage = lazyWithRetry(() => import('./pages/SessionPage'), 'session');
 const WorkoutsPage = lazyWithRetry(() => import('./pages/WorkoutsPage'), 'workouts');
 const StatisticsPage = lazyWithRetry(() => import('./pages/StatisticsPage'), 'statistics');
@@ -30,6 +31,7 @@ export function App() {
           <Suspense fallback={<div aria-busy="true" style={{ padding: 'var(--space-6)' }}>Loading…</div>}>
             <Routes>
               <Route path="/" element={<TodayPage />} />
+              <Route path="/exercises" element={<ExercisesPage />} />
               <Route path="/workouts" element={<WorkoutsPage />} />
               <Route path="/tabs" element={<TabBuilderPage />} />
               <Route path="/statistics" element={<StatisticsPage />} />

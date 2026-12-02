@@ -66,3 +66,9 @@ class ArtworkNotFoundError(TracksError):
     """Raised when no embedded artwork is available for a job."""
 
     status_code = 404
+
+
+class JobCancelledError(TracksError):
+    """Raised internally to abort an active job when it is deleted or cancelled."""
+
+    status_code = 409

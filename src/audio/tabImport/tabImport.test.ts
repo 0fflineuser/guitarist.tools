@@ -2,12 +2,20 @@ import { describe, expect, it } from 'vitest';
 import { generateTabPdf } from '../../domain/pdf/tabPdfGenerator';
 import { structuredBarsToTabBars } from '../../domain/tabModel';
 import { extractFileFromBcfs } from './gpxDecompressor';
-import { parseGuitarProFile } from './guitarProParser';
+import { parseGpifXml, parseGuitarProFile } from './guitarProParser';
 import { parsePdfTabLocally } from './localPdfTabEngine';
 import { parseMusicXmlTab } from './musicXmlParser';
 import { parseTuningLineFromText } from './pdfXObjectExtractor';
 import { isMultiBarRest } from './rasterTabGeometry';
 import { classifyGlyphTensor, cropPatchToGlyphTensor } from './tinyGlyphCnn';
+import {
+  assignMonotonicSteps,
+  attachBarArticulations,
+  detectBarArticulations,
+  expandTextItemToTokens,
+  parseSingleFretToken,
+  type RawVectorNote,
+} from './vectorPdfArticulations';
 
 function createStoredZip(entries: Array<{ name: string; content: Uint8Array }>): Uint8Array {
   const enc = new TextEncoder();
@@ -266,5 +274,54 @@ describe('Zero-Python Tiered Tab Importer (Tier 0 GP/MusicXML, Tier 1 Vector PDF
     const extracted = extractFileFromBcfs(bcfs, 'score.gpif');
     expect(extracted).not.toBeNull();
     expect(new TextDecoder().decode(extracted!)).toBe(xml);
+  });
+
+  it('Tier 1 vector helpers: assignMonotonicSteps avoids right-edge collisions and expands fused/harmonic tokens', () => {
+    expect(assignMonotonicSteps([13, 14, 15, 15, 15], 16)).toEqual([11, 12, 13, 14, 15]);
+    expect(parseSingleFretToken('<12>')).toEqual({ fret: 12, tied: false, harmonic: true });
+    expect(parseSingleFretToken('(<19>)')).toEqual({ fret: 19, tied: true, harmonic: true });
+
+    const fused = expandTextItemToTokens('353', 100, 200, 18, 8);
+    expect(fused.map((t) => t.str)).toEqual(['3', '5', '3']);
+    const twoDigit = expandTextItemToTokens('15', 100, 200, 12, 8);
+    expect(twoDigit.map((t) => t.str)).toEqual(['15']);
+  });
+
+  it('Tier 1 vector articulations: extracts bends, H/P, slides, vibrato, and x-bounded P.M. spans', () => {
+    const tokens = [
+      { str: 'Solo 1', x: 10, y: 120, w: 30, h: 10 },
+      { str: 'full', x: 28, y: 112, w: 14, h: 7 },
+      { str: 'P', x: 64, y: 112, w: 6, h: 7 },
+      { str: '~', x: 96, y: 112, w: 16, h: 7 },
+      { str: 'P.M.', x: 130, y: 50, w: 18, h: 7 },
+    ];
+    const lines = [
+      { x0: 152, y0: 52.5, x1: 160, y1: 52.5 },
+      { x0: 166, y0: 52.5, x1: 174, y1: 52.5 },
+      { x0: 80, y0: 82, x1: 88, y1: 88 }, // diagonal slide
+    ];
+    const art = detectBarArticulations(tokens, lines, 100, 65, 10, 190, 7);
+    expect(art.section).toBe('Solo 1');
+
+    const notes: RawVectorNote[] = [
+      { s: 3, f: 16, x: 34, y: 86, tied: false },
+      { s: 3, f: 14, x: 62, y: 86, tied: false },
+      { s: 3, f: 12, x: 78, y: 86, tied: false },
+      { s: 3, f: 14, x: 102, y: 86, tied: false },
+      { s: 5, f: 0, x: 155, y: 72, tied: false },
+    ];
+    attachBarArticulations(notes, art, 7);
+    expect(notes.map((n) => n.technique)).toEqual(['b', 'p', 's', 'v', 'pm']);
+  });
+
+  it('Tier 0 GPIF: parses self-closing <Rhythm ref/> with <PrimaryTuplet> and distinguishes pull-offs', () => {
+    const xml = `<GPIF><Score><Title>Tuplet Test</Title></Score><Tracks><Track id="0"><Properties><Property name="Tuning"><Pitches>40 45 50 55 59 64</Pitches></Property></Properties></Track></Tracks><MasterBars><MasterBar><Time>3/4</Time><Bars>0</Bars></MasterBar></MasterBars><Bars><Bar id="0"><Voices>0</Voices></Bar></Bars><Voices><Voice id="0"><Beats>0 1 2</Beats></Voice></Voices><Beats><Beat id="0"><Rhythm ref="0" /><Notes>0</Notes></Beat><Beat id="1"><Rhythm ref="0" /><Notes>1</Notes></Beat><Beat id="2"><Rhythm ref="0" /><Notes>2</Notes></Beat></Beats><Notes><Note id="0"><Properties><Property name="String"><String>3</String></Property><Property name="Fret"><Fret>7</Fret></Property><Property name="HopoOrigin"><Enable/></Property></Properties></Note><Note id="1"><Properties><Property name="String"><String>3</String></Property><Property name="Fret"><Fret>5</Fret></Property></Properties></Note><Note id="2"><Properties><Property name="String"><String>3</String></Property><Property name="Fret"><Fret>7</Fret></Property></Properties></Note></Notes><Rhythms><Rhythm id="0"><NoteValue>16th</NoteValue><PrimaryTuplet num="3" den="2" /></Rhythm></Rhythms></GPIF>`;
+    const parsed = parseGpifXml(xml);
+    expect(parsed.bars).toHaveLength(1);
+    const bar = parsed.bars[0]!;
+    expect(bar.stepsPerBar).toBe(36);
+    const allNotes = bar.columns.flatMap((c) => c.notes);
+    expect(allNotes.map((n) => n.fret)).toEqual([7, 5, 7]);
+    expect(allNotes[0]!.technique).toBe('p');
   });
 });

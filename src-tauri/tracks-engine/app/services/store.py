@@ -42,6 +42,13 @@ CREATE TABLE IF NOT EXISTS jobs (
     status TEXT NOT NULL,
     progress INTEGER NOT NULL,
     stage_message TEXT NOT NULL,
+    stage_progress INTEGER,
+    stage_detail TEXT,
+    stage_started_at TEXT,
+    stage_eta_seconds REAL,
+    stage_items_completed INTEGER,
+    stage_items_total INTEGER,
+    stage_unit TEXT,
     duration_seconds REAL,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
@@ -59,11 +66,27 @@ SCHEMA_MIGRATIONS: tuple[tuple[str, str], ...] = (
     ("song_title", "TEXT"),
     ("artist", "TEXT"),
     ("album", "TEXT"),
+    ("stage_progress", "INTEGER"),
+    ("stage_detail", "TEXT"),
+    ("stage_started_at", "TEXT"),
+    ("stage_eta_seconds", "REAL"),
+    ("stage_items_completed", "INTEGER"),
+    ("stage_items_total", "INTEGER"),
+    ("stage_unit", "TEXT"),
     ("beat_map_status", "TEXT NOT NULL DEFAULT 'none'"),
     ("median_bpm", "REAL"),
     ("dominant_beats_per_bar", "INTEGER"),
     ("is_variable_tempo", "INTEGER NOT NULL DEFAULT 0"),
     ("has_artwork", "INTEGER NOT NULL DEFAULT 0"),
+)
+
+SUB_STAGE_FIELDS: tuple[str, ...] = (
+    "stage_progress",
+    "stage_detail",
+    "stage_eta_seconds",
+    "stage_items_completed",
+    "stage_items_total",
+    "stage_unit",
 )
 
 
@@ -102,6 +125,7 @@ class JobStore:
             status=JobStatus.QUEUED,
             progress=0,
             stage_message="Queued for processing",
+            stage_started_at=now,
             created_at=now,
             updated_at=now,
         )
@@ -109,6 +133,12 @@ class JobStore:
         self.stems_dir(job_id).mkdir(parents=True, exist_ok=True)
         self._save_record(record)
         return record
+
+    def job_exists(self, job_id: str) -> bool:
+        """Return True if a job record with the given ID exists in SQLite."""
+        with self._lock, self._connect() as conn:
+            row = conn.execute("SELECT 1 FROM jobs WHERE id = ?", (job_id,)).fetchone()
+        return row is not None
 
     def get_job(self, job_id: str) -> JobRecord:
         """Retrieve a job by ID or raise JobNotFoundError."""
@@ -129,7 +159,15 @@ class JobStore:
     def update_job(self, job_id: str, **updates: object) -> JobRecord:
         """Apply immutable field updates to an existing job record."""
         current = self.get_job(job_id)
-        updated = current.model_copy(update={**updates, "updated_at": utc_now_iso()})
+        now = utc_now_iso()
+        merged: dict[str, object] = dict(updates)
+        next_status = merged.get("status")
+        if next_status is not None and next_status != current.status:
+            merged.setdefault("stage_started_at", now)
+            for field in SUB_STAGE_FIELDS:
+                merged.setdefault(field, None)
+        merged["updated_at"] = now
+        updated = current.model_copy(update=merged)
         self._save_record(updated)
         return updated
 
@@ -282,11 +320,14 @@ class JobStore:
                 INSERT OR REPLACE INTO jobs (
                     id, original_filename, song_title, artist, album,
                     mode, output_format, split_guitar,
-                    status, progress, stage_message, duration_seconds,
+                    status, progress, stage_message,
+                    stage_progress, stage_detail, stage_started_at,
+                    stage_eta_seconds, stage_items_completed, stage_items_total, stage_unit,
+                    duration_seconds,
                     created_at, updated_at, error_message, stems_json,
                     beat_map_status, median_bpm, dominant_beats_per_bar,
                     is_variable_tempo, has_artwork
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     record.id,
@@ -300,6 +341,13 @@ class JobStore:
                     record.status.value,
                     record.progress,
                     record.stage_message,
+                    record.stage_progress,
+                    record.stage_detail,
+                    record.stage_started_at,
+                    record.stage_eta_seconds,
+                    record.stage_items_completed,
+                    record.stage_items_total,
+                    record.stage_unit,
                     record.duration_seconds,
                     record.created_at,
                     record.updated_at,
@@ -331,6 +379,13 @@ class JobStore:
             status=JobStatus(row["status"]),
             progress=int(row["progress"]),
             stage_message=row["stage_message"],
+            stage_progress=int(row["stage_progress"]) if "stage_progress" in keys and row["stage_progress"] is not None else None,
+            stage_detail=row["stage_detail"] if "stage_detail" in keys else None,
+            stage_started_at=row["stage_started_at"] if "stage_started_at" in keys else None,
+            stage_eta_seconds=float(row["stage_eta_seconds"]) if "stage_eta_seconds" in keys and row["stage_eta_seconds"] is not None else None,
+            stage_items_completed=int(row["stage_items_completed"]) if "stage_items_completed" in keys and row["stage_items_completed"] is not None else None,
+            stage_items_total=int(row["stage_items_total"]) if "stage_items_total" in keys and row["stage_items_total"] is not None else None,
+            stage_unit=row["stage_unit"] if "stage_unit" in keys else None,
             duration_seconds=row["duration_seconds"],
             created_at=row["created_at"],
             updated_at=row["updated_at"],

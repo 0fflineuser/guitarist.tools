@@ -4,11 +4,33 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Protocol
+from typing import Protocol
 
 from app.models import JobStatus, SeparationRequest
 
-ProgressCallback = Callable[[JobStatus, int, str], None]
+
+@dataclass(frozen=True)
+class ProgressDetail:
+    """Optional granular sub-stage progress metadata emitted during long-running steps."""
+
+    stage_progress: int | None = None
+    stage_detail: str | None = None
+    stage_eta_seconds: float | None = None
+    stage_items_completed: int | None = None
+    stage_items_total: int | None = None
+    stage_unit: str | None = None
+
+
+class ProgressCallback(Protocol):
+    """Callback invoked by separation engines to publish job and sub-stage progress."""
+
+    def __call__(
+        self,
+        status: JobStatus,
+        progress: int,
+        message: str,
+        detail: ProgressDetail | None = None,
+    ) -> None: ...
 
 
 @dataclass(frozen=True)

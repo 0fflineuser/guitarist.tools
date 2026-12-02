@@ -3,6 +3,7 @@ import type { TabBar, TabColumn } from '../../domain/tabModel';
 import {
   DEFAULT_SHEET_WIDTH_PX,
   packBarsIntoFixedSystems,
+  type PackedTabSystem,
 } from '../../domain/tabSheetLayout';
 import {
   DEFAULT_GUITAR_TUNING_CONFIG,
@@ -15,9 +16,13 @@ import {
   type TabLoopRange,
   type TabPos,
 } from '../../audio/guitarSynth';
+import { TabArticulationOverlay } from './TabArticulationOverlay';
+import { TabRhythmSvg } from './TabRhythmSvg';
 import styles from './TabPlayer.module.css';
 
 const LOOP_DRAG_THRESHOLD_PX = 6;
+const SHEET_BASE_ROW_HEIGHT_PX = 13.12; // matches --staff-row: 0.82rem
+const SHEET_STAFF_PADDING_X_PX = 2; // matches padding-inline: 0.12rem
 
 interface TabSheetViewProps {
   bars: readonly TabBar[];
@@ -92,293 +97,10 @@ function getBarLoopSlice(
   return [s, e];
 }
 
-/**
- * Renders duration-accurate beamed 16th/8th/quarter/half/whole rhythm stems & flags
- * below each measure (Guitar Pro / Ultimate Guitar engraved style).
- */
-const MeasureRhythmSvg = memo(function MeasureRhythmSvg({
-  columns,
-  stepsPerBar,
-  beats = 4,
-}: {
-  columns: readonly TabColumn[];
-  stepsPerBar: number;
-  beats?: number;
-}) {
-  const n = Math.max(1, columns.length);
-  const viewW = n * 24;
-  const viewH = 22;
-  const sixteenthsPerStep = (beats * 4) / Math.max(1, stepsPerBar);
-  const beatSteps = Math.max(1, stepsPerBar / Math.max(1, beats));
-
-  // Build normalized note events with duration in 16th-note units (1=16th, 2=8th, 4=quarter, 8=half, 16=whole)
-  const events: Array<{ step: number; sixteenths: number }> = [];
-  for (let i = 0; i < columns.length; i++) {
-    const col = columns[i]!;
-    if (col.notes.length === 0) continue;
-    const minDurSteps = col.notes.reduce(
-      (acc, note) => Math.min(acc, note.durationSteps ?? 1),
-      Infinity,
-    );
-    events.push({ step: i, sixteenths: Math.max(1, minDurSteps) * sixteenthsPerStep });
-  }
-
-  // Group beamable notes (8ths & 16ths: sixteenths <= 2.5) by beat (or half-bar for pure 8th-note bars)
-  const isPureEighthBar = events.every((e) => e.sixteenths >= 1.8 && e.sixteenths <= 2.5);
-  const groupSpanSteps = isPureEighthBar && beats === 4 ? beatSteps * 2 : beatSteps;
-  const beamGroups: Array<Array<{ step: number; sixteenths: number }>> = [];
-  let curGroup: Array<{ step: number; sixteenths: number }> = [];
-  let curBucket = -1;
-
-  for (const ev of events) {
-    if (ev.sixteenths > 2.5) {
-      if (curGroup.length > 0) {
-        beamGroups.push(curGroup);
-        curGroup = [];
-      }
-      curBucket = -1;
-      continue;
-    }
-    const bucket = Math.floor(ev.step / groupSpanSteps);
-    if (curGroup.length > 0 && bucket !== curBucket) {
-      beamGroups.push(curGroup);
-      curGroup = [];
-    }
-    curBucket = bucket;
-    curGroup.push(ev);
-  }
-  if (curGroup.length > 0) beamGroups.push(curGroup);
-
-  return (
-    <svg
-      className={styles.rhythmSvg}
-      viewBox={`0 0 ${viewW} ${viewH}`}
-      preserveAspectRatio="none"
-      aria-hidden="true"
-    >
-      {events.map((ev) => {
-        // Whole notes (>= 14 sixteenths) have no stem
-        if (ev.sixteenths >= 14) return null;
-        const x = ev.step * 24 + 12;
-        // Half notes (>= 7 sixteenths) get a classic shorter stem
-        const yTop = ev.sixteenths >= 7 ? 8 : 2;
-        return (
-          <line
-            key={ev.step}
-            x1={x}
-            y1={yTop}
-            x2={x}
-            y2={18}
-            stroke="currentColor"
-            strokeWidth={1.35}
-          />
-        );
-      })}
-
-      {beamGroups.map((group, gIdx) => {
-        if (group.length >= 2) {
-          const x1 = group[0]!.step * 24 + 12;
-          const x2 = group[group.length - 1]!.step * 24 + 12;
-
-          // Compute exact secondary 16th-beam segments ONLY across consecutive 16th notes
-          const sixteenthSegments: Array<[number, number]> = [];
-          let segStart = -1;
-          for (let i = 0; i < group.length; i++) {
-            const is16th = group[i]!.sixteenths <= 1.25;
-            if (is16th) {
-              if (segStart < 0) segStart = i;
-            } else if (segStart >= 0) {
-              const sx1 = group[segStart]!.step * 24 + 12;
-              const sx2 =
-                i - 1 > segStart
-                  ? group[i - 1]!.step * 24 + 12
-                  : sx1 + 10; // partial 16th beam stub
-              sixteenthSegments.push([sx1, sx2]);
-              segStart = -1;
-            }
-          }
-          if (segStart >= 0) {
-            const lastIdx = group.length - 1;
-            const sx2 = group[lastIdx]!.step * 24 + 12;
-            const sx1 = lastIdx > segStart ? group[segStart]!.step * 24 + 12 : sx2 - 10;
-            sixteenthSegments.push([sx1, sx2]);
-          }
-
-          return (
-            <g key={gIdx}>
-              <line x1={x1} y1={18} x2={x2} y2={18} stroke="currentColor" strokeWidth={2.6} />
-              {sixteenthSegments.map(([sx1, sx2], sIdx) => (
-                <line
-                  key={sIdx}
-                  x1={sx1}
-                  y1={14}
-                  x2={sx2}
-                  y2={14}
-                  stroke="currentColor"
-                  strokeWidth={2.0}
-                />
-              ))}
-            </g>
-          );
-        }
-
-        // Single isolated eighth or sixteenth flag
-        const single = group[0]!;
-        const x = single.step * 24 + 12;
-        return (
-          <g key={gIdx}>
-            <path
-              d={`M ${x} 18 Q ${x + 7} 15 ${x + 5} 9`}
-              fill="none"
-              stroke="currentColor"
-              strokeWidth={1.5}
-            />
-            {single.sixteenths <= 1.25 && (
-              <path
-                d={`M ${x} 14 Q ${x + 7} 11 ${x + 5} 5`}
-                fill="none"
-                stroke="currentColor"
-                strokeWidth={1.4}
-              />
-            )}
-          </g>
-        );
-      })}
-    </svg>
-  );
-});
-
-/** Renders crisp curved bend arrows, vibrato waves, and H/P slurs directly above a measure. */
-const MeasureArticulationRow = memo(function MeasureArticulationRow({
-  columns,
-}: {
-  columns: readonly TabColumn[];
-}) {
-  const hasAny = columns.some((c) =>
-    c.notes.some((n) => n.technique === 'b' || n.technique === 'v' || n.technique === 'h' || n.technique === 'p'),
-  );
-  if (!hasAny) return null;
-
-  return (
-    <div
-      className={styles.articulationTrack}
-      style={{ gridTemplateColumns: `repeat(${columns.length}, minmax(0, 1fr))` }}
-      aria-hidden="true"
-    >
-      {columns.map((col) => {
-        const bend = col.notes.some((n) => n.technique === 'b');
-        const vib = col.notes.some((n) => n.technique === 'v');
-        const hp = col.notes.find((n) => n.technique === 'h' || n.technique === 'p')?.technique;
-        return (
-          <div key={col.id} className={styles.articulationCell}>
-            {bend && (
-              <svg className={styles.bendSvg} viewBox="0 -4 22 28">
-                <path d="M 4 23 Q 15 22 15 7" fill="none" stroke="currentColor" strokeWidth="1.4" />
-                <path d="M 12 10 L 15 5 L 18 10" fill="none" stroke="currentColor" strokeWidth="1.4" />
-                <text x="15" y="3" textAnchor="middle" fontSize="6.5" fill="currentColor">
-                  1
-                </text>
-              </svg>
-            )}
-            {!bend && vib && (
-              <svg className={styles.vibSvg} viewBox="0 0 28 8" preserveAspectRatio="none">
-                <path
-                  d="M 1 5 L 4 2 L 7 6 L 10 2 L 13 6 L 16 2 L 19 6 L 22 2 L 25 6 L 27 4"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="1.35"
-                />
-              </svg>
-            )}
-            {!bend && !vib && hp && <span className={styles.techBadge}>{hp.toUpperCase()}</span>}
-          </div>
-        );
-      })}
-    </div>
-  );
-});
-
-/** Draws authentic curved Guitar Pro tie arcs for intra-bar and cross-barline sustained notes `(7)`. */
-const MeasureTieArcsSvg = memo(function MeasureTieArcsSvg({
-  bar,
-  nextBarFirstCol,
-  stringCount,
-}: {
-  bar: TabBar;
-  nextBarFirstCol?: TabColumn;
-  stringCount: number;
-}) {
-  const n = Math.max(1, bar.columns.length);
-  const viewW = n * 24;
-  const viewH = stringCount * 20;
-  const paths: string[] = [];
-
-  for (let s = 0; s < stringCount; s++) {
-    const y = s * 20 + 6;
-    for (let i = 0; i < bar.columns.length; i++) {
-      const note = bar.columns[i]!.notes.find((nt) => nt.stringIndex === s);
-      if (!note) continue;
-      const x1 = i * 24 + 12;
-
-      // Incoming tie from previous bar into step 0
-      if (i === 0 && note.tied) {
-        paths.push(`M 0 ${y - 2} Q ${(x1 - 5) / 2} ${y - 9} ${Math.max(2, x1 - 6)} ${y}`);
-      }
-
-      // Look for next note on this same string inside this bar
-      let nextInBarIdx = -1;
-      for (let j = i + 1; j < bar.columns.length; j++) {
-        if (bar.columns[j]!.notes.some((nt) => nt.stringIndex === s)) {
-          nextInBarIdx = j;
-          break;
-        }
-      }
-
-      if (nextInBarIdx >= 0) {
-        const nextNote = bar.columns[nextInBarIdx]!.notes.find((nt) => nt.stringIndex === s);
-        if (nextNote?.tied && nextNote.fret === note.fret) {
-          const x2 = nextInBarIdx * 24 + 12;
-          const midX = (x1 + x2) / 2;
-          paths.push(`M ${x1 + 5} ${y} Q ${midX} ${y - 10} ${x2 - 5} ${y}`);
-        }
-      } else if (nextBarFirstCol) {
-        // Outgoing cross-barline tie into next bar step 0
-        const nextBarNote = nextBarFirstCol.notes.find(
-          (nt) => nt.stringIndex === s && nt.tied && nt.fret === note.fret,
-        );
-        if (nextBarNote) {
-          const midX = (x1 + 5 + viewW) / 2;
-          paths.push(`M ${x1 + 5} ${y} Q ${midX} ${y - 10} ${viewW} ${y - 2}`);
-        }
-      }
-    }
-  }
-
-  if (paths.length === 0) return null;
-
-  return (
-    <svg
-      className={styles.tieArcsSvg}
-      viewBox={`0 0 ${viewW} ${viewH}`}
-      preserveAspectRatio="none"
-      aria-hidden="true"
-    >
-      {paths.map((d, idx) => (
-        <path
-          key={idx}
-          d={d}
-          fill="none"
-          stroke="currentColor"
-          strokeWidth={1.35}
-          strokeLinecap="round"
-        />
-      ))}
-    </svg>
-  );
-});
-
 interface MemoMeasureProps {
   bar: TabBar;
+  barWidthPx: number;
+  zoom: number;
   nextBarFirstCol?: TabColumn;
   stringLabels: readonly string[];
   isLastBarOfSong: boolean;
@@ -402,6 +124,8 @@ interface MemoMeasureProps {
  */
 const TabMeasureView = memo(function TabMeasureView({
   bar,
+  barWidthPx,
+  zoom,
   nextBarFirstCol,
   stringLabels,
   isLastBarOfSong,
@@ -447,7 +171,7 @@ const TabMeasureView = memo(function TabMeasureView({
     <div
       className={[styles.measure, isLastBarOfSong ? styles.measureFinal : ''].filter(Boolean).join(' ')}
     >
-      <div className={`${styles.measureMetaRow} ${systemHasArticulations ? styles.measureMetaTall : ''}`}>
+      <div className={styles.measureMetaRow}>
         <button
           type="button"
           className={`${styles.measureNumBtn} mono-tabular`}
@@ -467,15 +191,25 @@ const TabMeasureView = memo(function TabMeasureView({
             {bar.bpm ? `♩=${bar.bpm}` : ''}
           </span>
         )}
-        <MeasureArticulationRow columns={bar.columns} />
       </div>
+
+      {systemHasArticulations && <div className={styles.measureArtBand} aria-hidden="true" />}
 
       <div
         className={styles.measureStaff}
         data-measure-bar={bar.index}
         data-measure-steps={bar.columns.length}
       >
-        <MeasureTieArcsSvg bar={bar} nextBarFirstCol={nextBarFirstCol} stringCount={stringLabels.length} />
+        <TabArticulationOverlay
+          bar={bar}
+          nextBarFirstCol={nextBarFirstCol}
+          measureWidthPx={barWidthPx}
+          horizontalPaddingPx={SHEET_STAFF_PADDING_X_PX}
+          rowHeightPx={SHEET_BASE_ROW_HEIGHT_PX * zoom}
+          stringCount={stringLabels.length}
+          zoom={zoom}
+          className={styles.articulationOverlaySvg}
+        />
         <div className={styles.columnOverlayGrid} style={colGridStyle}>
           {bar.columns.map((col, idx) => {
             const isActiveCol = activeStep === col.stepInBar;
@@ -567,7 +301,6 @@ const TabMeasureView = memo(function TabMeasureView({
                           .join(' ')}
                       >
                         {note.tied ? `(${note.fret})` : note.fret}
-                        {!note.tied && note.technique === 's' ? '/' : ''}
                       </span>
                     )}
                   </div>
@@ -579,7 +312,15 @@ const TabMeasureView = memo(function TabMeasureView({
       </div>
 
       <div className={styles.measureFooter}>
-        <MeasureRhythmSvg columns={bar.columns} stepsPerBar={bar.stepsPerBar} beats={bar.beats} />
+        <TabRhythmSvg
+          columns={bar.columns}
+          stepsPerBar={bar.stepsPerBar}
+          beats={bar.beats}
+          measureWidthPx={barWidthPx}
+          horizontalPaddingPx={SHEET_STAFF_PADDING_X_PX}
+          zoom={zoom}
+          className={styles.rhythmSvg}
+        />
         {pmSpans.length > 0 && (
           <div className={styles.pmGrid} style={colGridStyle} aria-label="Palm muted spans">
             {pmSpans.map((span) => (
@@ -599,16 +340,10 @@ const TabMeasureView = memo(function TabMeasureView({
   );
 });
 
-interface TabSystemGroup {
-  readonly bars: readonly TabBar[];
-  readonly startOffset: number;
-  readonly hasArticulations: boolean;
-  readonly gridTemplateColumns: string;
-}
-
 interface TabSystemRowProps {
-  readonly sys: TabSystemGroup;
+  readonly sys: PackedTabSystem;
   readonly sysIdx: number;
+  readonly zoom: number;
   readonly allBars: readonly TabBar[];
   readonly stringLabels: readonly string[];
   readonly isDeferred: boolean;
@@ -632,6 +367,7 @@ interface TabSystemRowProps {
 const TabSystemRow = memo(function TabSystemRow({
   sys,
   sysIdx,
+  zoom,
   allBars,
   stringLabels,
   isDeferred,
@@ -661,9 +397,8 @@ const TabSystemRow = memo(function TabSystemRow({
         className={`${styles.systemClef} ${sysIdx === 0 ? styles.systemClefFirst : ''}`}
         aria-hidden="true"
       >
-        <div
-          className={`${styles.clefHeaderSpacer} ${sys.hasArticulations ? styles.clefHeaderTall : ''}`}
-        />
+        <div className={styles.clefHeaderSpacer} />
+        {sys.hasArticulations && <div className={styles.clefArtBand} />}
         <div className={styles.clefStaff}>
           <div className={styles.clefLinesBackdrop}>
             {stringLabels.map((l, sIdx) => (
@@ -712,6 +447,8 @@ const TabSystemRow = memo(function TabSystemRow({
             <TabMeasureView
               key={bar.index}
               bar={bar}
+              barWidthPx={sys.barWidths[bPos] ?? 160}
+              zoom={zoom}
               nextBarFirstCol={allBars[globalPos + 1]?.columns[0]}
               stringLabels={stringLabels}
               isLastBarOfSong={globalPos === allBars.length - 1}
@@ -804,7 +541,7 @@ export const TabSheetView = memo(function TabSheetView({
     activeSystemRef.current = el;
   }, []);
 
-  const systems = useMemo<readonly TabSystemGroup[]>(
+  const systems = useMemo<readonly PackedTabSystem[]>(
     () => packBarsIntoFixedSystems(bars, containerWidthPx, safeZoom),
     [bars, containerWidthPx, safeZoom],
   );
@@ -1039,6 +776,7 @@ export const TabSheetView = memo(function TabSheetView({
             key={sysIdx}
             sys={sys}
             sysIdx={sysIdx}
+            zoom={safeZoom}
             allBars={bars}
             stringLabels={stringLabels}
             isDeferred={isDeferredBelowFold}

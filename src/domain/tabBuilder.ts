@@ -209,6 +209,39 @@ export function clearNoteAtCursor(bars: readonly TabBar[], cursor: TabCursor): T
   );
 }
 
+/** Sets the bend pitch (in semitones: 1 = ½, 2 = 1/full, 3 = 1½, 4 = 2) on the note at `cursor`. */
+export function setBendSemitonesAtCursor(
+  bars: readonly TabBar[],
+  cursor: TabCursor,
+  semitones: number,
+): TabBar[] {
+  const bar = bars[cursor.barIndex];
+  const col = bar?.columns[cursor.stepInBar];
+  if (!bar || !col) return [...bars];
+  const targetNote = col.notes.find((n) => n.stringIndex === cursor.stringIndex);
+  if (!targetNote) return [...bars];
+
+  return bars.map((b, bIdx) =>
+    bIdx !== cursor.barIndex
+      ? b
+      : {
+          ...b,
+          columns: b.columns.map((c, sIdx) =>
+            sIdx !== cursor.stepInBar
+              ? c
+              : {
+                  ...c,
+                  notes: c.notes.map((n) =>
+                    n.stringIndex !== cursor.stringIndex
+                      ? n
+                      : { ...n, technique: 'b' as const, bendSemitones: semitones },
+                  ),
+                },
+          ),
+        },
+  );
+}
+
 /** Toggles a playing technique (`h`, `p`, `b`, `s`, `v`, `pm`) on the active note at `cursor`. */
 export function toggleTechniqueAtCursor(
   bars: readonly TabBar[],
@@ -246,7 +279,11 @@ export function toggleTechniqueAtCursor(
             const nextNotes = c.notes.map((n) => {
               if (n.stringIndex !== cursor.stringIndex) return n;
               const nextTech = n.technique === technique ? undefined : technique;
-              return { ...n, technique: nextTech };
+              return {
+                ...n,
+                technique: nextTech,
+                bendSemitones: nextTech === 'b' ? (n.bendSemitones ?? 2) : undefined,
+              };
             });
             return {
               ...c,

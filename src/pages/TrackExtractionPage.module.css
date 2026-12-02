@@ -51,6 +51,7 @@
   .uploadViewWrap {
     inline-size: 100%;
     max-inline-size: 64rem;
+    margin-inline: auto;
   }
 
   .songFullScreen {

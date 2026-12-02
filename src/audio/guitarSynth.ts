@@ -627,6 +627,7 @@ export class TabPlaybackEngine {
           effectiveTech,
           note.stringIndex,
           strokeAccent,
+          note.bendSemitones,
         );
       });
     }
@@ -663,6 +664,7 @@ export class TabPlaybackEngine {
     technique?: TabNote['technique'],
     stringIndex?: number,
     velocity = 1.0,
+    bendSemitones?: number,
   ): void {
     if (!this.ctx || !this.chain) return;
 
@@ -692,7 +694,7 @@ export class TabPlaybackEngine {
         preferNeighborShift: false,
         pan: -0.82,
         detuneCents: -2.5,
-      });
+      }, bendSemitones);
       const rightOffsetSec = 0.011 + ((strokeIdx % 4) * 0.0012);
       const right = this.scheduleVoiceTake(
         midiNote,
@@ -706,6 +708,7 @@ export class TabPlaybackEngine {
           pan: 0.82,
           detuneCents: 2.5,
         },
+        bendSemitones,
       );
       if (left) createdVoices.push(left);
       if (right) createdVoices.push(right);
@@ -715,7 +718,7 @@ export class TabPlaybackEngine {
         preferNeighborShift: strokeIdx % 4 >= 2,
         pan: 0,
         detuneCents: 0,
-      });
+      }, bendSemitones);
       if (single) createdVoices.push(single);
     }
 
@@ -737,6 +740,7 @@ export class TabPlaybackEngine {
     technique: TabNote['technique'],
     velocity: number,
     take: { strokeIndex: number; preferNeighborShift: boolean; pan: number; detuneCents: number },
+    bendSemitones?: number,
   ): ActiveVoiceHandle | null {
     if (!this.ctx || !this.chain) return null;
 
@@ -757,8 +761,9 @@ export class TabPlaybackEngine {
     src.playbackRate.setValueAtTime(detunedRate, time);
 
     if (technique === 'b') {
+      const semitones = bendSemitones && bendSemitones > 0 ? bendSemitones : 2;
       src.playbackRate.linearRampToValueAtTime(
-        detunedRate * Math.pow(2, 2 / 12),
+        detunedRate * Math.pow(2, semitones / 12),
         time + Math.min(0.16, durSec * 0.55),
       );
     } else if (technique === 's') {
@@ -788,6 +793,20 @@ export class TabPlaybackEngine {
 
     const extraNodes: AudioNode[] = [];
     let tail: AudioNode = src;
+
+    if (technique === 'v' && typeof this.ctx.createOscillator === 'function') {
+      const lfo = this.ctx.createOscillator();
+      const lfoGain = this.ctx.createGain();
+      lfo.type = 'sine';
+      lfo.frequency.setValueAtTime(5.5, time);
+      lfoGain.gain.setValueAtTime(0, time);
+      lfoGain.gain.linearRampToValueAtTime(26, time + Math.min(0.08, holdDur * 0.35));
+      lfo.connect(lfoGain);
+      lfoGain.connect(src.detune);
+      lfo.start(time);
+      lfo.stop(time + holdDur + 0.04);
+      extraNodes.push(lfo, lfoGain);
+    }
 
     if (isPm && isRealSample) {
       // Dynamic palm-mute physics: brief open pick bite (3.4 kHz) rapidly damped by bridge hand to 430 Hz

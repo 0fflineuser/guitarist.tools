@@ -1,5 +1,4 @@
 import {
-  memo,
   useCallback,
   useEffect,
   useMemo,
@@ -15,7 +14,7 @@ import {
   getTuningStringLabels,
   type GuitarTuningConfig,
 } from '../../domain/tuning';
-import type { TabBar, TabColumn } from '../../domain/tabModel';
+import type { TabBar } from '../../domain/tabModel';
 import {
   DEFAULT_SHEET_WIDTH_PX,
   packBarsIntoFixedSystems,
@@ -27,10 +26,14 @@ import {
   type TabSelectionRange,
   type TabStepPos,
 } from '../../domain/tabBuilder';
+import { TabArticulationOverlay } from '../tabs/TabArticulationOverlay';
+import { TabRhythmSvg } from '../tabs/TabRhythmSvg';
 import styles from './TabBuilder.module.css';
 
 const DRAG_THRESHOLD_PX = 6;
 const CANVAS_HORIZONTAL_PADDING_PX = 24;
+const EDITOR_STAFF_ROW_HEIGHT_PX = 13.44; // matches --ed-row: 0.84rem
+const EDITOR_STAFF_PADDING_X_PX = 2; // matches padding-inline: 0.12rem
 
 interface CachedBarBox {
   barIndex: number;
@@ -86,122 +89,6 @@ function rangesEqual(a: TabSelectionRange | null, b: TabSelectionRange | null): 
     a.endStep === b.endStep
   );
 }
-
-/** Duration-accurate beamed rhythm stems below each editable bar. */
-const BuilderRhythmSvg = memo(function BuilderRhythmSvg({
-  columns,
-  stepsPerBar,
-  beats = 4,
-}: {
-  columns: readonly TabColumn[];
-  stepsPerBar: number;
-  beats?: number;
-}) {
-  const n = Math.max(1, columns.length);
-  const viewW = n * 24;
-  const viewH = 20;
-  const sixteenthsPerStep = (beats * 4) / Math.max(1, stepsPerBar);
-  const beatSteps = Math.max(1, stepsPerBar / Math.max(1, beats));
-
-  const events: Array<{ step: number; sixteenths: number }> = [];
-  for (let i = 0; i < columns.length; i++) {
-    const col = columns[i]!;
-    if (col.notes.length === 0) continue;
-    const minDur = col.notes.reduce((m, note) => Math.min(m, note.durationSteps ?? 1), Infinity);
-    events.push({ step: i, sixteenths: Math.max(1, minDur) * sixteenthsPerStep });
-  }
-
-  const beamGroups: Array<Array<{ step: number; sixteenths: number }>> = [];
-  let curGroup: Array<{ step: number; sixteenths: number }> = [];
-  let curBucket = -1;
-
-  for (const ev of events) {
-    if (ev.sixteenths > 2.5) {
-      if (curGroup.length) {
-        beamGroups.push(curGroup);
-        curGroup = [];
-      }
-      curBucket = -1;
-      continue;
-    }
-    const bucket = Math.floor(ev.step / beatSteps);
-    if (curGroup.length && bucket !== curBucket) {
-      beamGroups.push(curGroup);
-      curGroup = [];
-    }
-    curBucket = bucket;
-    curGroup.push(ev);
-  }
-  if (curGroup.length) beamGroups.push(curGroup);
-
-  return (
-    <svg className={styles.rhythmSvg} viewBox={`0 0 ${viewW} ${viewH}`} preserveAspectRatio="none" aria-hidden="true">
-      {events.map((ev) => {
-        if (ev.sixteenths >= 14) return null;
-        const x = ev.step * 24 + 12;
-        const yTop = ev.sixteenths >= 7 ? 7 : 2;
-        return (
-          <line key={ev.step} x1={x} y1={yTop} x2={x} y2={17} stroke="currentColor" strokeWidth={1.35} />
-        );
-      })}
-      {beamGroups.map((grp, gIdx) => {
-        if (grp.length === 1) {
-          const ev = grp[0]!;
-          const x = ev.step * 24 + 12;
-          return (
-            <g key={`flag-${gIdx}`}>
-              <path d={`M ${x} 17 L ${x + 6} 14`} stroke="currentColor" strokeWidth={1.6} fill="none" />
-              {ev.sixteenths <= 1.25 && (
-                <path d={`M ${x} 13 L ${x + 6} 10`} stroke="currentColor" strokeWidth={1.6} fill="none" />
-              )}
-            </g>
-          );
-        }
-        const x1 = grp[0]!.step * 24 + 12;
-        const x2 = grp[grp.length - 1]!.step * 24 + 12;
-        return (
-          <g key={`beam-${gIdx}`}>
-            <line x1={x1} y1={17} x2={x2} y2={17} stroke="currentColor" strokeWidth={2.4} />
-            {grp.map((ev, idx) => {
-              if (ev.sixteenths > 1.25) return null;
-              const next = grp[idx + 1];
-              const prev = grp[idx - 1];
-              if (next && next.sixteenths <= 1.25) {
-                return (
-                  <line
-                    key={`b16-${ev.step}`}
-                    x1={ev.step * 24 + 12}
-                    y1={13}
-                    x2={next.step * 24 + 12}
-                    y2={13}
-                    stroke="currentColor"
-                    strokeWidth={2.1}
-                  />
-                );
-              }
-              if (!prev || prev.sixteenths > 1.25) {
-                const bx = ev.step * 24 + 12;
-                const dir = next ? 1 : -1;
-                return (
-                  <line
-                    key={`stub-${ev.step}`}
-                    x1={bx}
-                    y1={13}
-                    x2={bx + dir * 7}
-                    y2={13}
-                    stroke="currentColor"
-                    strokeWidth={2.1}
-                  />
-                );
-              }
-              return null;
-            })}
-          </g>
-        );
-      })}
-    </svg>
-  );
-});
 
 interface InlineBarLabelInputProps {
   barNumber: number;
@@ -491,9 +378,8 @@ export function TabBuilderCanvas({
               className={`${styles.systemClef} ${sysIdx === 0 ? styles.systemClefFirst : ''}`}
               aria-hidden="true"
             >
-              <div
-                className={`${styles.clefTopSpacer} ${sys.hasArticulations ? styles.clefTopTall : ''}`}
-              />
+              <div className={styles.clefTopSpacer} />
+              {sys.hasArticulations && <div className={styles.clefArtBand} />}
               <div className={styles.clefStaff}>
                 <div className={styles.clefLinesBackdrop}>
                   {stringLabels.map((l, sIdx) => (
@@ -530,9 +416,10 @@ export function TabBuilderCanvas({
               className={styles.systemMeasures}
               style={{ gridTemplateColumns: sys.gridTemplateColumns }}
             >
-              {sysBars.map((bar) => {
+              {sysBars.map((bar, barPosInSys) => {
                 const isLastBar = bar.index === bars.length - 1;
                 const isSelectedBar = cursor.barIndex === bar.index;
+                const barWidthPx = sys.barWidths[barPosInSys] ?? 160;
                 const colGrid = { gridTemplateColumns: `repeat(${bar.stepsPerBar}, minmax(0, 1fr))` };
                 const beatSteps = Math.max(1, Math.round(bar.stepsPerBar / (bar.beats ?? 4)));
 
@@ -562,10 +449,8 @@ export function TabBuilderCanvas({
                       }
                     }}
                   >
-                    {/* Measure Meta + Clickable Custom Bar Label + Technique Row */}
-                    <div
-                      className={`${styles.measureMetaRow} ${sys.hasArticulations ? styles.measureMetaTall : ''}`}
-                    >
+                    {/* Measure Meta + Clickable Custom Bar Label */}
+                    <div className={styles.measureMetaRow}>
                       <span className={`${styles.measureNum} mono-tabular`}>
                         {bar.barNumber ?? bar.index + 1}
                       </span>
@@ -606,42 +491,12 @@ export function TabBuilderCanvas({
                         </button>
                       )}
 
-                      {bar.index > 0 && bar.beats !== bars[bar.index - 1]?.beats && (
-                        <span className={`${styles.measureTimeBadge} mono-tabular`}>{bar.beats}/4</span>
+                      {bar.index > 0 && (bar.beats ?? 4) !== (bars[bar.index - 1]?.beats ?? 4) && (
+                        <span className={`${styles.measureTimeBadge} mono-tabular`}>{bar.beats ?? 4}/4</span>
                       )}
-
-                      <div className={styles.artTrack} style={colGrid} aria-hidden="true">
-                        {bar.columns.map((col) => {
-                          const hasBend = col.notes.some((n) => n.technique === 'b');
-                          const hasVib = col.notes.some((n) => n.technique === 'v');
-                          const tech = col.notes.find(
-                            (n) => n.technique === 'h' || n.technique === 'p' || n.technique === 's',
-                          )?.technique;
-                          return (
-                            <span key={col.id} className={styles.artCell}>
-                              {hasBend ? (
-                                <svg className={styles.bendSvg} viewBox="0 -4 22 24">
-                                  <path
-                                    d="M4 18 Q13 18 14 4 M10 8 L14 3 L18 8"
-                                    fill="none"
-                                    stroke="currentColor"
-                                    strokeWidth="1.6"
-                                    strokeLinecap="round"
-                                    strokeLinejoin="round"
-                                  />
-                                </svg>
-                              ) : hasVib ? (
-                                <span className={styles.artBadge}>~</span>
-                              ) : tech ? (
-                                <span className={`${styles.artBadge} mono-tabular`}>
-                                  {tech.toUpperCase()}
-                                </span>
-                              ) : null}
-                            </span>
-                          );
-                        })}
-                      </div>
                     </div>
+
+                    {sys.hasArticulations && <div className={styles.measureArtBand} aria-hidden="true" />}
 
                     {/* 6-Line Editable Staff */}
                     <div
@@ -650,6 +505,15 @@ export function TabBuilderCanvas({
                       data-bar-idx={bar.index}
                       data-steps={bar.stepsPerBar}
                     >
+                      <TabArticulationOverlay
+                        bar={bar}
+                        nextBarFirstCol={bars[sys.startOffset + barPosInSys + 1]?.columns[0]}
+                        measureWidthPx={barWidthPx}
+                        horizontalPaddingPx={EDITOR_STAFF_PADDING_X_PX}
+                        rowHeightPx={EDITOR_STAFF_ROW_HEIGHT_PX}
+                        stringCount={tuning.stringCount}
+                        className={styles.articulationOverlaySvg}
+                      />
                       {/* Beat guide, drag selection range & playhead lane overlay */}
                       <div className={styles.colOverlayGrid} style={colGrid} aria-hidden="true">
                         {bar.columns.map((col) => {
@@ -737,10 +601,13 @@ export function TabBuilderCanvas({
 
                     {/* Footer: Beamed Rhythm Stems + Palm Mute Rails */}
                     <div className={styles.measureFooter}>
-                      <BuilderRhythmSvg
+                      <TabRhythmSvg
                         columns={bar.columns}
                         stepsPerBar={bar.stepsPerBar}
                         beats={bar.beats}
+                        measureWidthPx={barWidthPx}
+                        horizontalPaddingPx={EDITOR_STAFF_PADDING_X_PX}
+                        className={styles.rhythmSvg}
                       />
                       {pmSpans.length > 0 && (
                         <div className={styles.pmGrid} style={colGrid} aria-hidden="true">

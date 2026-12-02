@@ -23,7 +23,8 @@ function firstTag(xml: string, tag: string): string | undefined {
 }
 
 function allTagMatches(xml: string, tag: string): Array<{ attrs: string; body: string }> {
-  const re = new RegExp(`<${tag}(\\s[^>]*)?>([\\s\\S]*?)<\\/${tag}>`, 'gi');
+  // Never match self-closing tags like `<Rhythm ref="0" />`
+  const re = new RegExp(`<${tag}(\\s[^>]*[^/])?>([\\s\\S]*?)<\\/${tag}>`, 'gi');
   const out: Array<{ attrs: string; body: string }> = [];
   let m: RegExpExecArray | null;
   while ((m = re.exec(xml)) !== null) {

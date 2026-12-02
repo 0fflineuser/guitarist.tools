@@ -38,12 +38,19 @@ export interface TabBuilderToolbarProps {
   onOpenPedalboard: () => void;
   onSelectDuration: (dur: NoteDurationId) => void;
   onToggleTechnique: (tech: TabTechniqueId) => void;
+  onSetBendSemitones: (semitones: number) => void;
   onToggleTie: () => void;
   onClearSelectionOrNote: () => void;
   onDismissSelection: () => void;
   onUndo: () => void;
   onRedo: () => void;
 }
+
+const BEND_PITCH_OPTIONS: readonly { semitones: number; label: string; title: string }[] = [
+  { semitones: 1, label: '½', title: 'Half-step bend (½)' },
+  { semitones: 2, label: '1', title: 'Full-step bend (1)' },
+  { semitones: 3, label: '1½', title: '1½-step bend' },
+];
 
 const TECHNIQUES: readonly { id: TabTechniqueId; label: string; title: string }[] = [
   { id: 'h', label: 'H', title: 'Hammer-on (H)' },
@@ -84,6 +91,7 @@ export function TabBuilderToolbar({
   onOpenPedalboard,
   onSelectDuration,
   onToggleTechnique,
+  onSetBendSemitones,
   onToggleTie,
   onClearSelectionOrNote,
   onDismissSelection,
@@ -279,16 +287,33 @@ export function TabBuilderToolbar({
                   ? activeColumnPm || activeNote?.technique === 'pm'
                   : activeNote?.technique === tech.id;
               return (
-                <button
-                  key={tech.id}
-                  type="button"
-                  className={`${styles.tbBtn} ${styles.tbMono}`}
-                  aria-pressed={pressed}
-                  onClick={() => onToggleTechnique(tech.id)}
-                  title={selection ? `Apply ${tech.title} to selection` : tech.title}
-                >
-                  {tech.label}
-                </button>
+                <span key={tech.id} className={styles.toolGroup}>
+                  <button
+                    type="button"
+                    className={`${styles.tbBtn} ${styles.tbMono}`}
+                    aria-pressed={pressed}
+                    onClick={() => onToggleTechnique(tech.id)}
+                    title={selection ? `Apply ${tech.title} to selection` : tech.title}
+                  >
+                    {tech.label}
+                  </button>
+                  {tech.id === 'b' && !selection && activeNote?.technique === 'b' && (
+                    <div className={styles.bendPitchGroup} role="group" aria-label="Bend pitch">
+                      {BEND_PITCH_OPTIONS.map((opt) => (
+                        <button
+                          key={opt.semitones}
+                          type="button"
+                          className={`${styles.bendPitchBtn} ${styles.tbMono}`}
+                          aria-pressed={(activeNote.bendSemitones ?? 2) === opt.semitones}
+                          onClick={() => onSetBendSemitones(opt.semitones)}
+                          title={opt.title}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </span>
               );
             })}
 

@@ -33,6 +33,8 @@ export interface CagedStepperProps {
   config: CagedConfig;
   autoListen?: boolean;
   initialDrillMode?: CagedDrillMode;
+  /** Hide the internal Shape Drill / Scale Heatmap toggle when controlled by outer tabs. */
+  hideModeSwitch?: boolean;
   onAllShapesCompleted?: () => void;
 }
 
@@ -50,6 +52,7 @@ export function CagedStepper({
   config,
   autoListen = false,
   initialDrillMode = 'shapes',
+  hideModeSwitch = false,
   onAllShapesCompleted,
 }: CagedStepperProps) {
   const { data } = usePractice();
@@ -314,15 +317,17 @@ export function CagedStepper({
         </div>
 
         <div className={styles.topRightControls}>
-          <SegmentedControl<CagedDrillMode>
-            ariaLabel="CAGED drill mode"
-            value={drillMode}
-            onChange={(nextMode) => {
-              setDrillMode(nextMode);
-              stablePitchRef.current = { midi: null, streak: 0 };
-            }}
-            options={MODE_OPTIONS}
-          />
+          {!hideModeSwitch && (
+            <SegmentedControl<CagedDrillMode>
+              ariaLabel="CAGED drill mode"
+              value={drillMode}
+              onChange={(nextMode) => {
+                setDrillMode(nextMode);
+                stablePitchRef.current = { midi: null, streak: 0 };
+              }}
+              options={MODE_OPTIONS}
+            />
+          )}
 
           {drillMode === 'shapes' ? (
             <div className={styles.shapePills} role="tablist" aria-label="CAGED shapes">

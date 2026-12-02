@@ -3,15 +3,23 @@
 from __future__ import annotations
 
 import asyncio
+import gc
 import logging
 import queue
+import shutil
 import threading
 from pathlib import Path
 
 from app.config import AppSettings
-from app.engines.base import STEM_CATALOG, STEM_ORDER, StemSeparator
+from app.engines.base import STEM_CATALOG, STEM_ORDER, ProgressDetail, StemSeparator
 from app.engines.beat_tracker import BeatTracker
-from app.errors import BeatAnalysisError, TracksError
+from app.engines.progress_capture import (
+    check_job_cancelled,
+    interpolate_progress,
+    job_cancellation_scope,
+    torch_cancellation_guard,
+)
+from app.errors import BeatAnalysisError, JobCancelledError, JobNotFoundError, TracksError
 from app.models import (
     BeatMap,
     BeatMapStatus,
@@ -37,17 +45,21 @@ class EventBroker:
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
-        self._subscribers: dict[str, list[tuple[asyncio.AbstractEventLoop, asyncio.Queue[JobRecord]]]] = {}
+        self._subscribers: dict[
+            str, list[tuple[asyncio.AbstractEventLoop, asyncio.Queue[JobRecord | None]]]
+        ] = {}
 
-    def subscribe(self, job_id: str) -> asyncio.Queue[JobRecord]:
+    def subscribe(self, job_id: str) -> asyncio.Queue[JobRecord | None]:
         """Register an async queue for a job ID on the current event loop."""
         loop = asyncio.get_running_loop()
-        subscriber_queue: asyncio.Queue[JobRecord] = asyncio.Queue()
+        subscriber_queue: asyncio.Queue[JobRecord | None] = asyncio.Queue()
         with self._lock:
             self._subscribers.setdefault(job_id, []).append((loop, subscriber_queue))
         return subscriber_queue
 
-    def unsubscribe(self, job_id: str, subscriber_queue: asyncio.Queue[JobRecord]) -> None:
+    def unsubscribe(
+        self, job_id: str, subscriber_queue: asyncio.Queue[JobRecord | None]
+    ) -> None:
         """Remove a previously registered subscriber queue."""
         with self._lock:
             listeners = self._subscribers.get(job_id, [])
@@ -64,6 +76,28 @@ class EventBroker:
         for loop, subscriber_queue in listeners:
             if not loop.is_closed():
                 loop.call_soon_threadsafe(subscriber_queue.put_nowait, record)
+
+    def close_job(self, job_id: str) -> None:
+        """Signal all active SSE subscribers for a deleted/cancelled job to close."""
+        with self._lock:
+            listeners = list(self._subscribers.get(job_id, []))
+        for loop, subscriber_queue in listeners:
+            if not loop.is_closed():
+                loop.call_soon_threadsafe(subscriber_queue.put_nowait, None)
+
+
+def _release_accelerator_memory() -> None:
+    """Best-effort memory cleanup after cancelling a neural separation job."""
+    gc.collect()
+    try:
+        import torch
+
+        if hasattr(torch, "mps") and torch.backends.mps.is_available():
+            torch.mps.empty_cache()
+        elif torch.cuda.is_available():
+            torch.cuda.empty_cache()
+    except Exception:
+        return
 
 
 class JobWorker:
@@ -83,6 +117,10 @@ class JobWorker:
         self._beat_tracker = beat_tracker
         self._broker = broker
         self._beat_lock = threading.Lock()
+        self._cancel_lock = threading.Lock()
+        self._cancelled_jobs: set[str] = set()
+        self._active_job_id: str | None = None
+        self._active_cancel_event: threading.Event | None = None
         self._queue: queue.Queue[tuple[str, Path] | None] = queue.Queue()
         self._thread: threading.Thread | None = None
 
@@ -94,9 +132,12 @@ class JobWorker:
         self._thread.start()
 
     def stop(self) -> None:
-        """Signal the worker thread to exit cleanly after finishing the current item."""
+        """Signal the worker thread to exit cleanly after finishing or aborting the current item."""
         if self._thread is None:
             return
+        with self._cancel_lock:
+            if self._active_cancel_event is not None:
+                self._active_cancel_event.set()
         self._queue.put(None)
         self._thread.join(timeout=5.0)
         self._thread = None
@@ -105,6 +146,17 @@ class JobWorker:
         """Queue an uploaded media file for asynchronous stem separation."""
         self._queue.put((job_id, uploaded_path))
 
+    def cancel_job(self, job_id: str) -> bool:
+        """Mark a queued or active job cancelled so processing aborts immediately."""
+        was_active = False
+        with self._cancel_lock:
+            self._cancelled_jobs.add(job_id)
+            if self._active_job_id == job_id and self._active_cancel_event is not None:
+                self._active_cancel_event.set()
+                was_active = True
+        self._broker.close_job(job_id)
+        return was_active
+
     def _run_loop(self) -> None:
         while True:
             item = self._queue.get()
@@ -112,20 +164,39 @@ class JobWorker:
                 self._queue.task_done()
                 return
             job_id, uploaded_path = item
+            cancel_event = threading.Event()
+            with self._cancel_lock:
+                if job_id in self._cancelled_jobs:
+                    self._cancelled_jobs.discard(job_id)
+                    self._queue.task_done()
+                    continue
+                self._active_job_id = job_id
+                self._active_cancel_event = cancel_event
+
             try:
-                self._process_job(job_id, uploaded_path)
+                with job_cancellation_scope(job_id, cancel_event):
+                    self._process_job(job_id, uploaded_path)
             except Exception:
                 logger.exception("Unexpected worker error for job %s", job_id)
             finally:
+                with self._cancel_lock:
+                    self._active_job_id = None
+                    self._active_cancel_event = None
+                    self._cancelled_jobs.discard(job_id)
                 self._queue.task_done()
 
     def _process_job(self, job_id: str, uploaded_path: Path) -> None:
         try:
+            check_job_cancelled()
             job = self._store.get_job(job_id)
             normalized_wav = self._prepare_audio(job_id, uploaded_path)
+            check_job_cancelled()
             raw_stems = self._run_separation(job, normalized_wav)
+            check_job_cancelled()
             stems_metadata = self._encode_all_stems(job, raw_stems)
+            check_job_cancelled()
             self._analyze_beats_nonfatal(job_id, normalized_wav)
+            check_job_cancelled()
             self._emit_update(
                 job_id,
                 status=JobStatus.COMPLETED,
@@ -133,12 +204,20 @@ class JobWorker:
                 stage_message="All stems extracted and ready to mix",
                 stems=stems_metadata,
             )
+        except (JobCancelledError, JobNotFoundError):
+            logger.info("Job %s was cancelled/deleted; stopped processing", job_id)
+            self._cleanup_deleted_job_artifacts(job_id)
+            _release_accelerator_memory()
         except TracksError as exc:
             logger.warning("Job %s failed: %s", job_id, exc)
             self._emit_failure(job_id, str(exc))
         except Exception as exc:
             logger.exception("Job %s failed with unexpected error", job_id)
             self._emit_failure(job_id, f"Separation failed unexpectedly: {exc}")
+
+    def _cleanup_deleted_job_artifacts(self, job_id: str) -> None:
+        if not self._store.job_exists(job_id):
+            shutil.rmtree(self._store.job_dir(job_id), ignore_errors=True)
 
     def analyze_existing_job(self, job_id: str, *, force: bool = False) -> BeatMap:
         """Run beat tracking on demand for a completed job and persist the resulting BeatMap."""
@@ -170,12 +249,17 @@ class JobWorker:
             progress=94,
             beat_map_status=BeatMapStatus.ANALYZING,
             stage_message=f"Detecting beats & tempo changes ({self._beat_tracker.model_name})...",
+            stage_progress=10,
+            stage_detail="Running neural beat & downbeat inference...",
         )
         try:
-            with self._beat_lock:
+            with self._beat_lock, torch_cancellation_guard():
                 beat_map = self._beat_tracker.analyze(normalized_wav)
+            check_job_cancelled()
             updated = self._store.save_beat_map(job_id, beat_map)
             self._broker.publish(updated)
+        except (JobCancelledError, JobNotFoundError):
+            raise
         except Exception:
             logger.exception("Beat analysis failed for job %s; continuing without beat map", job_id)
             self._emit_update(job_id, beat_map_status=BeatMapStatus.FAILED)
@@ -209,12 +293,25 @@ class JobWorker:
         self._emit_update(
             job_id,
             status=JobStatus.EXTRACTING_AUDIO,
-            progress=10,
+            progress=8,
             stage_message="Extracting audio stream and song artwork...",
+            stage_progress=15,
+            stage_detail="Probing audio stream and checking embedded cover art...",
         )
         probe = probe_media(uploaded_path)
-        artwork = extract_artwork(
-            uploaded_path, self._store.artwork_path(job_id), probe.duration_seconds
+        artwork_dest = self._store.artwork_path(job_id)
+        if artwork_dest.is_file() and artwork_dest.stat().st_size > 0:
+            artwork: Path | None = artwork_dest
+        else:
+            artwork = extract_artwork(uploaded_path, artwork_dest, probe.duration_seconds)
+
+        self._emit_update(
+            job_id,
+            duration_seconds=probe.duration_seconds,
+            has_artwork=artwork is not None,
+            progress=12,
+            stage_progress=55,
+            stage_detail="Normalizing to 44.1 kHz stereo 16-bit WAV...",
         )
         normalized_wav = self._store.job_dir(job_id) / "normalized.wav"
         extract_normalized_wav(uploaded_path, normalized_wav, self._settings.sample_rate)
@@ -222,7 +319,9 @@ class JobWorker:
             job_id,
             duration_seconds=probe.duration_seconds,
             has_artwork=artwork is not None,
-            progress=15,
+            progress=18,
+            stage_progress=100,
+            stage_detail="Normalized audio ready for separation",
         )
         return normalized_wav
 
@@ -234,30 +333,56 @@ class JobWorker:
             mode=job.mode,
             split_guitar=job.split_guitar,
         )
-        return self._separator.separate(
-            request,
-            on_progress=lambda status, progress, msg: self._emit_update(
-                job.id, status=status, progress=progress, stage_message=msg
-            ),
-        )
+
+        def handle_progress(
+            status: JobStatus,
+            progress: int,
+            msg: str,
+            detail: ProgressDetail | None = None,
+        ) -> None:
+            updates: dict[str, object] = {
+                "status": status,
+                "progress": progress,
+                "stage_message": msg,
+            }
+            if detail is not None:
+                updates["stage_progress"] = detail.stage_progress
+                updates["stage_detail"] = detail.stage_detail
+                updates["stage_eta_seconds"] = detail.stage_eta_seconds
+                updates["stage_items_completed"] = detail.stage_items_completed
+                updates["stage_items_total"] = detail.stage_items_total
+                updates["stage_unit"] = detail.stage_unit
+            self._emit_update(job.id, **updates)
+
+        return self._separator.separate(request, on_progress=handle_progress)
 
     def _encode_all_stems(
         self, job: JobRecord, raw_stems: dict[str, Path]
     ) -> tuple[StemMetadata, ...]:
-        self._emit_update(
-            job.id,
-            status=JobStatus.ENCODING_STEMS,
-            progress=88,
-            stage_message=f"Encoding stems to {job.output_format.value.upper()}...",
-        )
         stems_dir = self._store.stems_dir(job.id)
         extension = job.output_format.value
         ordered_ids = [sid for sid in STEM_ORDER if sid in raw_stems]
         extra_ids = [sid for sid in raw_stems if sid not in STEM_ORDER]
+        all_ids = (*ordered_ids, *extra_ids)
+        total_stems = max(1, len(all_ids))
+
+        self._emit_update(
+            job.id,
+            status=JobStatus.ENCODING_STEMS,
+            progress=86,
+            stage_message=f"Encoding stems to {job.output_format.value.upper()}...",
+            stage_progress=0,
+            stage_detail=f"Encoding 0 / {total_stems} stems...",
+            stage_items_completed=0,
+            stage_items_total=total_stems,
+            stage_unit="stems",
+        )
 
         results: list[StemMetadata] = []
-        for stem_id in (*ordered_ids, *extra_ids):
+        for idx, stem_id in enumerate(all_ids, start=1):
+            check_job_cancelled()
             descriptor = STEM_CATALOG.get(stem_id)
+            label = descriptor.label if descriptor else stem_id.replace("_", " ").title()
             filename = f"{stem_id}.{extension}"
             destination = encode_stem_output(
                 raw_stems[stem_id], stems_dir / filename, job.output_format
@@ -265,7 +390,7 @@ class JobWorker:
             results.append(
                 StemMetadata(
                     id=stem_id,
-                    label=descriptor.label if descriptor else stem_id.replace("_", " ").title(),
+                    label=label,
                     group=descriptor.group if descriptor else "other",
                     filename=filename,
                     format=job.output_format,
@@ -275,13 +400,29 @@ class JobWorker:
                     parent_stem=descriptor.parent_stem if descriptor else None,
                 )
             )
+            pct = int(round((idx / total_stems) * 100))
+            self._emit_update(
+                job.id,
+                progress=interpolate_progress(86, 93, pct),
+                stage_progress=pct,
+                stage_detail=f"Encoded {idx} / {total_stems} stems ({label})",
+                stage_items_completed=idx,
+                stage_items_total=total_stems,
+                stage_unit="stems",
+            )
         return tuple(results)
 
     def _emit_update(self, job_id: str, **updates: object) -> None:
-        updated = self._store.update_job(job_id, **updates)
+        check_job_cancelled()
+        try:
+            updated = self._store.update_job(job_id, **updates)
+        except JobNotFoundError as exc:
+            raise JobCancelledError(f"Job '{job_id}' was deleted during processing.") from exc
         self._broker.publish(updated)
 
     def _emit_failure(self, job_id: str, message: str) -> None:
+        if not self._store.job_exists(job_id):
+            return
         updated = self._store.update_job(
             job_id,
             status=JobStatus.FAILED,

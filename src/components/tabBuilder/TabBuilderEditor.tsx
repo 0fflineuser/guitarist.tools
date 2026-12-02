@@ -13,6 +13,7 @@ import {
   normalizeSelectionRange,
   pasteMeasureAfter,
   replaceMeasureWithCopy,
+  setBendSemitonesAtCursor,
   setDurationAtCursor,
   setDurationForRange,
   setFretAtCursor,
@@ -410,6 +411,13 @@ export function TabBuilderEditor({
     [bars, commitBars, safeCursor, safeSelection],
   );
 
+  const handleSetBendSemitones = useCallback(
+    (semitones: number) => {
+      commitBars(setBendSemitonesAtCursor(bars, safeCursor, semitones), `Set bend pitch`);
+    },
+    [bars, commitBars, safeCursor],
+  );
+
   const handleToggleTie = useCallback(() => {
     if (safeSelection) {
       commitBars(toggleTieForRange(bars, safeSelection), 'Toggled tie across selection');
@@ -644,6 +652,7 @@ export function TabBuilderEditor({
         onOpenPedalboard={() => setPedalboardOpen(true)}
         onSelectDuration={handleSelectDuration}
         onToggleTechnique={handleToggleTechnique}
+        onSetBendSemitones={handleSetBendSemitones}
         onToggleTie={handleToggleTie}
         onClearSelectionOrNote={handleClearSelectionOrNote}
         onDismissSelection={() => {

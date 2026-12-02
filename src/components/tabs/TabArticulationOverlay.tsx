@@ -1,0 +1,152 @@
+import { memo, useMemo } from 'react';
+import type { TabBar, TabColumn } from '../../domain/tabModel';
+import { computeBarArticulationGeometry } from '../../domain/tabArticulationGeometry';
+
+export interface TabArticulationOverlayProps {
+  bar: TabBar;
+  nextBarFirstCol?: TabColumn;
+  measureWidthPx: number;
+  horizontalPaddingPx: number;
+  rowHeightPx: number;
+  stringCount: number;
+  zoom?: number;
+  className?: string;
+}
+
+/**
+ * Crisp 1:1 pixel-space SVG engraving overlay for guitar bends (sweeping J-arrows + pitch labels),
+ * legato slurs (`H` / `P`), bold sawtooth vibrato waves, and diagonal slide lines.
+ */
+export const TabArticulationOverlay = memo(function TabArticulationOverlay({
+  bar,
+  nextBarFirstCol,
+  measureWidthPx,
+  horizontalPaddingPx,
+  rowHeightPx,
+  stringCount,
+  zoom = 1,
+  className,
+}: TabArticulationOverlayProps) {
+  const safeZoom = Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
+  const staffInnerW = Math.max(40, measureWidthPx - horizontalPaddingPx * 2);
+  const staffH = stringCount * rowHeightPx;
+
+  const geom = useMemo(
+    () =>
+      computeBarArticulationGeometry(bar, staffInnerW, rowHeightPx, safeZoom, nextBarFirstCol),
+    [bar, nextBarFirstCol, rowHeightPx, safeZoom, staffInnerW],
+  );
+
+  if (
+    geom.bends.length === 0 &&
+    geom.legatos.length === 0 &&
+    geom.vibratos.length === 0 &&
+    geom.slides.length === 0 &&
+    geom.ties.length === 0
+  ) {
+    return null;
+  }
+
+  const strokeW = 1.5 * safeZoom;
+  const tieStrokeW = 1.35 * safeZoom;
+  const vibStrokeW = 1.85 * safeZoom;
+  const labelFontSize = 10.5 * safeZoom;
+
+  return (
+    <svg
+      className={className}
+      viewBox={`0 0 ${staffInnerW} ${staffH}`}
+      aria-hidden="true"
+    >
+      {/* Sustain / Tie arcs (intra-bar and cross-barline) */}
+      {geom.ties.map((tie) => (
+        <path
+          key={tie.key}
+          d={tie.path}
+          fill="none"
+          stroke="currentColor"
+          strokeWidth={tieStrokeW}
+          strokeLinecap="round"
+          opacity={0.88}
+        />
+      ))}
+
+      {/* Sweeping bend arrows with solid arrowheads & pitch labels */}
+      {geom.bends.map((bend) => (
+        <g key={bend.key}>
+          {bend.curves.map((d, idx) => (
+            <path
+              key={idx}
+              d={d}
+              fill="none"
+              stroke="currentColor"
+              strokeWidth={strokeW}
+              strokeLinecap="round"
+            />
+          ))}
+          <path d={bend.arrowPath} fill="currentColor" />
+          <text
+            x={bend.tipX}
+            y={bend.labelY}
+            textAnchor="middle"
+            fontSize={labelFontSize}
+            fontWeight={700}
+            fill="currentColor"
+          >
+            {bend.label}
+          </text>
+        </g>
+      ))}
+
+      {/* Prominent sawtooth vibrato waves */}
+      {geom.vibratos.map((vib) => (
+        <path
+          key={vib.key}
+          d={vib.wavePath}
+          fill="none"
+          stroke="currentColor"
+          strokeWidth={vibStrokeW}
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+      ))}
+
+      {/* Legato hammer-on / pull-off slur arcs + bold H/P markers */}
+      {geom.legatos.map((leg) => (
+        <g key={leg.key}>
+          <path
+            d={leg.slurPath}
+            fill="none"
+            stroke="currentColor"
+            strokeWidth={strokeW}
+            strokeLinecap="round"
+          />
+          <text
+            x={leg.labelX}
+            y={leg.labelY}
+            textAnchor="middle"
+            fontSize={labelFontSize}
+            fontWeight={700}
+            fill="currentColor"
+          >
+            {leg.label}
+          </text>
+        </g>
+      ))}
+
+      {/* Diagonal slide connectors */}
+      {geom.slides.map((slide) => (
+        <line
+          key={slide.key}
+          x1={slide.x1}
+          y1={slide.y1}
+          x2={slide.x2}
+          y2={slide.y2}
+          stroke="currentColor"
+          strokeWidth={strokeW}
+          strokeLinecap="round"
+        />
+      ))}
+    </svg>
+  );
+});

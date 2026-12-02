@@ -272,8 +272,8 @@ function detectVectorSystems(
       const spans = group.map((l) => l.x1 - l.x0);
       const maxSpan = Math.max(...spans);
       const minSpan = Math.min(...spans);
-      // Reject 5-line treble staves + 1 shorter ledger/beam line
-      if (minSpan < maxSpan * 0.78) continue;
+      // Reject 5-line treble staves + short ledger line while allowing densely-fretted TAB edges
+      if (minSpan < maxSpan * 0.45) continue;
 
       const yTop = group[0]!.y;
       const yBot = group[stringCount - 1]!.y;
@@ -283,7 +283,7 @@ function detectVectorSystems(
       const frets = fretTokens.filter((tok) => {
         const cx = tok.x + tok.w * 0.5;
         const cy = tok.y + tok.h * 0.28;
-        return cx >= xMin - 4 && cx <= xMax + 4 && cy >= yBot - avgGap * 0.45 && cy <= yTop + avgGap * 0.45 && tok.h <= avgGap * 1.4;
+        return cx >= xMin - 4 && cx <= xMax + 4 && cy >= yBot - avgGap * 0.45 && cy <= yTop + avgGap * 0.45 && tok.h <= avgGap * 1.55;
       }).length;
       if (fretTokens.length > 0 && frets === 0) continue;
 
@@ -303,11 +303,12 @@ function detectVectorSystems(
     candidates.push({ staffYs: group.map((g) => g.y), xMin, xMax, barXs, gap: bestMatch.gap, frets: bestMatch.frets });
   }
 
-  // On dual-staff pages (5-line treble ~4.5pt vs 6-line TAB ~6.75pt), discard smaller-gap treble impostors
+  // On dual-staff pages (5-line treble ~4.5pt vs 6-line TAB ~6.75pt), anchor on the fret-richest system's gap
   if (candidates.length >= 2) {
-    const maxGap = Math.max(...candidates.map((c) => c.gap));
-    const tabGapCandidates = candidates.filter((c) => c.gap >= maxGap * 0.80);
-    if (tabGapCandidates.length > 0) return tabGapCandidates;
+    const anchor = candidates.reduce((best, c) => (c.frets > best.frets ? c : best), candidates[0]!);
+    const refGap = anchor.gap;
+    const consistent = candidates.filter((c) => c.gap >= refGap * 0.80 && c.gap <= refGap * 1.25);
+    if (consistent.length > 0) return consistent;
   }
   return candidates;
 }
@@ -324,7 +325,7 @@ function computeModalFretHeight(
     const yBot = sys.staffYs[stringCount - 1]!;
     for (const tok of tokens) {
       if (!parseSingleFretToken(tok.str)) continue;
-      if (tok.h > sys.gap * 1.4) continue;
+      if (tok.h > sys.gap * 1.55) continue;
       const cx = tok.x + tok.w * 0.5;
       const cy = tok.y + tok.h * 0.28;
       if (cx < sys.xMin - 4 || cx > sys.xMax + 4 || cy < yBot - sys.gap * 0.45 || cy > yTop + sys.gap * 0.45) continue;
@@ -360,7 +361,7 @@ function buildBarFromVectorWindow(
     const cx = tok.x + tok.w * 0.5;
     if (cx < bx0 - 2 || cx > bx1 + 2) continue;
     if (tok.y < yBot - gap * 0.45 || tok.y > yTop + gap * 0.45) continue;
-    if (tok.h > gap * 1.35) continue;
+    if (tok.h > gap * 1.55) continue;
     if (modalFretH !== null && Math.abs(tok.h - modalFretH) > Math.max(0.8, modalFretH * 0.20)) continue;
 
     const hit = parseSingleFretToken(tok.str);
