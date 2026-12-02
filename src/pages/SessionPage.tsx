@@ -343,7 +343,7 @@ export default function SessionPage() {
         <p style={{ marginBlock: 'var(--space-3)', color: 'var(--text-secondary)' }}>
           This workout no longer exists. Head back to Today or the Routine Builder.
         </p>
-        <Button variant="primary" onClick={() => navigate('/')}>
+        <Button variant="primary" onClick={() => navigate('/today')}>
           Back to Today
         </Button>
       </Card>
@@ -383,7 +383,7 @@ export default function SessionPage() {
           min). Keep showing up daily!
         </p>
         <div className={styles.summaryActions}>
-          <Button variant="primary" size="md" icon="home" onClick={() => navigate('/')}>
+          <Button variant="primary" size="md" icon="home" onClick={() => navigate('/today')}>
             Back to Today
           </Button>
           <Button variant="secondary" size="md" icon="bar_chart" onClick={() => navigate('/statistics')}>

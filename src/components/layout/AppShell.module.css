@@ -37,31 +37,6 @@
     flex-shrink: 0;
   }
 
-  .brandSvg {
-    display: block;
-    inline-size: 100%;
-    block-size: 100%;
-  }
-
-  .brandName {
-    display: inline-flex;
-    align-items: baseline;
-    font-weight: var(--weight-semibold);
-    font-size: var(--text-md);
-    letter-spacing: -0.025em;
-    line-height: 1;
-    white-space: nowrap;
-  }
-
-  .brandPrimary {
-    color: var(--text-primary);
-  }
-
-  .brandTld {
-    color: var(--text-secondary);
-    font-weight: var(--weight-medium);
-  }
-
   .sideNav {
     display: flex;
     flex-direction: column;

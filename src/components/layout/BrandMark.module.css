@@ -1,0 +1,30 @@
+@layer components {
+  .svg {
+    display: block;
+    inline-size: 100%;
+    block-size: 100%;
+  }
+
+  .wordmark {
+    display: inline-flex;
+    align-items: baseline;
+    font-weight: var(--weight-semibold);
+    font-size: var(--text-md);
+    letter-spacing: -0.025em;
+    line-height: 1;
+    white-space: nowrap;
+  }
+
+  .wordmarkMd {
+    font-size: 1.05rem;
+  }
+
+  .primary {
+    color: var(--text-primary);
+  }
+
+  .tld {
+    color: var(--text-secondary);
+    font-weight: var(--weight-medium);
+  }
+}

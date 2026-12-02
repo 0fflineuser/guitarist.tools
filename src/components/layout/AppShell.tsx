@@ -1,68 +1,11 @@
-import { useEffect, useId, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
+import { useEffect, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
 import { NavLink, useLocation, useNavigate } from 'react-router-dom';
 import { getRuntimeCapabilities } from '../../audio/runtimeCapabilities';
 import { useNavigationGuard } from '../../state/navigationGuard';
 import { AppToastHost } from '../ui/AppToastHost';
+import { BrandLogoMark, BrandWordmark } from './BrandMark';
 import { CommandPalette } from './CommandPalette';
 import styles from './AppShell.module.css';
-
-function BrandWordmark() {
-  return (
-    <span className={styles.brandName}>
-      <span className={styles.brandPrimary}>guitarist</span>
-      <span className={styles.brandTld}>.tools</span>
-    </span>
-  );
-}
-
-function BrandLogoMark({ size }: { size: number }) {
-  const uid = useId().replace(/[^a-zA-Z0-9_-]/g, '');
-  const bgId = `brand-bg-${uid}`;
-  const accentId = `brand-accent-${uid}`;
-
-  return (
-    <svg
-      width={size}
-      height={size}
-      viewBox="0 0 64 64"
-      fill="none"
-      aria-hidden="true"
-      className={styles.brandSvg}
-    >
-      <defs>
-        <linearGradient id={bgId} x1="32" y1="0" x2="32" y2="64" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#17171f" />
-          <stop offset="100%" stopColor="#09090c" />
-        </linearGradient>
-        <linearGradient id={accentId} x1="32" y1="18" x2="32" y2="45" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#9ca5ff" />
-          <stop offset="100%" stopColor="#6b77ff" />
-        </linearGradient>
-      </defs>
-      <rect
-        x="1"
-        y="1"
-        width="62"
-        height="62"
-        rx="15"
-        fill={`url(#${bgId})`}
-        stroke="#ffffff"
-        strokeOpacity="0.16"
-        strokeWidth="1.5"
-      />
-      <path
-        d="M32 11.5C20.5 11.5 13.5 16.4 13.5 24.4C13.5 34.4 22.8 47.4 29.7 52.7C31.05 53.75 32.95 53.75 34.3 52.7C41.2 47.4 50.5 34.4 50.5 24.4C50.5 16.4 43.5 11.5 32 11.5Z"
-        fill="#191922"
-        stroke="#f4f4f5"
-        strokeWidth="3.2"
-        strokeLinejoin="round"
-      />
-      <rect x="22.2" y="23.5" width="3.8" height="14.5" rx="1.9" fill="#f4f4f5" fillOpacity="0.92" />
-      <rect x="30.1" y="18.5" width="3.8" height="24.5" rx="1.9" fill={`url(#${accentId})`} />
-      <rect x="38.0" y="23.5" width="3.8" height="14.5" rx="1.9" fill="#f4f4f5" fillOpacity="0.92" />
-    </svg>
-  );
-}
 
 interface NavItem {
   to: string;
@@ -81,7 +24,7 @@ const NAV_GROUPS: readonly NavGroup[] = [
   {
     label: 'Practice',
     items: [
-      { to: '/', label: 'Today', icon: 'play_circle', end: true },
+      { to: '/today', label: 'Today', icon: 'play_circle', end: true },
       { to: '/exercises', label: 'Exercises', icon: 'graphic_eq' },
       { to: '/workouts', label: 'Builder', icon: 'tune' },
       { to: '/tabs', label: 'Tabs', icon: 'queue_music' },
@@ -102,7 +45,7 @@ const NAV_GROUPS: readonly NavGroup[] = [
 const MOBILE_TABS: readonly NavItem[] = [...NAV_GROUPS[0]!.items];
 
 const ROUTE_TITLES: ReadonlyArray<{ match: (path: string) => boolean; title: string }> = [
-  { match: (p) => p === '/', title: 'Daily Practice · guitarist.tools' },
+  { match: (p) => p === '/' || p === '/today', title: 'Daily Practice · guitarist.tools' },
   { match: (p) => p.startsWith('/exercises'), title: 'Exercises · guitarist.tools' },
   { match: (p) => p.startsWith('/workouts'), title: 'Routine Builder · guitarist.tools' },
   { match: (p) => p.startsWith('/session'), title: 'Practice Session · guitarist.tools' },

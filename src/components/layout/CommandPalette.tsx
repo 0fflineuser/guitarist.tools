@@ -47,7 +47,7 @@ export function CommandPalette({ open, onClose }: CommandPaletteProps) {
 
     const activeToday = resolveActiveTodayWorkout(data);
     const list: PaletteCommand[] = [
-      { id: 'nav-today', label: 'Go to Today', group: 'Navigate', icon: 'play_circle', keywords: 'home daily practice', run: () => go('/') },
+      { id: 'nav-today', label: 'Go to Today', group: 'Navigate', icon: 'play_circle', keywords: 'home daily practice', run: () => go('/today') },
       { id: 'nav-exercises', label: 'Go to Exercises', group: 'Navigate', icon: 'graphic_eq', keywords: 'gallop bend legato caged heatmap', run: () => go('/exercises') },
       { id: 'nav-builder', label: 'Go to Routine Builder', group: 'Navigate', icon: 'tune', keywords: 'workouts routines drag drop', run: () => go('/workouts') },
       { id: 'nav-tabs', label: 'Go to Tabs Library', group: 'Navigate', icon: 'queue_music', keywords: 'guitar pro editor pdf musicxml', run: () => go('/tabs') },
