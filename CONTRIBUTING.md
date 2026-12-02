@@ -1,6 +1,20 @@
 # Contributing to guitarist.tools
 
-Thank you for wanting to contribute to **guitarist.tools**! This guide explains the project's philosophy, architecture, coding practices, and how to set up a local development environment.
+Thank you for wanting to contribute to **guitarist.tools**! This guide explains our current contribution focus, the project's philosophy, architecture, coding practices, and how to set up a local development environment.
+
+---
+
+## Contribution Focus & Proposing Changes
+
+Right now, our primary focus for contributions is **fixing bugs** and **polishing existing features**, including:
+
+- Fixing bugs, edge cases, and regressions across the web and desktop apps.
+- Polishing and completing existing workflows—for example, adding missing functionality for authoring tabs and making it more ergonomic to create and edit new tabs.
+- Fixing performance issues, UI/audio jank, or memory leaks.
+
+### Proposing New Features
+
+**Please start a discussion on GitHub before implementing a new feature.** Unsolicited pull requests introducing net-new features may be closed if they don't align with the current roadmap or product direction. Opening a GitHub Discussion (or issue) first lets us align on scope, UX, and architecture before you invest time writing code.
 
 ---
 
@@ -142,7 +156,8 @@ cd src-tauri/tracks-engine && pytest -q
 ```
 
 ### Pull Request Guidelines
-- Keep PRs focused on a single feature, bug fix, or refactor.
+- For any new feature, link to the approved GitHub Discussion or issue where the design was agreed upon first.
+- Keep PRs focused on a single bug fix, polish improvement, performance fix, or agreed-upon feature.
 - Include unit tests for any new domain logic, DSP math, parser behavior, or API endpoint.
 - For UI changes, attach before/after screenshots (or short clips) and confirm there are no layout shifts or keyboard-focus regressions.
 - Never commit local runtime artifacts (`models_cache/`, `jobs.sqlite3`, `.venv/`, `dist/`, `target/`).
