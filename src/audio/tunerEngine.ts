@@ -1,5 +1,12 @@
 import { PitchDetector } from 'pitchy';
 import { getSharedAudioContext } from './audioContext';
+import {
+  findBetterGuitarInterfaceId,
+  isValidWebChannelMode,
+  resolvePreferredInputDeviceId,
+  selectChannelBuffer,
+  type WebInputChannelMode,
+} from './channelSelection';
 
 export interface TunerPitch {
   midiNote: number;
@@ -13,16 +20,39 @@ export interface TunerSnapshot {
   devices: MediaDeviceInfo[];
   selectedDeviceId: string;
   activeDeviceLabel: string | null;
+  detectedChannelCount: number;
+  channelMode: WebInputChannelMode;
   pitch: TunerPitch | null;
 }
 
 export type TunerOnsetListener = (atMs: number, strength: number) => void;
 
+const STORAGE_CHANNEL_MODE = 'gt_tuner_channel_mode';
+const MAX_ANALYSED_CHANNELS = 4;
+const ANALYSER_FFT_SIZE = 2048;
 const MIN_RMS = 0.014;
 const MIN_CLARITY = 0.8;
 const ONSET_MIN_RMS = 0.032;
 const ONSET_RATIO = 1.65;
 const ONSET_DEBOUNCE_MS = 55;
+
+function readSavedChannelMode(): WebInputChannelMode {
+  try {
+    const raw = window.localStorage.getItem(STORAGE_CHANNEL_MODE);
+    if (isValidWebChannelMode(raw)) return raw;
+  } catch {
+    // Ignore storage read errors.
+  }
+  return 'auto';
+}
+
+function saveChannelMode(mode: WebInputChannelMode): void {
+  try {
+    window.localStorage.setItem(STORAGE_CHANNEL_MODE, mode);
+  } catch {
+    // Storage failures fail gracefully.
+  }
+}
 
 function freqToPitch(frequency: number): TunerPitch {
   const midiNote = Math.round(69 + 12 * Math.log2(frequency / 440));
@@ -56,13 +86,16 @@ export class TunerEngine {
     devices: [],
     selectedDeviceId: '',
     activeDeviceLabel: null,
+    detectedChannelCount: 1,
+    channelMode: readSavedChannelMode(),
     pitch: null,
   };
   private listeners = new Set<() => void>();
   private onsetListeners = new Set<TunerOnsetListener>();
   private stream: MediaStream | null = null;
   private source: MediaStreamAudioSourceNode | null = null;
-  private analyser: AnalyserNode | null = null;
+  private splitter: ChannelSplitterNode | null = null;
+  private analysers: AnalyserNode[] = [];
   private rafId: number | null = null;
   private activeLeases = 0;
 
@@ -105,32 +138,51 @@ export class TunerEngine {
 
     try {
       if (!navigator.mediaDevices?.getUserMedia) throw new Error('unsupported');
-      this.stream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          ...(deviceId ? { deviceId: { ideal: deviceId } } : {}),
-          echoCancellation: false,
-          autoGainControl: false,
-          noiseSuppression: false,
-        },
-      });
+      const targetDeviceId = await resolvePreferredInputDeviceId(deviceId);
+      const openStream = (id: string) =>
+        navigator.mediaDevices.getUserMedia({
+          audio: {
+            ...(id ? { deviceId: { ideal: id } } : {}),
+            channelCount: { ideal: MAX_ANALYSED_CHANNELS },
+            echoCancellation: false,
+            autoGainControl: false,
+            noiseSuppression: false,
+          },
+        });
+
+      this.stream = await openStream(targetDeviceId);
 
       const allDevices = await navigator.mediaDevices.enumerateDevices();
       const inputs = allDevices.filter((d) => d.kind === 'audioinput');
-      const track = this.stream.getAudioTracks()[0];
-      const activeId = track?.getSettings().deviceId ?? deviceId;
+      let track = this.stream.getAudioTracks()[0];
+      let activeId = track?.getSettings().deviceId ?? targetDeviceId;
+
+      if (!deviceId) {
+        const betterId = findBetterGuitarInterfaceId(inputs, activeId);
+        if (betterId) {
+          this.stream.getTracks().forEach((t) => t.stop());
+          this.stream = await openStream(betterId);
+          track = this.stream.getAudioTracks()[0];
+          activeId = track?.getSettings().deviceId ?? betterId;
+        }
+      }
+
       const matchedDev = inputs.find((d) => d.deviceId === activeId);
       const activeDeviceLabel = matchedDev?.label || track?.label || null;
 
-      this.analyser = ctx.createAnalyser();
-      this.analyser.fftSize = 2048;
       this.source = ctx.createMediaStreamSource(this.stream);
-      this.source.connect(this.analyser);
+      const detectedChannelCount = Math.max(
+        1,
+        track?.getSettings().channelCount ?? this.source.channelCount ?? 1,
+      );
+      this.attachChannelAnalysers(ctx, detectedChannelCount);
 
       this.update({
         status: 'connected',
         devices: inputs,
         selectedDeviceId: activeId,
         activeDeviceLabel,
+        detectedChannelCount,
       });
       this.startLoop(ctx);
     } catch (err) {
@@ -140,13 +192,20 @@ export class TunerEngine {
         error: mapAudioError(err),
         pitch: null,
         activeDeviceLabel: null,
+        detectedChannelCount: 1,
       });
     }
   }
 
   public disconnect(): void {
     this.teardown();
-    this.update({ status: 'idle', pitch: null, error: null, activeDeviceLabel: null });
+    this.update({
+      status: 'idle',
+      pitch: null,
+      error: null,
+      activeDeviceLabel: null,
+      detectedChannelCount: 1,
+    });
   }
 
   public selectDevice(deviceId: string): void {
@@ -156,17 +215,47 @@ export class TunerEngine {
     }
   }
 
+  public setChannelMode(mode: WebInputChannelMode): void {
+    saveChannelMode(mode);
+    this.update({ channelMode: mode });
+  }
+
+  private attachChannelAnalysers(ctx: AudioContext, channelCount: number): void {
+    if (!this.source) return;
+    const chCount = Math.min(MAX_ANALYSED_CHANNELS, Math.max(1, channelCount));
+    const splitter = ctx.createChannelSplitter(chCount);
+    splitter.channelCount = chCount;
+    splitter.channelCountMode = 'explicit';
+    splitter.channelInterpretation = 'discrete';
+    this.source.connect(splitter);
+    this.splitter = splitter;
+
+    const analysers: AnalyserNode[] = [];
+    for (let ch = 0; ch < chCount; ch++) {
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = ANALYSER_FFT_SIZE;
+      splitter.connect(analyser, ch);
+      analysers.push(analyser);
+    }
+    this.analysers = analysers;
+  }
+
   private startLoop(ctx: AudioContext): void {
-    if (!this.analyser) return;
-    const detector = PitchDetector.forFloat32Array(this.analyser.fftSize);
-    const buffer = new Float32Array(detector.inputLength);
+    if (this.analysers.length === 0) return;
+    const detector = PitchDetector.forFloat32Array(ANALYSER_FFT_SIZE);
+    const channelBuffers = this.analysers.map(
+      () => new Float32Array(new ArrayBuffer(detector.inputLength * 4)),
+    );
     let emaRms = 0;
     let lastOnsetMs = -Infinity;
 
     const tick = () => {
       this.rafId = window.requestAnimationFrame(tick);
-      if (!this.analyser) return;
-      this.analyser.getFloatTimeDomainData(buffer);
+      if (this.analysers.length === 0) return;
+      for (let ch = 0; ch < this.analysers.length; ch++) {
+        this.analysers[ch]!.getFloatTimeDomainData(channelBuffers[ch]!);
+      }
+      const buffer = selectChannelBuffer(channelBuffers, this.snapshot.channelMode);
 
       let sumSq = 0;
       let peak = 0;
@@ -176,7 +265,7 @@ export class TunerEngine {
         const abs = Math.abs(sample);
         if (abs > peak) peak = abs;
       }
-      const rms = Math.sqrt(sumSq / buffer.length);
+      const rms = Math.sqrt(sumSq / Math.max(1, buffer.length));
 
       const nowMs = performance.now();
       if (
@@ -212,9 +301,12 @@ export class TunerEngine {
     }
     this.stream?.getTracks().forEach((t) => t.stop());
     this.stream = null;
+    this.splitter?.disconnect();
+    this.splitter = null;
+    this.analysers.forEach((a) => a.disconnect());
+    this.analysers = [];
     this.source?.disconnect();
     this.source = null;
-    this.analyser = null;
   }
 
   private update(patch: Partial<TunerSnapshot>): void {

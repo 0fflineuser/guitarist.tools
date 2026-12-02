@@ -13,6 +13,7 @@ import {
   type ScheduledTarget,
 } from '../../domain/rhythm';
 import { MetronomeEngine, type MetronomeStepInfo } from '../../audio/metronome';
+import { getWebChannelOptions, type WebInputChannelMode } from '../../audio/channelSelection';
 import { rhythmInput } from '../../audio/rhythmInput';
 import { usePractice } from '../../state/store';
 import { getExerciseStats } from '../../domain/progress';
@@ -398,16 +399,18 @@ export function RhythmSyncMonitor({ initialPatternId = 'gallop', initialBpm }: R
             </select>
           </label>
 
-          {isConnected && inputSnap.detectedChannelCount >= 3 && (
+          {isConnected && inputSnap.detectedChannelCount >= 2 && (
             <label className={styles.inlineField}>
-              <span>USB Channels (Dry DI recommended)</span>
+              <span>Input Channel</span>
               <select
                 value={inputSnap.channelMode}
-                onChange={(e) => rhythmInput.setChannelMode(e.target.value as 'auto' | 'ch1-2' | 'ch3-4')}
+                onChange={(e) => rhythmInput.setChannelMode(e.target.value as WebInputChannelMode)}
               >
-                <option value="ch3-4">Ch 3–4 (Dry DI — cleanest pick attacks)</option>
-                <option value="ch1-2">Ch 1–2 (Wet Amp Output)</option>
-                <option value="auto">Ch 1 (Default Mono)</option>
+                {getWebChannelOptions(inputSnap.detectedChannelCount).map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
               </select>
             </label>
           )}

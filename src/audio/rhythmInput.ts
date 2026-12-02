@@ -1,7 +1,14 @@
 import { getSharedAudioContext } from './audioContext';
+import {
+  findBetterGuitarInterfaceId,
+  isValidWebChannelMode,
+  resolvePreferredInputDeviceId,
+  selectChannelBuffer,
+  type WebInputChannelMode,
+} from './channelSelection';
 import { ONSET_WORKLET_SOURCE } from './onsetWorkletSource';
 
-export type InputChannelMode = 'auto' | 'ch1-2' | 'ch3-4';
+export type InputChannelMode = WebInputChannelMode;
 
 export interface RhythmInputSnapshot {
   status: 'idle' | 'connecting' | 'connected' | 'error';
@@ -37,7 +44,7 @@ function readNumber(key: string, fallback: number): number {
 function readChannelMode(): InputChannelMode {
   try {
     const raw = window.localStorage.getItem(STORAGE_CHANNEL_MODE);
-    if (raw === 'ch1-2' || raw === 'ch3-4') return raw;
+    if (isValidWebChannelMode(raw)) return raw;
   } catch {
     // Ignore storage read errors.
   }
@@ -93,7 +100,8 @@ export class RhythmInputEngine {
   private source: MediaStreamAudioSourceNode | null = null;
   private workletNode: AudioWorkletNode | null = null;
   private silentGain: GainNode | null = null;
-  private fallbackAnalyser: AnalyserNode | null = null;
+  private fallbackSplitter: ChannelSplitterNode | null = null;
+  private fallbackAnalysers: AnalyserNode[] = [];
   private rafId: number | null = null;
   private workletLoadedCtx: WeakSet<AudioContext> = new WeakSet();
   private minDebounceSec = 0.045;
@@ -149,28 +157,42 @@ export class RhythmInputEngine {
 
     try {
       if (!navigator.mediaDevices?.getUserMedia) throw new Error('unsupported');
-      // Request up to 4 channels so USB-C interfaces like Fractal AM4 can expose Ch 3-4 Dry DI.
-      this.stream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          ...(deviceId ? { deviceId: { ideal: deviceId } } : {}),
-          channelCount: { ideal: 4 },
-          echoCancellation: false,
-          autoGainControl: false,
-          noiseSuppression: false,
-        },
-      });
+      const targetDeviceId = await resolvePreferredInputDeviceId(deviceId);
+      const openStream = (id: string) =>
+        navigator.mediaDevices.getUserMedia({
+          audio: {
+            ...(id ? { deviceId: { ideal: id } } : {}),
+            channelCount: { ideal: 4 },
+            echoCancellation: false,
+            autoGainControl: false,
+            noiseSuppression: false,
+          },
+        });
+
+      // Request up to 4 channels so USB interfaces (Focusrite Scarlett, Fractal AM4, etc.) expose all inputs.
+      this.stream = await openStream(targetDeviceId);
 
       const devices = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'audioinput');
-      const trackSettings = this.stream.getAudioTracks()[0]?.getSettings();
-      const activeId = trackSettings?.deviceId ?? deviceId;
-      const detectedChannels = trackSettings?.channelCount ?? 1;
-      const hwLatencyMs = Math.round(((ctx.baseLatency ?? 0) + (ctx.outputLatency ?? 0)) * 1000);
+      let trackSettings = this.stream.getAudioTracks()[0]?.getSettings();
+      let activeId = trackSettings?.deviceId ?? targetDeviceId;
+
+      if (!deviceId) {
+        const betterId = findBetterGuitarInterfaceId(devices, activeId);
+        if (betterId) {
+          this.stream.getTracks().forEach((t) => t.stop());
+          this.stream = await openStream(betterId);
+          trackSettings = this.stream.getAudioTracks()[0]?.getSettings();
+          activeId = trackSettings?.deviceId ?? betterId;
+        }
+      }
 
       this.source = ctx.createMediaStreamSource(this.stream);
+      const detectedChannels = Math.max(1, trackSettings?.channelCount ?? this.source.channelCount ?? 1);
+      const hwLatencyMs = Math.round(((ctx.baseLatency ?? 0) + (ctx.outputLatency ?? 0)) * 1000);
       const usedWorklet = await this.attachWorklet(ctx, detectedChannels);
 
       if (!usedWorklet) {
-        this.attachFallbackAnalyser(ctx);
+        this.attachFallbackAnalyser(ctx, detectedChannels);
       }
 
       this.update({
@@ -254,20 +276,37 @@ export class RhythmInputEngine {
     }
   }
 
-  private attachFallbackAnalyser(ctx: AudioContext): void {
+  private attachFallbackAnalyser(ctx: AudioContext, channelCount: number): void {
     if (!this.source) return;
-    this.fallbackAnalyser = ctx.createAnalyser();
-    this.fallbackAnalyser.fftSize = 1024;
-    this.source.connect(this.fallbackAnalyser);
+    const chCount = Math.min(4, Math.max(1, channelCount));
+    const splitter = ctx.createChannelSplitter(chCount);
+    splitter.channelCount = chCount;
+    splitter.channelCountMode = 'explicit';
+    splitter.channelInterpretation = 'discrete';
+    this.source.connect(splitter);
+    this.fallbackSplitter = splitter;
 
-    const buf = new Float32Array(this.fallbackAnalyser.fftSize);
+    const analysers: AnalyserNode[] = [];
+    const buffers: Float32Array<ArrayBuffer>[] = [];
+    for (let ch = 0; ch < chCount; ch++) {
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 1024;
+      splitter.connect(analyser, ch);
+      analysers.push(analyser);
+      buffers.push(new Float32Array(new ArrayBuffer(analyser.fftSize * 4)));
+    }
+    this.fallbackAnalysers = analysers;
+
     let prevRms = 0;
     let lastAttack = -Infinity;
 
     const tick = () => {
       this.rafId = window.requestAnimationFrame(tick);
-      if (!this.fallbackAnalyser) return;
-      this.fallbackAnalyser.getFloatTimeDomainData(buf);
+      if (this.fallbackAnalysers.length === 0) return;
+      for (let ch = 0; ch < this.fallbackAnalysers.length; ch++) {
+        this.fallbackAnalysers[ch]!.getFloatTimeDomainData(buffers[ch]!);
+      }
+      const buf = selectChannelBuffer(buffers, this.snapshot.channelMode);
       let sumSq = 0;
       let peak = 0;
       for (let i = 0; i < buf.length; i++) {
@@ -275,7 +314,7 @@ export class RhythmInputEngine {
         if (Math.abs(s) > peak) peak = Math.abs(s);
         sumSq += s * s;
       }
-      const rms = Math.sqrt(sumSq / buf.length);
+      const rms = Math.sqrt(sumSq / Math.max(1, buf.length));
       const now = ctx.currentTime;
       this.frameListeners.forEach((fn) => fn(rms, peak, now));
       if (rms >= this.snapshot.threshold && rms > prevRms * 1.35 && now - lastAttack >= this.minDebounceSec) {
@@ -298,8 +337,10 @@ export class RhythmInputEngine {
     this.workletNode = null;
     this.silentGain?.disconnect();
     this.silentGain = null;
-    this.fallbackAnalyser?.disconnect();
-    this.fallbackAnalyser = null;
+    this.fallbackSplitter?.disconnect();
+    this.fallbackSplitter = null;
+    this.fallbackAnalysers.forEach((a) => a.disconnect());
+    this.fallbackAnalysers = [];
     this.source?.disconnect();
     this.source = null;
     this.stream?.getTracks().forEach((t) => t.stop());

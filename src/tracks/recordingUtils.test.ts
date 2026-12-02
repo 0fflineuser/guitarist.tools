@@ -44,13 +44,25 @@ describe('recordingUtils', () => {
     expect(formatRecordingDuration(3661)).toBe('1:01:01');
   });
 
-  it('prefers guitar interfaces like AM4 over built-in laptop microphones', () => {
+  it('prefers guitar interfaces like AM4 and Focusrite Scarlett/Clarett over built-in laptop microphones', () => {
     const selected = pickPreferredAudioInput([
       { deviceId: 'default', label: 'Default - MacBook Pro Microphone (Built-in)' },
       { deviceId: 'mic-1', label: 'MacBook Pro Microphone (Built-in)' },
       { deviceId: 'am4-id', label: 'AM4 (4ch)' },
     ]);
     expect(selected).toBe('am4-id');
+
+    const focusrite = pickPreferredAudioInput([
+      { deviceId: 'mic-1', label: 'MacBook Pro Microphone (Built-in)' },
+      { deviceId: 'scarlett-id', label: 'Scarlett Solo 4th Gen (1235:8218)' },
+    ]);
+    expect(focusrite).toBe('scarlett-id');
+
+    const clarett = pickPreferredAudioInput([
+      { deviceId: 'mic-1', label: 'Built-in Microphone' },
+      { deviceId: 'clarett-id', label: 'Clarett+ 4Pre USB' },
+    ]);
+    expect(clarett).toBe('clarett-id');
   });
 
   it('skips virtual cameras when picking the default camera', () => {

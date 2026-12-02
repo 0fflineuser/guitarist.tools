@@ -10,7 +10,7 @@ class GuitarOnsetProcessor extends AudioWorkletProcessor {
     super();
     this.threshold = 0.045;
     this.minDebounceSec = 0.045;
-    this.channelMode = 'auto'; // 'auto' | 'ch1-2' | 'ch3-4'
+    this.channelMode = 'auto'; // 'auto' | 'ch1' | 'ch2' | 'ch1-2' | 'ch3' | 'ch4' | 'ch3-4'
 
     this.hp1PrevX = 0;
     this.hp1PrevY = 0;
@@ -48,17 +48,33 @@ class GuitarOnsetProcessor extends AudioWorkletProcessor {
   readSample(input, index) {
     const chCount = input.length;
     if (chCount === 0) return 0;
-    if (this.channelMode === 'ch3-4' && chCount >= 3) {
+    const mode = this.channelMode;
+    if (mode === 'ch1') return input[0] ? input[0][index] || 0 : 0;
+    if (mode === 'ch2') return input[Math.min(1, chCount - 1)][index] || 0;
+    if (mode === 'ch3') return input[Math.min(2, chCount - 1)][index] || 0;
+    if (mode === 'ch4') return input[Math.min(3, chCount - 1)][index] || 0;
+    if (mode === 'ch3-4' && chCount >= 3) {
       const c2 = input[2] ? input[2][index] : 0;
       const c3 = input[3] ? input[3][index] : c2;
       return Math.abs(c2) >= Math.abs(c3) ? c2 : c3;
     }
-    if (this.channelMode === 'ch1-2' && chCount >= 2) {
+    if (mode === 'ch1-2' && chCount >= 2) {
       const c0 = input[0][index] || 0;
       const c1 = input[1][index] || 0;
       return Math.abs(c0) >= Math.abs(c1) ? c0 : c1;
     }
-    return input[0][index] || 0;
+    let strongest = input[0] ? input[0][index] || 0 : 0;
+    let maxAbs = strongest < 0 ? -strongest : strongest;
+    const limit = chCount < 8 ? chCount : 8;
+    for (let ch = 1; ch < limit; ch++) {
+      const sample = input[ch] ? input[ch][index] || 0 : 0;
+      const abs = sample < 0 ? -sample : sample;
+      if (abs > maxAbs) {
+        maxAbs = abs;
+        strongest = sample;
+      }
+    }
+    return strongest;
   }
 
   process(inputs) {

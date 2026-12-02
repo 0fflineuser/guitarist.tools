@@ -759,6 +759,7 @@ fn build_input_stream_for_format(
 ) -> Result<Stream, String> {
     match sample_format {
         SampleFormat::F32 => build_input_stream_typed::<f32>(device, config, params, tx),
+        SampleFormat::I32 => build_input_stream_typed::<i32>(device, config, params, tx),
         SampleFormat::I16 => build_input_stream_typed::<i16>(device, config, params, tx),
         SampleFormat::U16 => build_input_stream_typed::<u16>(device, config, params, tx),
         other => Err(format!("Unsupported input sample format: {other:?}")),
@@ -774,6 +775,7 @@ fn build_output_stream_for_format(
 ) -> Result<Stream, String> {
     match sample_format {
         SampleFormat::F32 => build_output_stream_typed::<f32>(device, config, params, tx),
+        SampleFormat::I32 => build_output_stream_typed::<i32>(device, config, params, tx),
         SampleFormat::I16 => build_output_stream_typed::<i16>(device, config, params, tx),
         SampleFormat::U16 => build_output_stream_typed::<u16>(device, config, params, tx),
         other => Err(format!("Unsupported output sample format: {other:?}")),

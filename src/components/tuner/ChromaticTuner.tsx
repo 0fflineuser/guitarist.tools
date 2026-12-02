@@ -1,5 +1,6 @@
 import { useEffect, useState, useSyncExternalStore, type CSSProperties } from 'react';
 import { getSharedAudioContext } from '../../audio/audioContext';
+import { getWebChannelOptions, type WebInputChannelMode } from '../../audio/channelSelection';
 import { NOTES } from '../../domain/music';
 import { formatTuningShortName, getTuningStringsLowToHigh } from '../../domain/tuning';
 import { tunerEngine } from '../../audio/tunerEngine';
@@ -107,6 +108,20 @@ export function ChromaticTuner() {
               {snap.devices.map((d, i) => (
                 <option key={d.deviceId || i} value={d.deviceId}>
                   {d.label || `Audio Input ${i + 1}`}
+                </option>
+              ))}
+            </select>
+          )}
+          {isConnected && snap.detectedChannelCount >= 2 && (
+            <select
+              className={styles.deviceSelect}
+              value={snap.channelMode}
+              onChange={(e) => tunerEngine.setChannelMode(e.target.value as WebInputChannelMode)}
+              aria-label="Audio input channel"
+            >
+              {getWebChannelOptions(snap.detectedChannelCount).map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
                 </option>
               ))}
             </select>

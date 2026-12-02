@@ -56,6 +56,10 @@ const GUITAR_INTERFACE_KEYWORDS = [
   'kemper',
   'tonex',
   'scarlett',
+  'clarett',
+  'vocaster',
+  'saffire',
+  'itrack',
   'focusrite',
   'apollo',
   'universal audio',
@@ -148,6 +152,11 @@ export interface SimpleMediaDevice {
   readonly label: string;
 }
 
+export function isGuitarInterfaceLabel(label: string): boolean {
+  const lower = label.toLowerCase();
+  return GUITAR_INTERFACE_KEYWORDS.some((kw) => lower.includes(kw));
+}
+
 export function pickPreferredAudioInput(devices: readonly SimpleMediaDevice[]): string {
   if (devices.length === 0) return '';
 
@@ -158,7 +167,7 @@ export function pickPreferredAudioInput(devices: readonly SimpleMediaDevice[]): 
     const lower = device.label.toLowerCase();
     let score = 0;
     if (device.deviceId && device.deviceId !== 'default') score += 5;
-    if (GUITAR_INTERFACE_KEYWORDS.some((kw) => lower.includes(kw))) score += 50;
+    if (isGuitarInterfaceLabel(device.label)) score += 50;
     if (DEPRIORITIZED_INPUT_KEYWORDS.some((kw) => lower.includes(kw))) score -= 20;
     if (score > bestScore) {
       bestScore = score;

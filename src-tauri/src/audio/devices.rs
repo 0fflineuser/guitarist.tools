@@ -35,6 +35,10 @@ const AUDIO_INTERFACE_KEYWORDS: &[&str] = &[
     // Dedicated USB / Thunderbolt audio interfaces
     "SCARLETT",
     "CLARETT",
+    "VOCASTER",
+    "SAFFIRE",
+    "REDNET",
+    "ITRACK",
     "FOCUSRITE",
     "VOLT",
     "APOLLO",
@@ -131,14 +135,30 @@ fn pick_best_buffer(supported: &SupportedBufferSize, requested: u32) -> (BufferS
 fn format_priority(fmt: SampleFormat) -> u8 {
     match fmt {
         SampleFormat::F32 => 0,
-        SampleFormat::I16 => 1,
-        SampleFormat::U16 => 2,
-        _ => 3,
+        SampleFormat::I32 => 1,
+        SampleFormat::I16 => 2,
+        SampleFormat::U16 => 3,
+        _ => 4,
     }
 }
 
+/// Chooses the stream sample rate while honoring the active hardware/OS clock rate
+/// (e.g., Focusrite Control or Windows WASAPI shared mode at 44.1 / 48 / 88.2 / 96 kHz).
+fn pick_preferred_sample_rate(default_sr: u32, min_sr: u32, max_sr: u32) -> u32 {
+    if default_sr >= min_sr && default_sr <= max_sr && (44_100..=96_000).contains(&default_sr) {
+        return default_sr;
+    }
+    if 48_000 >= min_sr && 48_000 <= max_sr {
+        return 48_000;
+    }
+    if 44_100 >= min_sr && 44_100 <= max_sr {
+        return 44_100;
+    }
+    default_sr.clamp(min_sr, max_sr)
+}
+
 /// Resolves a cross-platform stream config (CoreAudio / WASAPI / ALSA) honoring the device's
-/// native sample format (`F32`, `I16`, or `U16`), supported sample rate, and buffer size bounds.
+/// native sample format (`F32`, `I32`, `I16`, or `U16`), active hardware sample rate, and buffer size bounds.
 pub fn resolve_stream_spec(
     device: &cpal::Device,
     is_input: bool,
@@ -168,10 +188,10 @@ pub fn resolve_stream_spec(
             .unwrap_or_default()
     };
 
-    // Prefer ranges matching default channel count and F32 > I16 > U16 sample format
+    // Prefer ranges matching default channel count and F32 > I32 > I16 > U16 sample format
     let mut best_range: Option<&cpal::SupportedStreamConfigRange> = None;
     for r in &supported_ranges {
-        if format_priority(r.sample_format()) >= 3 {
+        if format_priority(r.sample_format()) >= 4 {
             continue;
         }
         let matches_ch = r.channels() == default_channels;
@@ -194,15 +214,7 @@ pub fn resolve_stream_spec(
     if let Some(range) = best_range {
         let min_sr = range.min_sample_rate().0;
         let max_sr = range.max_sample_rate().0;
-        let chosen_sr = if 48_000 >= min_sr && 48_000 <= max_sr {
-            48_000
-        } else if default_sr >= min_sr && default_sr <= max_sr {
-            default_sr
-        } else if 44_100 >= min_sr && 44_100 <= max_sr {
-            44_100
-        } else {
-            min_sr
-        };
+        let chosen_sr = pick_preferred_sample_rate(default_sr, min_sr, max_sr);
         let (buffer_size, effective_buffer_frames) =
             pick_best_buffer(range.buffer_size(), clamped_req);
         return Ok(ResolvedStreamSpec {
@@ -237,7 +249,11 @@ mod tests {
     fn recognizes_diverse_guitar_modelers_and_audio_interfaces() {
         for name in [
             "Fractal Audio Systems AM4",
+            "Focusrite Scarlett Solo 4th Gen",
             "Focusrite Scarlett 2i2 USB",
+            "Clarett+ 4Pre USB",
+            "Vocaster Two USB",
+            "Saffire PRO 40",
             "Line 6 Helix",
             "Neural DSP Quad Cortex",
             "Universal Audio Volt 2",
@@ -258,5 +274,21 @@ mod tests {
         assert!(!is_fractal_device("Focusrite Scarlett 2i2 USB"));
         assert!(!is_guitar_interface_or_modeler("MacBook Pro Microphone"));
         assert!(!is_guitar_interface_or_modeler("Realtek High Definition Audio"));
+    }
+
+    #[test]
+    fn honors_focusrite_active_sample_rate_before_forcing_48khz() {
+        assert_eq!(pick_preferred_sample_rate(44_100, 44_100, 192_000), 44_100);
+        assert_eq!(pick_preferred_sample_rate(48_000, 44_100, 192_000), 48_000);
+        assert_eq!(pick_preferred_sample_rate(96_000, 44_100, 192_000), 96_000);
+        assert_eq!(pick_preferred_sample_rate(192_000, 44_100, 192_000), 48_000);
+        assert_eq!(pick_preferred_sample_rate(16_000, 44_100, 192_000), 48_000);
+    }
+
+    #[test]
+    fn prioritizes_f32_then_i32_for_24bit_class2_usb_interfaces() {
+        assert!(format_priority(SampleFormat::F32) < format_priority(SampleFormat::I32));
+        assert!(format_priority(SampleFormat::I32) < format_priority(SampleFormat::I16));
+        assert!(format_priority(SampleFormat::I16) < format_priority(SampleFormat::U16));
     }
 }
