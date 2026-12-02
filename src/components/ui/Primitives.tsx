@@ -182,18 +182,22 @@ export function ModalDialog({
       }}
       {...({ closedby: 'any' } as Record<string, string>)}
     >
-      <div className={styles.modalHeader}>
-        <h2 id={titleId} className={styles.modalTitle}>
-          {title}
-        </h2>
-        <button type="button" className={styles.closeBtn} onClick={onClose} aria-label="Close dialog">
-          <span className="material-symbols-outlined" aria-hidden="true">
-            close
-          </span>
-        </button>
-      </div>
-      <div className={styles.modalBody}>{children}</div>
-      {footer && <div className={styles.modalFooter}>{footer}</div>}
+      {open ? (
+        <>
+          <div className={styles.modalHeader}>
+            <h2 id={titleId} className={styles.modalTitle}>
+              {title}
+            </h2>
+            <button type="button" className={styles.closeBtn} onClick={onClose} aria-label="Close dialog">
+              <span className="material-symbols-outlined" aria-hidden="true">
+                close
+              </span>
+            </button>
+          </div>
+          <div className={styles.modalBody}>{children}</div>
+          {footer && <div className={styles.modalFooter}>{footer}</div>}
+        </>
+      ) : null}
     </dialog>
   );
 }

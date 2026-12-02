@@ -9,6 +9,7 @@ import styles from './ChromaticTuner.module.css';
 
 const IN_TUNE_CENTS = 5;
 const HOLD_MS = 1100;
+const IDLE_SMOOTHED = { midi: null as number | null, cents: 0, hz: 0, live: false };
 
 /** Precision Chromatic Tuner synced to the user's global 6-, 7-, or 8-string guitar tuning. */
 export function ChromaticTuner() {
@@ -17,9 +18,13 @@ export function ChromaticTuner() {
   const targetStrings = getTuningStringsLowToHigh(tuning);
   const tuningName = formatTuningShortName(tuning);
   const snap = useSyncExternalStore(tunerEngine.subscribe, tunerEngine.getSnapshot);
-  const [smoothed, setSmoothed] = useState({ midi: null as number | null, cents: 0, hz: 0, live: false });
+  const [rawSmoothed, setSmoothed] = useState(IDLE_SMOOTHED);
+  const isConnected = snap.status === 'connected';
+  const smoothed = isConnected ? rawSmoothed : IDLE_SMOOTHED;
 
   useEffect(() => {
+    if (!isConnected) return;
+
     let rafId = 0;
     let avgCents = 0;
     let held = tunerEngine.getSnapshot().pitch;
@@ -53,9 +58,7 @@ export function ChromaticTuner() {
 
     tick();
     return () => window.cancelAnimationFrame(rafId);
-  }, []);
-
-  const isConnected = snap.status === 'connected';
+  }, [isConnected]);
   const hasNote = smoothed.midi !== null;
   const inTune = hasNote && Math.abs(smoothed.cents) <= IN_TUNE_CENTS;
   const tone = !hasNote ? 'idle' : inTune ? 'good' : Math.abs(smoothed.cents) <= 15 ? 'close' : 'off';

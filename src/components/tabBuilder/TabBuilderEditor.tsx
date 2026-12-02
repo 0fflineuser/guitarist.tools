@@ -1336,17 +1336,21 @@ export function TabBuilderEditor({
         {statusMessage}
       </p>
 
-      <TabShortcutsModal open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
+      {shortcutsOpen && (
+        <TabShortcutsModal open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
+      )}
 
-      <PedalboardModal
-        open={pedalboardOpen}
-        board={data.pedalboard}
-        namStatus={namStatus}
-        onChange={setPedalboard}
-        onAuditionClean={() => engineRef.current?.auditionCleanChord()}
-        onAuditionRiff={() => engineRef.current?.auditionMetalRiff()}
-        onClose={() => setPedalboardOpen(false)}
-      />
+      {pedalboardOpen && (
+        <PedalboardModal
+          open={pedalboardOpen}
+          board={data.pedalboard}
+          namStatus={namStatus}
+          onChange={setPedalboard}
+          onAuditionClean={() => engineRef.current?.auditionCleanChord()}
+          onAuditionRiff={() => engineRef.current?.auditionMetalRiff()}
+          onClose={() => setPedalboardOpen(false)}
+        />
+      )}
     </div>
   );
 }

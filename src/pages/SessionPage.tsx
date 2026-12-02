@@ -45,15 +45,14 @@ function ActiveBlockRunner({ block, isLastStep, onComplete }: BlockRunnerProps) 
   const [isEditingTab, setIsEditingTab] = useState(false);
   const [tabDraft, setTabDraft] = useState(block.tab ?? '');
 
+  const resolvedTuning = useMemo(() => normalizeGuitarTuning(block.tabTuning), [block.tabTuning]);
+  const parsedBlockBars = useMemo(() => {
+    if (block.tabBars && block.tabBars.length > 0) return block.tabBars;
+    return block.tab ? parseAsciiTabToBars(block.tab, resolvedTuning) : [];
+  }, [block.tab, block.tabBars, resolvedTuning]);
+
   const playableBlockTrack: TabTrack | null = useMemo(() => {
-    const resolvedTuning = normalizeGuitarTuning(block.tabTuning);
-    const bars =
-      block.tabBars && block.tabBars.length > 0
-        ? block.tabBars
-        : block.tab
-          ? parseAsciiTabToBars(block.tab, resolvedTuning)
-          : [];
-    if (bars.length === 0) return null;
+    if (parsedBlockBars.length === 0) return null;
     return {
       id: `session-track-${block.id}`,
       name: block.title,
@@ -61,9 +60,9 @@ function ActiveBlockRunner({ block, isLastStep, onComplete }: BlockRunnerProps) 
       bpm,
       tuning: resolvedTuning,
       rawAscii: block.tab ?? '',
-      bars,
+      bars: parsedBlockBars,
     };
-  }, [block.id, block.tab, block.tabBars, block.tabTuning, block.title, bpm]);
+  }, [block.id, block.tab, block.title, bpm, parsedBlockBars, resolvedTuning]);
 
   useEffect(() => {
     if (!timerRunning) return;

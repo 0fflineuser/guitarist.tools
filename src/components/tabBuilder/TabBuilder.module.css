@@ -20,9 +20,7 @@
     gap: var(--space-2);
     padding: 0.42rem var(--space-3);
     border-radius: var(--radius-md);
-    background: color-mix(in oklab, var(--surface-panel) 94%, transparent);
-    backdrop-filter: blur(12px);
-    -webkit-backdrop-filter: blur(12px);
+    background: var(--surface-panel);
     border: 1px solid var(--border-subtle);
     transition: background-color var(--duration-fast) var(--ease-standard),
       border-color var(--duration-fast) var(--ease-standard),
@@ -353,6 +351,14 @@
     inline-size: max-content;
     flex-shrink: 0;
     scroll-margin-block-start: 5.5rem;
+    content-visibility: auto;
+    contain-intrinsic-block-size: auto 10.5rem;
+  }
+
+  @supports not (content-visibility: auto) {
+    .tabSystem {
+      contain: layout style paint;
+    }
   }
 
   .systemClef {

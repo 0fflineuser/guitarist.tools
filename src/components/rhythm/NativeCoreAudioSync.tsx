@@ -877,7 +877,7 @@ export function NativeCoreAudioSync({
           </div>
         </div>
 
-        <RhythmSyncCanvas pattern={pattern} stateRef={canvasStateRef} />
+        <RhythmSyncCanvas pattern={pattern} stateRef={canvasStateRef} isActive={isPlaying} />
 
         <div className={styles.stepGrid}>
           {Array.from({ length: SLOTS_PER_BAR }, (_, slot) => {

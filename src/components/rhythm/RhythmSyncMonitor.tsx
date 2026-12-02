@@ -599,7 +599,7 @@ export function RhythmSyncMonitor({ initialPatternId = 'gallop', initialBpm }: R
           </div>
         </div>
 
-        <RhythmSyncCanvas pattern={pattern} stateRef={canvasStateRef} />
+        <RhythmSyncCanvas pattern={pattern} stateRef={canvasStateRef} isActive={isPlaying} />
 
         <div className={styles.stepGrid} aria-label="16th-note bar rhythm pattern">
           {Array.from({ length: SLOTS_PER_BAR }, (_, slot) => {

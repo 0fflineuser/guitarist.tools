@@ -1,0 +1,484 @@
+import { memo, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from 'react';
+import type { TabBar, TabColumn } from '../../domain/tabModel';
+import type { NoteMatchStatus } from '../../domain/tabMatcher';
+import { computeBarColumnGeometry } from '../../domain/tabSheetLayout';
+import type { TabCursor } from '../../domain/tabBuilder';
+import { formatNoteFretGlyph } from '../../domain/tabArticulationGeometry';
+import { TabArticulationOverlay } from '../tabs/TabArticulationOverlay';
+import { TabRhythmSvg } from '../tabs/TabRhythmSvg';
+import styles from './TabBuilder.module.css';
+
+const EDITOR_STAFF_ROW_HEIGHT_PX = 13.44; // matches --ed-row: 0.84rem
+const EDITOR_STAFF_PADDING_X_PX = 2; // matches padding-inline: 0.12rem
+
+interface InlineBarLabelInputProps {
+  barNumber: number;
+  initialValue: string;
+  onCommit: (nextLabel: string) => void;
+  onCancel: () => void;
+}
+
+function InlineBarLabelInput({
+  barNumber,
+  initialValue,
+  onCommit,
+  onCancel,
+}: InlineBarLabelInputProps) {
+  const [draft, setDraft] = useState(initialValue);
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  const cancelledRef = useRef(false);
+
+  useEffect(() => {
+    const input = inputRef.current;
+    if (!input) return;
+    input.focus();
+    input.select();
+  }, []);
+
+  return (
+    <input
+      ref={inputRef}
+      type="text"
+      className={styles.inlineLabelInput}
+      value={draft}
+      placeholder="Section label…"
+      aria-label={`Bar ${barNumber} label`}
+      onChange={(e) => setDraft(e.target.value)}
+      onPointerDown={(e) => e.stopPropagation()}
+      onClick={(e) => e.stopPropagation()}
+      onKeyDown={(e) => {
+        e.stopPropagation();
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          onCommit(draft.trim());
+        } else if (e.key === 'Escape') {
+          e.preventDefault();
+          cancelledRef.current = true;
+          onCancel();
+        }
+      }}
+      onBlur={() => {
+        if (!cancelledRef.current) {
+          onCommit(draft.trim());
+        }
+      }}
+    />
+  );
+}
+
+interface InlineBarTempoInputProps {
+  barNumber: number;
+  initialValue: number;
+  onCommit: (nextBpm: number | undefined) => void;
+  onCancel: () => void;
+}
+
+function InlineBarTempoInput({
+  barNumber,
+  initialValue,
+  onCommit,
+  onCancel,
+}: InlineBarTempoInputProps) {
+  const [draft, setDraft] = useState(String(initialValue));
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  const cancelledRef = useRef(false);
+
+  useEffect(() => {
+    const input = inputRef.current;
+    if (!input) return;
+    input.focus();
+    input.select();
+  }, []);
+
+  const commitDraft = () => {
+    const trimmed = draft.trim();
+    if (!trimmed) {
+      onCommit(undefined);
+      return;
+    }
+    const parsed = Number(trimmed);
+    if (Number.isFinite(parsed) && parsed >= 30 && parsed <= 280) {
+      onCommit(Math.round(parsed));
+    } else {
+      onCancel();
+    }
+  };
+
+  return (
+    <input
+      ref={inputRef}
+      type="text"
+      inputMode="numeric"
+      enterKeyHint="done"
+      className={`${styles.inlineTempoInput} mono-tabular`}
+      value={draft}
+      placeholder="BPM"
+      aria-label={`Bar ${barNumber} tempo BPM`}
+      onChange={(e) => setDraft(e.target.value.replace(/[^0-9]/g, ''))}
+      onPointerDown={(e) => e.stopPropagation()}
+      onClick={(e) => e.stopPropagation()}
+      onKeyDown={(e) => {
+        e.stopPropagation();
+        if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+          e.preventDefault();
+          commitDraft();
+        } else if (e.key === 'Escape') {
+          e.preventDefault();
+          cancelledRef.current = true;
+          onCancel();
+        }
+      }}
+      onBlur={() => {
+        if (!cancelledRef.current) {
+          commitDraft();
+        }
+      }}
+    />
+  );
+}
+
+export interface TabBuilderMeasureProps {
+  bar: TabBar;
+  nextBarFirstCol: TabColumn | undefined;
+  baseBpm: number;
+  stringLabels: readonly string[];
+  stringCount: number;
+  barWidthPx: number;
+  hasArticulations: boolean;
+  isLastBar: boolean;
+  isSelectedBar: boolean;
+  timeSigChanged: boolean;
+  cursorStep: number;
+  cursorString: number;
+  playStep: number;
+  selectionStartStep: number;
+  selectionEndStep: number;
+  isInvalidBar: boolean;
+  validationBadge: string | undefined;
+  validationMessage: string | undefined;
+  isEditingLabel: boolean;
+  isEditingTempo: boolean;
+  matchMap: Readonly<Record<string, NoteMatchStatus>> | undefined;
+  onCellPointerDown: (e: ReactPointerEvent<HTMLButtonElement>, cell: TabCursor) => void;
+  onCellClick: (e: ReactMouseEvent<HTMLButtonElement>, cell: TabCursor) => void;
+  onEditBarLabel: (barIndex: number) => void;
+  onCommitBarLabel: (barIndex: number, section: string) => void;
+  onCancelBarLabel: () => void;
+  onEditBarTempo: (barIndex: number) => void;
+  onCommitBarTempo: (barIndex: number, bpm: number | undefined) => void;
+  onCancelBarTempo: () => void;
+  onBarContextMenu: (barIndex: number, x: number, y: number) => void;
+}
+
+/**
+ * Memoized single measure in the interactive Tab Editor canvas.
+ * Receives bar-local primitive state so keystrokes and playhead steps only re-render 1–2 affected bars.
+ */
+export const TabBuilderMeasure = memo(function TabBuilderMeasure({
+  bar,
+  nextBarFirstCol,
+  baseBpm,
+  stringLabels,
+  stringCount,
+  barWidthPx,
+  hasArticulations,
+  isLastBar,
+  isSelectedBar,
+  timeSigChanged,
+  cursorStep,
+  cursorString,
+  playStep,
+  selectionStartStep,
+  selectionEndStep,
+  isInvalidBar,
+  validationBadge,
+  validationMessage,
+  isEditingLabel,
+  isEditingTempo,
+  matchMap,
+  onCellPointerDown,
+  onCellClick,
+  onEditBarLabel,
+  onCommitBarLabel,
+  onCancelBarLabel,
+  onEditBarTempo,
+  onCommitBarTempo,
+  onCancelBarTempo,
+  onBarContextMenu,
+}: TabBuilderMeasureProps) {
+  const staffInnerW = Math.max(40, barWidthPx - EDITOR_STAFF_PADDING_X_PX * 2);
+  const colGrid = useMemo(
+    () => ({ gridTemplateColumns: computeBarColumnGeometry(bar.columns, staffInnerW).gridTemplateColumns }),
+    [bar.columns, staffInnerW],
+  );
+  const beatSteps = Math.max(1, Math.round(bar.stepsPerBar / (bar.beats ?? 4)));
+
+  const { pmSpans, letRingSpans } = useMemo(() => {
+    const pm: Array<{ start: number; end: number }> = [];
+    const lr: Array<{ start: number; end: number }> = [];
+    bar.columns.forEach((col, idx) => {
+      const isPm = col.isPalmMuted || col.notes.some((n) => n.technique === 'pm');
+      if (isPm) {
+        const last = pm[pm.length - 1];
+        if (last && idx === last.end + 1) last.end = idx;
+        else pm.push({ start: idx, end: idx });
+      }
+      const isLetRing = col.notes.some((n) => n.letRing);
+      if (isLetRing) {
+        const last = lr[lr.length - 1];
+        if (last && idx === last.end + 1) last.end = idx;
+        else lr.push({ start: idx, end: idx });
+      }
+    });
+    return { pmSpans: pm, letRingSpans: lr };
+  }, [bar.columns]);
+
+  const barNum = bar.barNumber ?? bar.index + 1;
+
+  return (
+    <div
+      className={[
+        styles.measure,
+        isLastBar ? styles.measureFinal : '',
+        isSelectedBar ? styles.measureSelected : '',
+        isInvalidBar ? styles.measureInvalid : '',
+        bar.repeatStart ? styles.measureRepeatStart : '',
+        bar.repeatEnd ? styles.measureRepeatEnd : '',
+      ]
+        .filter(Boolean)
+        .join(' ')}
+      onContextMenu={(e) => {
+        e.preventDefault();
+      }}
+      onPointerUp={(e) => {
+        if (e.button === 2 || e.ctrlKey) {
+          e.preventDefault();
+          e.stopPropagation();
+          onBarContextMenu(bar.index, e.clientX, e.clientY);
+        }
+      }}
+    >
+      <div className={styles.measureMetaRow}>
+        <span className={`${styles.measureNum} mono-tabular`}>{barNum}</span>
+
+        {isEditingLabel ? (
+          <InlineBarLabelInput
+            key={`label-edit-${bar.index}`}
+            barNumber={barNum}
+            initialValue={bar.section ?? ''}
+            onCommit={(nextSection) => onCommitBarLabel(bar.index, nextSection)}
+            onCancel={onCancelBarLabel}
+          />
+        ) : bar.section ? (
+          <button
+            type="button"
+            tabIndex={-1}
+            className={styles.measureSectionBtn}
+            onClick={() => onEditBarLabel(bar.index)}
+            title={`Edit Bar ${barNum} label`}
+          >
+            {bar.section}
+          </button>
+        ) : (
+          <button
+            type="button"
+            tabIndex={-1}
+            className={`${styles.addBarLabelBtn} ${isSelectedBar ? styles.addBarLabelVisible : ''}`}
+            onClick={() => onEditBarLabel(bar.index)}
+            title={`Add custom label to Bar ${barNum}`}
+          >
+            + label
+          </button>
+        )}
+
+        {isEditingTempo ? (
+          <InlineBarTempoInput
+            key={`tempo-edit-${bar.index}`}
+            barNumber={barNum}
+            initialValue={bar.bpm ?? baseBpm}
+            onCommit={(nextBpm) => onCommitBarTempo(bar.index, nextBpm)}
+            onCancel={onCancelBarTempo}
+          />
+        ) : bar.bpm ? (
+          <button
+            type="button"
+            tabIndex={-1}
+            className={`${styles.measureTempoBtn} mono-tabular`}
+            onClick={() => onEditBarTempo(bar.index)}
+            title={`Tempo change: ♩=${bar.bpm} BPM (click to edit)`}
+          >
+            ♩={bar.bpm}
+          </button>
+        ) : null}
+
+        {timeSigChanged && (
+          <span className={`${styles.measureTimeBadge} mono-tabular`}>
+            {bar.beats ?? 4}/{bar.beatType ?? 4}
+          </span>
+        )}
+
+        {bar.volta && (
+          <span className={`${styles.measureVoltaBracket} mono-tabular`} title={`Alternate ending ${bar.volta}`}>
+            {bar.volta}.
+          </span>
+        )}
+
+        {bar.repeatEnd && (
+          <span className={`${styles.measureRepeatBadge} mono-tabular`} title={`Repeat section ${bar.repeatEnd}×`}>
+            {bar.repeatEnd}×
+          </span>
+        )}
+
+        {isInvalidBar && validationBadge && (
+          <span
+            className={`${styles.measureErrorBadge} mono-tabular`}
+            title={validationMessage ?? 'Measure exceeds beat capacity'}
+          >
+            {validationBadge}
+          </span>
+        )}
+      </div>
+
+      {hasArticulations && <div className={styles.measureArtBand} aria-hidden="true" />}
+
+      <div
+        className={styles.measureStaff}
+        data-bar-staff="true"
+        data-bar-idx={bar.index}
+        data-steps={bar.stepsPerBar}
+      >
+        <TabArticulationOverlay
+          bar={bar}
+          nextBarFirstCol={nextBarFirstCol}
+          measureWidthPx={barWidthPx}
+          horizontalPaddingPx={EDITOR_STAFF_PADDING_X_PX}
+          rowHeightPx={EDITOR_STAFF_ROW_HEIGHT_PX}
+          stringCount={stringCount}
+          className={styles.articulationOverlaySvg}
+        />
+
+        <div className={styles.colOverlayGrid} style={colGrid} aria-hidden="true">
+          {bar.columns.map((col) => {
+            const isPlayingCol = playStep === col.stepInBar;
+            const isBeatStart = col.stepInBar > 0 && col.stepInBar % beatSteps === 0;
+            const isInRange =
+              selectionStartStep >= 0 &&
+              col.stepInBar >= selectionStartStep &&
+              col.stepInBar <= selectionEndStep;
+            const matchStatus = matchMap?.[col.id];
+            return (
+              <div
+                key={col.id}
+                className={[
+                  styles.colLane,
+                  isBeatStart ? styles.colBeatGuide : '',
+                  isInRange ? styles.colSelected : '',
+                  isPlayingCol ? styles.colPlaying : '',
+                  matchStatus === 'hit' ? styles.colHit : '',
+                  matchStatus === 'miss' ? styles.colMiss : '',
+                ]
+                  .filter(Boolean)
+                  .join(' ')}
+              />
+            );
+          })}
+        </div>
+
+        {stringLabels.map((strLabel, sIdx) => (
+          <div key={`${sIdx}-${strLabel}`} className={styles.stringRow}>
+            <div className={styles.stringCells} style={colGrid}>
+              {bar.columns.map((col) => {
+                const note = col.notes.find((n) => n.stringIndex === sIdx);
+                const isCursor = cursorStep === col.stepInBar && cursorString === sIdx;
+                const isPlayingNote = playStep === col.stepInBar && Boolean(note);
+                const matchStatus = note ? matchMap?.[col.id] : undefined;
+
+                return (
+                  <button
+                    key={`${col.id}-${sIdx}`}
+                    type="button"
+                    tabIndex={-1}
+                    className={[
+                      styles.cellBtn,
+                      'mono-tabular',
+                      isCursor ? styles.cellCursor : '',
+                      note ? styles.cellHasNote : '',
+                      note?.tied ? styles.cellTied : '',
+                      note?.ghost ? styles.cellGhost : '',
+                      note?.accent ? styles.cellAccent : '',
+                      isPlayingNote ? styles.cellPlaying : '',
+                      matchStatus === 'hit' ? styles.cellHit : '',
+                      matchStatus === 'miss' ? styles.cellMiss : '',
+                    ]
+                      .filter(Boolean)
+                      .join(' ')}
+                    onPointerDown={(e) =>
+                      onCellPointerDown(e, {
+                        barIndex: bar.index,
+                        stepInBar: col.stepInBar,
+                        stringIndex: sIdx,
+                      })
+                    }
+                    onClick={(e) =>
+                      onCellClick(e, {
+                        barIndex: bar.index,
+                        stepInBar: col.stepInBar,
+                        stringIndex: sIdx,
+                      })
+                    }
+                    aria-label={`Bar ${barNum}, step ${col.stepInBar + 1}, string ${strLabel}${note ? `, fret ${note.fret}` : ', empty'}`}
+                  >
+                    {note ? (
+                      <span className={styles.fretGlyph}>{formatNoteFretGlyph(note)}</span>
+                    ) : isCursor ? (
+                      <span className={styles.cursorDot}>·</span>
+                    ) : null}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        ))}
+      </div>
+
+      <div className={styles.measureFooter}>
+        <TabRhythmSvg
+          columns={bar.columns}
+          stepsPerBar={bar.stepsPerBar}
+          beats={bar.beats}
+          measureWidthPx={barWidthPx}
+          horizontalPaddingPx={EDITOR_STAFF_PADDING_X_PX}
+          className={styles.rhythmSvg}
+        />
+        {pmSpans.length > 0 && (
+          <div className={styles.pmGrid} style={colGrid} aria-hidden="true">
+            {pmSpans.map((span) => (
+              <div
+                key={`${span.start}-${span.end}`}
+                className={`${styles.pmRail} mono-tabular`}
+                style={{ gridColumn: `${span.start + 1} / ${span.end + 2}` }}
+              >
+                <span>P.M.</span>
+                {span.end > span.start && <span className={styles.pmDashLine} />}
+              </div>
+            ))}
+          </div>
+        )}
+        {letRingSpans.length > 0 && (
+          <div className={styles.pmGrid} style={colGrid} aria-hidden="true">
+            {letRingSpans.map((span) => (
+              <div
+                key={`lr-${span.start}-${span.end}`}
+                className={`${styles.letRingRail} mono-tabular`}
+                style={{ gridColumn: `${span.start + 1} / ${span.end + 2}` }}
+              >
+                <span>let ring</span>
+                {span.end > span.start && <span className={styles.pmDashLine} />}
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+});

@@ -31,9 +31,21 @@ export interface RhythmCanvasStateRef {
 interface RhythmSyncCanvasProps {
   pattern: RhythmPattern;
   stateRef: React.RefObject<RhythmCanvasStateRef>;
+  /** When false, draws static grid once on mount/pattern/resize/theme change instead of running a 60fps loop. */
+  isActive?: boolean;
 }
 
 const SLOTS_PER_BAR = 16;
+
+interface CanvasPalette {
+  bg: string;
+  border: string;
+  muted: string;
+  accent: string;
+  success: string;
+  danger: string;
+  info: string;
+}
 
 /** Maps a bar fraction (0..1) so each 16th-note slot lands at the horizontal center of its step cell below. */
 function barFractionToX(barFraction: number, width: number): number {
@@ -41,13 +53,22 @@ function barFractionToX(barFraction: number, width: number): number {
   return shifted * width;
 }
 
-function readCssVar(el: HTMLElement, name: string, fallback: string): string {
-  const val = getComputedStyle(el).getPropertyValue(name).trim();
-  return val || fallback;
+function readCanvasPalette(el: HTMLElement): CanvasPalette {
+  const cs = getComputedStyle(el);
+  const read = (name: string, fallback: string) => cs.getPropertyValue(name).trim() || fallback;
+  return {
+    bg: read('--surface-sunken', '#0a0b0e'),
+    border: read('--border-subtle', '#232733'),
+    muted: read('--text-muted', '#747b8c'),
+    accent: read('--accent-primary', '#f0a500'),
+    success: read('--status-success', '#34d399'),
+    danger: read('--status-danger', '#f87171'),
+    info: read('--status-info', '#38bdf8'),
+  };
 }
 
 /** High-DPI 60fps oscilloscope showing live guitar audio envelope overlaid on the metronome beat grid. */
-export function RhythmSyncCanvas({ pattern, stateRef }: RhythmSyncCanvasProps) {
+export function RhythmSyncCanvas({ pattern, stateRef, isActive = true }: RhythmSyncCanvasProps) {
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
@@ -58,18 +79,14 @@ export function RhythmSyncCanvas({ pattern, stateRef }: RhythmSyncCanvasProps) {
 
     let rafId: number | null = null;
     let isVisible = true;
+    let palette = readCanvasPalette(wrap);
+    let cachedW = Math.max(280, Math.round(canvas.clientWidth || wrap.clientWidth || 640));
+    let cachedH = Math.max(180, Math.round(canvas.clientHeight || 200));
 
-    const draw = () => {
-      if (!isVisible) {
-        rafId = null;
-        return;
-      }
-      rafId = window.requestAnimationFrame(draw);
-
+    const drawFrame = () => {
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
-      const rect = canvas.getBoundingClientRect();
-      const width = Math.max(280, Math.round(rect.width));
-      const height = Math.max(180, Math.round(rect.height));
+      const width = cachedW;
+      const height = cachedH;
 
       if (canvas.width !== Math.round(width * dpr) || canvas.height !== Math.round(height * dpr)) {
         canvas.width = Math.round(width * dpr);
@@ -82,13 +99,7 @@ export function RhythmSyncCanvas({ pattern, stateRef }: RhythmSyncCanvasProps) {
       ctx.save();
       ctx.scale(dpr, dpr);
 
-      const bg = readCssVar(wrap, '--surface-sunken', '#0a0b0e');
-      const border = readCssVar(wrap, '--border-subtle', '#232733');
-      const muted = readCssVar(wrap, '--text-muted', '#747b8c');
-      const accent = readCssVar(wrap, '--accent-primary', '#f0a500');
-      const success = readCssVar(wrap, '--status-success', '#34d399');
-      const danger = readCssVar(wrap, '--status-danger', '#f87171');
-      const info = readCssVar(wrap, '--status-info', '#38bdf8');
+      const { bg, border, muted, accent, success, danger, info } = palette;
 
       const padTop = 26;
       const padBottom = 28;
@@ -250,9 +261,23 @@ export function RhythmSyncCanvas({ pattern, stateRef }: RhythmSyncCanvasProps) {
       ctx.restore();
     };
 
+    const tick = () => {
+      if (!isVisible || !isActive) {
+        rafId = null;
+        return;
+      }
+      rafId = window.requestAnimationFrame(tick);
+      drawFrame();
+    };
+
     const startLoop = () => {
-      if (rafId === null && isVisible) {
-        draw();
+      if (!isVisible) return;
+      if (!isActive) {
+        drawFrame();
+        return;
+      }
+      if (rafId === null) {
+        tick();
       }
     };
 
@@ -264,6 +289,34 @@ export function RhythmSyncCanvas({ pattern, stateRef }: RhythmSyncCanvasProps) {
     };
 
     startLoop();
+
+    const resizeObserver =
+      typeof ResizeObserver !== 'undefined'
+        ? new ResizeObserver((entries) => {
+            const entry = entries[0];
+            if (!entry) return;
+            const nextW = Math.max(280, Math.round(entry.contentRect.width));
+            const nextH = Math.max(180, Math.round(entry.contentRect.height));
+            if (nextW !== cachedW || nextH !== cachedH) {
+              cachedW = nextW;
+              cachedH = nextH;
+              if (!isActive && isVisible) drawFrame();
+            }
+          })
+        : null;
+    resizeObserver?.observe(canvas);
+
+    const themeObserver =
+      typeof MutationObserver !== 'undefined'
+        ? new MutationObserver(() => {
+            palette = readCanvasPalette(wrap);
+            if (!isActive && isVisible) drawFrame();
+          })
+        : null;
+    themeObserver?.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['data-theme', 'class', 'style'],
+    });
 
     const onVisibilityState = (event: Event) => {
       const skipped = (event as Event & { skipped?: boolean }).skipped === true;
@@ -291,10 +344,12 @@ export function RhythmSyncCanvas({ pattern, stateRef }: RhythmSyncCanvasProps) {
 
     return () => {
       stopLoop();
+      resizeObserver?.disconnect();
+      themeObserver?.disconnect();
       wrap.removeEventListener('contentvisibilityautostatechange', onVisibilityState);
       observer?.disconnect();
     };
-  }, [pattern, stateRef]);
+  }, [isActive, pattern, stateRef]);
 
   return (
     <div ref={wrapRef} className={styles.canvasWrap}>
