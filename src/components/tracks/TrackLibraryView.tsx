@@ -168,13 +168,10 @@ export function TrackLibraryView({
                       ) : isFailed ? (
                         <Badge tone="danger">Failed</Badge>
                       ) : (
-                        <Badge tone="accent">Processing {job.progress}%</Badge>
+                        <Badge tone="accent">Processing</Badge>
                       )}
                       {job.split_guitar && <Badge tone="neutral">Lead / Rhythm Split</Badge>}
                       {job.is_variable_tempo && <Badge tone="neutral">Variable Tempo</Badge>}
-                      {!isCompleted && !isFailed && (
-                        <span className={styles.stageNote}>{job.stage_message}</span>
-                      )}
                     </div>
                   </div>
                 </div>

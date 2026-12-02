@@ -70,7 +70,7 @@ export function TrackLibrarySidebar({
                           }`
                         : job.status === 'failed'
                           ? 'Failed'
-                          : `${job.progress}%`}
+                          : 'Processing'}
                     </span>
                   </span>
                 </button>

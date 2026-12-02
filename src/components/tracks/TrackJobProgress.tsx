@@ -4,7 +4,6 @@ import {
   formatElapsedClock,
   formatEtaDuration,
   formatStageCounter,
-  formatTimeSince,
 } from '../../tracks/jobProgressMath';
 import { getTrackDisplayMetadata } from '../../tracks/trackMetadata';
 import type { JobStatus, TrackJobRecord } from '../../tracks/types';
@@ -30,11 +29,11 @@ interface PipelineStepSpec {
 
 const PIPELINE_STEPS: readonly PipelineStepSpec[] = [
   { status: 'extracting_audio', label: 'Extract & Normalize Audio (44.1 kHz Stereo WAV)' },
-  { status: 'separating_vocals', label: 'Stage 1 — Vocal & Instrumental Isolation' },
-  { status: 'separating_instruments', label: 'Stage 2 — HT-Demucs 6-Stem Instrument Separation' },
-  { status: 'splitting_guitar', label: 'Stage 3 — Lead & Rhythm Guitar Sub-Split' },
+  { status: 'separating_vocals', label: 'Vocal & Instrumental Isolation' },
+  { status: 'separating_instruments', label: 'HT-Demucs 6-Stem Instrument Separation' },
+  { status: 'splitting_guitar', label: 'Lead & Rhythm Guitar Sub-Split' },
   { status: 'encoding_stems', label: 'Encode Stems to Desktop Storage' },
-  { status: 'analyzing_beats', label: 'Stage 4 — AI Beat & Tempo Map Detection (Beat This! final0)' },
+  { status: 'analyzing_beats', label: 'AI Beat & Tempo Map Detection (Beat This! final0)' },
 ];
 
 const STATUS_RANK: Record<JobStatus, number> = {
@@ -65,69 +64,14 @@ function useLiveClock(isActive: boolean): number {
   return nowMs;
 }
 
-function ActiveStageDetails({
-  job,
-  stageLabel,
-  stageElapsedSec,
-}: {
-  readonly job: TrackJobRecord;
-  readonly stageLabel: string;
-  readonly stageElapsedSec: number;
-}) {
-  const stageBarId = useId();
-  const counterText = formatStageCounter(
-    job.stage_items_completed,
-    job.stage_items_total,
-    job.stage_unit,
-  );
-  const etaText = formatEtaDuration(job.stage_eta_seconds);
-  const hasDeterminateStageProgress =
-    typeof job.stage_progress === 'number' && job.stage_progress > 0;
-  const isHeavyRoformerStage =
-    job.mode === 'ultra_roformer' && job.status === 'separating_vocals';
-
-  return (
-    <div className={styles.stageActiveBody}>
-      <div className={styles.stageDetailRow}>
-        <label htmlFor={stageBarId}>{job.stage_detail ?? job.stage_message}</label>
-        <span className={styles.stageMetrics}>
-          {counterText && <span>{counterText}</span>}
-          {hasDeterminateStageProgress && <span>{job.stage_progress}%</span>}
-          {etaText && <span>{etaText}</span>}
-          <span>{formatElapsedClock(stageElapsedSec)} elapsed</span>
-        </span>
-      </div>
-
-      <progress
-        id={stageBarId}
-        aria-label={`${stageLabel} progress`}
-        className={`${styles.nativeProgress} ${styles.stageProgressBar}`}
-        max={100}
-        value={hasDeterminateStageProgress ? job.stage_progress! : undefined}
-      />
-
-      {isHeavyRoformerStage && (
-        <p className={styles.stageHint}>
-          BS-RoFormer processes high-precision overlapping audio chunks on Apple Silicon MPS. Individual
-          chunks can take 20–120s depending on GPU load; progress updates as each chunk completes.
-        </p>
-      )}
-    </div>
-  );
-}
-
-function StageStepCard({
+function StageStepRow({
   step,
   index,
   currentRank,
-  job,
-  stageElapsedSec,
 }: {
   readonly step: PipelineStepSpec;
   readonly index: number;
   readonly currentRank: number;
-  readonly job: TrackJobRecord;
-  readonly stageElapsedSec: number;
 }) {
   const stepRank = STATUS_RANK[step.status];
   const isDone = currentRank > stepRank;
@@ -147,7 +91,7 @@ function StageStepCard({
               check_circle
             </span>
           ) : isActive ? (
-            <progress aria-label={`${step.label} running`} className={styles.stageSpinner} />
+            <span className={styles.activeDot} aria-hidden="true" />
           ) : (
             <span className={styles.stepNumber} aria-hidden="true">
               {index + 1}
@@ -156,16 +100,10 @@ function StageStepCard({
           <span className={styles.stageTitle}>{step.label}</span>
         </div>
 
-        <div className={styles.stageRight}>
-          <span className={styles.stageStateTag}>
-            {isDone ? 'Done' : isActive ? 'Running' : 'Pending'}
-          </span>
-        </div>
+        <span className={styles.stageStateTag}>
+          {isDone ? 'Done' : isActive ? 'In progress' : 'Pending'}
+        </span>
       </div>
-
-      {isActive && (
-        <ActiveStageDetails job={job} stageLabel={step.label} stageElapsedSec={stageElapsedSec} />
-      )}
     </li>
   );
 }
@@ -192,7 +130,7 @@ function TrackJobHeader({
       <div className={pageStyles.mixerHero}>
         {onBackToLibrary && (
           <Button variant="secondary" size="sm" icon="arrow_back" onClick={onBackToLibrary}>
-            Back to Tracks
+            Back to Songs
           </Button>
         )}
         <TrackArtwork
@@ -202,7 +140,7 @@ function TrackJobHeader({
           size="lg"
         />
         <div>
-          <h2 className={pageStyles.mixerTitle}>{displayMeta.title}</h2>
+          <h1 className={pageStyles.mixerTitle}>{displayMeta.title}</h1>
           {artistAlbumLine && <p className={pageStyles.mixerArtist}>{artistAlbumLine}</p>}
           <div className={pageStyles.mixerMeta}>
             <Badge tone="accent">{modeLabel(job.mode)}</Badge>
@@ -228,8 +166,8 @@ function TrackJobHeader({
 }
 
 /**
- * Real-time separation progress tracker displaying overall progress, live elapsed & ETA timers,
- * worker heartbeat activity, and per-stage chunk/item progress bars.
+ * Single authoritative extraction progress view: displays one progress bar, one percentage,
+ * one status summary with optional ETA/elapsed time, and a clean scannable stage checklist.
  */
 export function TrackJobProgress({
   apiBaseUrl,
@@ -254,9 +192,19 @@ export function TrackJobProgress({
   const currentRank = STATUS_RANK[job.status];
   const isOverallIndeterminate = job.status === 'queued' && job.progress === 0;
   const totalElapsedSec = computeElapsedSeconds(job.created_at, nowMs);
-  const stageElapsedSec = computeElapsedSeconds(job.stage_started_at ?? job.updated_at, nowMs);
   const stageEtaText = formatEtaDuration(job.stage_eta_seconds);
-  const heartbeatAgo = formatTimeSince(lastHeartbeatAt ?? job.updated_at, nowMs);
+  const counterText = formatStageCounter(
+    job.stage_items_completed,
+    job.stage_items_total,
+    job.stage_unit,
+  );
+  const sublineParts = [
+    job.stage_detail && job.stage_detail !== job.stage_message ? job.stage_detail : null,
+    counterText && !(job.stage_detail ?? '').includes(counterText) ? counterText : null,
+  ].filter(Boolean);
+  const heartbeatStaleSec = computeElapsedSeconds(lastHeartbeatAt ?? job.updated_at, nowMs);
+  const isHeavyRoformerStage =
+    job.mode === 'ultra_roformer' && job.status === 'separating_vocals';
 
   return (
     <>
@@ -286,21 +234,28 @@ export function TrackJobProgress({
           <div className={styles.statusPanel}>
             <div className={styles.statusHeader}>
               <div className={styles.statusPrimary}>
-                <label htmlFor={progressId} className={styles.statusLabel} role="status" aria-live="polite">
+                <label
+                  htmlFor={progressId}
+                  className={styles.statusLabel}
+                  role="status"
+                  aria-live="polite"
+                >
                   <span className={styles.liveDot} aria-hidden="true" />
                   <span>{job.stage_message}</span>
                 </label>
-                {job.stage_detail && <span className={styles.statusSubline}>{job.stage_detail}</span>}
+                {sublineParts.length > 0 && (
+                  <span className={styles.statusSubline}>{sublineParts.join(' · ')}</span>
+                )}
               </div>
 
               <div className={styles.telemetryPills}>
-                {heartbeatAgo && (
+                {heartbeatStaleSec >= 45 && (
                   <span className={`${styles.telemetryPill} mono-tabular`}>
-                    Engine alive · {heartbeatAgo}
+                    Waiting on worker…
                   </span>
                 )}
                 <span className={`${styles.telemetryPill} mono-tabular`}>
-                  Elapsed {formatElapsedClock(totalElapsedSec)}
+                  {formatElapsedClock(totalElapsedSec)}
                 </span>
                 {stageEtaText && (
                   <span className={`${styles.telemetryPill} ${styles.telemetryPillAccent} mono-tabular`}>
@@ -320,15 +275,19 @@ export function TrackJobProgress({
               value={isOverallIndeterminate ? undefined : job.progress}
             />
 
+            {isHeavyRoformerStage && (
+              <p className={styles.stageHint}>
+                BS-RoFormer processes overlapping audio chunks on Apple Silicon MPS; progress updates as each chunk completes.
+              </p>
+            )}
+
             <ol className={styles.stageList}>
               {visibleSteps.map((step, index) => (
-                <StageStepCard
+                <StageStepRow
                   key={step.status}
                   step={step}
                   index={index}
                   currentRank={currentRank}
-                  job={job}
-                  stageElapsedSec={stageElapsedSec}
                 />
               ))}
             </ol>
