@@ -90,6 +90,26 @@ export function durationIdToSteps(durationId: NoteDurationId, bar: Pick<TabBar, 
   return Math.max(1, Math.min(bar.stepsPerBar, Math.round(opt.sixteenths * stepsPerSixteenth)));
 }
 
+/** Infers the closest standard duration button (`1/16`..`1/1`) for a note's `durationSteps`. */
+export function stepsToDurationId(
+  durationSteps: number | undefined,
+  bar: Pick<TabBar, 'beats' | 'stepsPerBar'>,
+): NoteDurationId {
+  const beats = bar.beats ?? 4;
+  const sixteenthsPerBar = Math.max(4, beats * 4);
+  const sixteenths = (Math.max(1, durationSteps ?? 1) * sixteenthsPerBar) / Math.max(1, bar.stepsPerBar);
+  let best = DURATION_OPTIONS[1]!;
+  let bestDiff = Infinity;
+  for (const opt of DURATION_OPTIONS) {
+    const diff = Math.abs(opt.sixteenths - sixteenths);
+    if (diff < bestDiff) {
+      bestDiff = diff;
+      best = opt;
+    }
+  }
+  return best.id;
+}
+
 /** Creates an empty playable guitar measure with cleanly indexed columns. */
 export function createEmptyBar(
   barIndex: number,
@@ -321,23 +341,36 @@ export function toggleTieAtCursor(bars: readonly TabBar[], cursor: TabCursor): T
   );
 }
 
-/** Sets duration of the active note (or entire chord at cursor step) cleanly. */
+/** Sets duration of the active note (or entire chord at cursor step), auto-upgrading 8th bars to 16th when `1/16` is picked. */
 export function setDurationAtCursor(
   bars: readonly TabBar[],
   cursor: TabCursor,
   durationId: NoteDurationId,
 ): TabBar[] {
-  const bar = bars[cursor.barIndex];
-  const col = bar?.columns[cursor.stepInBar];
-  if (!bar || !col || col.notes.length === 0) return [...bars];
+  let workingBars: TabBar[] = [...bars];
+  let bar = workingBars[cursor.barIndex];
+  if (!bar) return workingBars;
+  let stepInBar = cursor.stepInBar;
+
+  const beats = bar.beats ?? 4;
+  const stepsPerBeat = bar.stepsPerBar / Math.max(1, beats);
+  if (durationId === '1/16' && stepsPerBeat < 4) {
+    const prevSteps = bar.stepsPerBar;
+    workingBars = updateMeasureMeta(workingBars, cursor.barIndex, { stepsPerBeat: 4 });
+    bar = workingBars[cursor.barIndex]!;
+    stepInBar = Math.min(bar.stepsPerBar - 1, Math.round((stepInBar * bar.stepsPerBar) / Math.max(1, prevSteps)));
+  }
+
+  const col = bar.columns[stepInBar];
+  if (!col || col.notes.length === 0) return workingBars;
   const durationSteps = durationIdToSteps(durationId, bar);
-  return bars.map((b, bIdx) =>
+  return workingBars.map((b, bIdx) =>
     bIdx !== cursor.barIndex
       ? b
       : {
           ...b,
           columns: b.columns.map((c, sIdx) =>
-            sIdx !== cursor.stepInBar
+            sIdx !== stepInBar
               ? c
               : { ...c, notes: c.notes.map((n) => ({ ...n, durationSteps })) },
           ),

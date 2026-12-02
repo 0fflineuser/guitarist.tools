@@ -61,6 +61,27 @@ export interface UploadedTabSong {
   updatedAt: string;
 }
 
+/**
+ * Resolves the effective tempo (BPM) at `barIndex` by walking backwards to the nearest
+ * explicit mid-song tempo change (`bar.bpm`), falling back to `baseBpm`.
+ */
+export function getEffectiveBpmAtBar(
+  bars: readonly TabBar[],
+  baseBpm: number,
+  barIndex: number,
+): number {
+  const safeBase = Number.isFinite(baseBpm) && baseBpm > 0 ? baseBpm : 120;
+  if (bars.length === 0) return safeBase;
+  const start = Math.max(0, Math.min(bars.length - 1, barIndex));
+  for (let i = start; i >= 0; i -= 1) {
+    const barBpm = bars[i]?.bpm;
+    if (typeof barBpm === 'number' && Number.isFinite(barBpm) && barBpm > 0) {
+      return barBpm;
+    }
+  }
+  return safeBase;
+}
+
 const STRING_LINE_RE = /^\s*([a-gA-G][#b♯♭]?|[1-8])?\s*(?:[|:]+|(?=-{2,}))(.+)$/;
 
 function isLikelyTabLine(line: string): boolean {

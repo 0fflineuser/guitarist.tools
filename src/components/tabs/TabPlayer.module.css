@@ -96,6 +96,7 @@
   }
 
   .toolBtnPrimary {
+    min-inline-size: 4.9rem;
     background: var(--btn-primary-bg);
     border-color: transparent;
     color: var(--btn-primary-text);
@@ -766,7 +767,9 @@
   .fretTied {
     color: var(--text-muted);
     font-weight: var(--weight-medium);
-    font-size: calc(0.68rem * var(--tab-zoom, 1));
+    font-size: calc(0.61rem * var(--tab-zoom, 1));
+    letter-spacing: -0.05em;
+    padding: 0 0.02rem;
   }
 
   .measureFooter {

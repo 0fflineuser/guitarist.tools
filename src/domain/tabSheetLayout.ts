@@ -5,9 +5,10 @@ export const DEFAULT_SHEET_WIDTH_PX = 1040;
 
 const COMPACT_BAR_PADDING_PX = 8;
 const COMPACT_EIGHTH_STEP_PX = 17.5;
-const COMPACT_DOUBLE_DIGIT_EIGHTH_STEP_PX = 19;
+const COMPACT_DOUBLE_DIGIT_EIGHTH_STEP_PX = 19.5;
 const COMPACT_SIXTEENTH_STEP_PX = 11.5;
-const COMPACT_DOUBLE_DIGIT_SIXTEENTH_STEP_PX = 13.5;
+const COMPACT_DOUBLE_DIGIT_SIXTEENTH_STEP_PX = 15;
+const COMPACT_TIED_DOUBLE_DIGIT_SIXTEENTH_STEP_PX = 17.5;
 
 export interface PackedTabSystem {
   readonly bars: readonly TabBar[];
@@ -33,6 +34,7 @@ export function computeUniformMeasureWidthPx(
   let maxSteps = 8;
   let hasSixteenthGrid = false;
   let hasWideFretOnSixteenth = false;
+  let hasAdjacentTiedWideOnSixteenth = false;
   let hasWideFret = false;
 
   for (let i = 0; i < bars.length; i += 1) {
@@ -49,7 +51,16 @@ export function computeUniformMeasureWidthPx(
         const note = notes[n]!;
         if (note.fret >= 10 || note.tied) {
           hasWideFret = true;
-          if (isSixteenthBar) hasWideFretOnSixteenth = true;
+          if (isSixteenthBar) {
+            hasWideFretOnSixteenth = true;
+            if (note.tied && note.fret >= 10) {
+              const prevHasNote = c > 0 && bar.columns[c - 1]!.notes.length > 0;
+              const nextHasNote = c + 1 < bar.columns.length && bar.columns[c + 1]!.notes.length > 0;
+              if (prevHasNote || nextHasNote) {
+                hasAdjacentTiedWideOnSixteenth = true;
+              }
+            }
+          }
         }
       }
     }
@@ -57,9 +68,11 @@ export function computeUniformMeasureWidthPx(
 
   let baseWidth: number;
   if (hasSixteenthGrid) {
-    const stepPx = hasWideFretOnSixteenth
-      ? COMPACT_DOUBLE_DIGIT_SIXTEENTH_STEP_PX
-      : COMPACT_SIXTEENTH_STEP_PX;
+    const stepPx = hasAdjacentTiedWideOnSixteenth
+      ? COMPACT_TIED_DOUBLE_DIGIT_SIXTEENTH_STEP_PX
+      : hasWideFretOnSixteenth
+        ? COMPACT_DOUBLE_DIGIT_SIXTEENTH_STEP_PX
+        : COMPACT_SIXTEENTH_STEP_PX;
     baseWidth = Math.round(Math.min(maxSteps, 16) * stepPx + COMPACT_BAR_PADDING_PX);
     if (maxSteps > 16) {
       baseWidth = Math.round(maxSteps * stepPx + COMPACT_BAR_PADDING_PX);

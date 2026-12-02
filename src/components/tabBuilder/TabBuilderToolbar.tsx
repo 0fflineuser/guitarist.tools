@@ -20,6 +20,9 @@ export interface TabBuilderToolbarProps {
   metronome: TabMetronomeConfig;
   countInStatus: { beat: number; total: number } | null;
   bpm: number;
+  isBarTempoOverride?: boolean;
+  volume: number;
+  invalidBarCount: number;
   activeDuration: NoteDurationId;
   activeNote: TabNote | null;
   activeColumnPm: boolean;
@@ -34,6 +37,8 @@ export interface TabBuilderToolbarProps {
   onToggleLoop: () => void;
   onChangeMetronome: (next: TabMetronomeConfig) => void;
   onChangeBpm: (bpm: number) => void;
+  onChangeVolume: (volume: number) => void;
+  onJumpToInvalidBar: () => void;
   onChangeTimeSig: (beats: number) => void;
   onOpenPedalboard: () => void;
   onSelectDuration: (dur: NoteDurationId) => void;
@@ -73,6 +78,9 @@ export function TabBuilderToolbar({
   metronome,
   countInStatus,
   bpm,
+  isBarTempoOverride = false,
+  volume,
+  invalidBarCount,
   activeDuration,
   activeNote,
   activeColumnPm,
@@ -87,6 +95,8 @@ export function TabBuilderToolbar({
   onToggleLoop,
   onChangeMetronome,
   onChangeBpm,
+  onChangeVolume,
+  onJumpToInvalidBar,
   onChangeTimeSig,
   onOpenPedalboard,
   onSelectDuration,
@@ -100,7 +110,17 @@ export function TabBuilderToolbar({
 }: TabBuilderToolbarProps) {
   const stickyHostRef = useRef<HTMLDivElement | null>(null);
   const toolbarRef = useRef<HTMLDivElement | null>(null);
+  const lastNonZeroVolumeRef = useRef(0.82);
   const isStuck = useStickyStuckState(stickyHostRef);
+
+  const handleToggleMute = () => {
+    if (volume > 0.01) {
+      lastNonZeroVolumeRef.current = volume;
+      onChangeVolume(0);
+    } else {
+      onChangeVolume(lastNonZeroVolumeRef.current || 0.82);
+    }
+  };
 
   // Roving-tabindex fallback ONLY when browser lacks native `focusgroup` support
   useEffect(() => {
@@ -218,7 +238,41 @@ export function TabBuilderToolbar({
               onChange={onChangeMetronome}
             />
 
-            <label className={styles.inlineField} title="Tempo in BPM">
+            <div className={styles.volumeControl} title={`Playback volume (${Math.round(volume * 100)}%)`}>
+              <button
+                type="button"
+                className={styles.volumeMuteBtn}
+                onClick={handleToggleMute}
+                aria-label={volume <= 0.01 ? 'Unmute tab playback' : 'Mute tab playback'}
+              >
+                <span className="material-symbols-outlined" aria-hidden="true">
+                  {volume <= 0.01 ? 'volume_off' : volume < 0.5 ? 'volume_down' : 'volume_up'}
+                </span>
+              </button>
+              <input
+                type="range"
+                min={0}
+                max={1}
+                step={0.02}
+                value={volume}
+                onChange={(e) => {
+                  const next = Number(e.target.value);
+                  if (next > 0.01) lastNonZeroVolumeRef.current = next;
+                  onChangeVolume(next);
+                }}
+                aria-label="Tab playback volume"
+                className={styles.volumeSlider}
+              />
+            </div>
+
+            <label
+              className={`${styles.inlineField} ${isBarTempoOverride ? styles.inlineFieldTempoActive : ''}`}
+              title={
+                isBarTempoOverride
+                  ? `Active bar tempo (♩=${bpm} BPM) — updates automatically across tempo changes`
+                  : 'Tempo in BPM'
+              }
+            >
               <span>BPM</span>
               <input
                 type="number"
@@ -371,6 +425,22 @@ export function TabBuilderToolbar({
               </span>
             </button>
           </div>
+
+          {invalidBarCount > 0 && (
+            <button
+              type="button"
+              className={styles.validationPill}
+              onClick={onJumpToInvalidBar}
+              title="Jump to measure exceeding beat capacity"
+            >
+              <span className="material-symbols-outlined" aria-hidden="true">
+                error
+              </span>
+              <span className="mono-tabular">
+                {invalidBarCount} {invalidBarCount === 1 ? 'bar' : 'bars'} &gt; 1
+              </span>
+            </button>
+          )}
 
           {selection && (
             <div className={styles.selectionPill} role="status">

@@ -1,4 +1,12 @@
-import { useMemo, useState, type DragEvent, type MouseEvent, type PointerEvent as ReactPointerEvent } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  type DragEvent,
+  type MouseEvent,
+  type PointerEvent as ReactPointerEvent,
+} from 'react';
 import { useSearchParams } from 'react-router-dom';
 import {
   createBlankTabDocument,
@@ -17,6 +25,7 @@ import { formatTuningShortName, normalizeGuitarTuning, type GuitarTuningConfig }
 import { exportTabDocumentToPdf } from '../domain/pdf/exportTabPdf';
 import { customTabToPdfDocument } from '../domain/pdf/types';
 import { usePractice } from '../state/store';
+import { useNavigationGuard } from '../state/navigationGuard';
 import { useTabLibrary } from '../state/tabLibraryDb';
 import { Badge, Button, Card } from '../components/ui/Primitives';
 import { showAppToast } from '../components/ui/AppToast';
@@ -49,9 +58,71 @@ export default function TabBuilderPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const { data } = usePractice();
   const { library, commit, upsertTab, deleteTab, upsertFolder } = useTabLibrary();
+  const { setGuard, guardAction } = useNavigationGuard();
 
   const editingTabId = searchParams.get('tab');
   const activeTab = editingTabId ? library.tabs.find((t) => t.id === editingTabId) ?? null : null;
+
+  // Explicit local draft state so edits show "Unsaved changes" and prompt before leaving or closing
+  const [draftState, setDraftState] = useState<{
+    tabId: string;
+    doc: CustomTabDocument;
+    dirty: boolean;
+  } | null>(null);
+
+  const workingTab = activeTab && draftState?.tabId === activeTab.id ? draftState.doc : activeTab;
+  const isDirty = Boolean(activeTab && draftState?.tabId === activeTab.id && draftState.dirty);
+
+  const updateDraftTab = useCallback(
+    (updater: (current: CustomTabDocument) => CustomTabDocument) => {
+      if (!activeTab) return;
+      setDraftState((prev) => {
+        const base = prev && prev.tabId === activeTab.id ? prev.doc : activeTab;
+        return { tabId: activeTab.id, doc: updater(base), dirty: true };
+      });
+    },
+    [activeTab],
+  );
+
+  const handleSaveDraft = useCallback(() => {
+    if (!workingTab || !isDirty) return;
+    upsertTab(workingTab);
+    setDraftState({ tabId: workingTab.id, doc: workingTab, dirty: false });
+    showAppToast({ tone: 'info', message: `Saved "${workingTab.title || 'Untitled Tab'}".` });
+  }, [isDirty, upsertTab, workingTab]);
+
+  const handleDiscardDraft = useCallback(() => {
+    setDraftState(null);
+  }, []);
+
+  // Register global navigation & window-close guard whenever unsaved tab edits exist
+  useEffect(() => {
+    if (!activeTab || !isDirty) {
+      setGuard(null);
+      return;
+    }
+    setGuard({
+      isDirty: true,
+      title: 'Unsaved tab changes',
+      message: `You modified "${workingTab?.title || activeTab.title}" and haven't saved your changes yet. Would you like to save before leaving?`,
+      onSave: handleSaveDraft,
+      onDiscard: handleDiscardDraft,
+    });
+    return () => setGuard(null);
+  }, [activeTab, handleDiscardDraft, handleSaveDraft, isDirty, setGuard, workingTab?.title]);
+
+  // Support Cmd/Ctrl+S keyboard shortcut to save edits immediately
+  useEffect(() => {
+    if (!activeTab) return;
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 's') {
+        event.preventDefault();
+        if (isDirty) handleSaveDraft();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [activeTab, handleSaveDraft, isDirty]);
 
   const [activeView, setActiveView] = useState<DriveViewTarget>({ kind: 'folder', folderId: null });
   const [searchQuery, setSearchQuery] = useState('');
@@ -235,35 +306,40 @@ export default function TabBuilderPage() {
   };
 
   // Full-width Guitar-Pro-style Tab Editor view
-  if (activeTab) {
-    const activeTabTuning = normalizeGuitarTuning(activeTab.tuning);
+  if (workingTab) {
+    const activeTabTuning = normalizeGuitarTuning(workingTab.tuning);
     const handleChangeActiveTabTuning = (nextTuning: GuitarTuningConfig) => {
-      upsertTab({
-        ...activeTab,
+      updateDraftTab((cur) => ({
+        ...cur,
         tuning: nextTuning,
-        bars: recomputeBarsMidiForTuning(activeTab.bars, nextTuning),
-      });
+        bars: recomputeBarsMidiForTuning(cur.bars, nextTuning),
+      }));
     };
 
     return (
       <div className={styles.page}>
         <header className={styles.editorHeader}>
           <div className={styles.editorHeaderLeft}>
-            <Button variant="secondary" size="sm" icon="arrow_back" onClick={closeEditor}>
+            <Button
+              variant="secondary"
+              size="sm"
+              icon="arrow_back"
+              onClick={() => guardAction(closeEditor)}
+            >
               My Tabs
             </Button>
             <input
               type="text"
               className={styles.docTitleInput}
-              value={activeTab.title}
-              onChange={(e) => upsertTab({ ...activeTab, title: e.target.value })}
+              value={workingTab.title}
+              onChange={(e) => updateDraftTab((cur) => ({ ...cur, title: e.target.value }))}
               aria-label="Tab title"
             />
             <input
               type="text"
               className={styles.docArtistInput}
-              value={activeTab.artist}
-              onChange={(e) => upsertTab({ ...activeTab, artist: e.target.value })}
+              value={workingTab.artist}
+              onChange={(e) => updateDraftTab((cur) => ({ ...cur, artist: e.target.value }))}
               placeholder="Artist / Notes"
               aria-label="Tab artist"
             />
@@ -275,8 +351,8 @@ export default function TabBuilderPage() {
             <label className={styles.folderPickerLabel}>
               <span>Folder</span>
               <select
-                value={activeTab.folderId ?? ''}
-                onChange={(e) => upsertTab({ ...activeTab, folderId: e.target.value || null })}
+                value={workingTab.folderId ?? ''}
+                onChange={(e) => updateDraftTab((cur) => ({ ...cur, folderId: e.target.value || null }))}
                 aria-label="Assign tab to folder"
               >
                 <option value="">My Tabs (Root)</option>
@@ -292,7 +368,7 @@ export default function TabBuilderPage() {
               variant="secondary"
               size="sm"
               icon="picture_as_pdf"
-              onClick={() => void exportTabDocumentToPdf(customTabToPdfDocument(activeTab))}
+              onClick={() => void exportTabDocumentToPdf(customTabToPdfDocument(workingTab))}
             >
               Export PDF
             </Button>
@@ -300,21 +376,39 @@ export default function TabBuilderPage() {
             <Button
               variant="ghost"
               size="sm"
-              icon={activeTab.starred ? 'star' : 'star_outline'}
-              onClick={() => upsertTab({ ...activeTab, starred: !activeTab.starred })}
-              aria-label={activeTab.starred ? 'Remove star' : 'Star tab'}
+              icon={workingTab.starred ? 'star' : 'star_outline'}
+              onClick={() => updateDraftTab((cur) => ({ ...cur, starred: !cur.starred }))}
+              aria-label={workingTab.starred ? 'Remove star' : 'Star tab'}
             />
 
-            <Badge tone="success">Saved locally</Badge>
+            {isDirty ? (
+              <>
+                <Badge tone="accent">Unsaved changes</Badge>
+                <Button variant="ghost" size="sm" onClick={handleDiscardDraft}>
+                  Discard
+                </Button>
+                <Button
+                  variant="primary"
+                  size="sm"
+                  icon="save"
+                  onClick={handleSaveDraft}
+                  title="Save changes (Cmd/Ctrl+S)"
+                >
+                  Save
+                </Button>
+              </>
+            ) : (
+              <Badge tone="success">Saved</Badge>
+            )}
           </div>
         </header>
 
         <TabBuilderEditor
-          bars={activeTab.bars}
-          bpm={activeTab.bpm}
+          bars={workingTab.bars}
+          bpm={workingTab.bpm}
           tuning={activeTabTuning}
-          onChangeBars={(bars) => upsertTab({ ...activeTab, bars })}
-          onChangeBpm={(bpm) => upsertTab({ ...activeTab, bpm })}
+          onChangeBars={(bars) => updateDraftTab((cur) => ({ ...cur, bars }))}
+          onChangeBpm={(bpm) => updateDraftTab((cur) => ({ ...cur, bpm }))}
         />
       </div>
     );

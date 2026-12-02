@@ -9,6 +9,7 @@ interface TrackLibraryViewProps {
   readonly apiBaseUrl: string | null;
   readonly jobs: readonly TrackJobRecord[];
   readonly isEngineReady: boolean;
+  readonly isLoading?: boolean;
   readonly onAddNewTrack: () => void;
   readonly onOpenTrack: (jobId: string) => void;
   readonly onContextMenuTrack: (job: TrackJobRecord, x: number, y: number) => void;
@@ -44,11 +45,28 @@ export function TrackLibraryView({
   apiBaseUrl,
   jobs,
   isEngineReady,
+  isLoading = false,
   onAddNewTrack,
   onOpenTrack,
   onContextMenuTrack,
   onRequestDeleteJob,
 }: TrackLibraryViewProps) {
+  if (jobs.length === 0 && isLoading) {
+    return (
+      <Card className={styles.emptyCard}>
+        <div className={styles.emptyIcon} aria-hidden="true">
+          <span className="material-symbols-outlined">album</span>
+        </div>
+        <div className={styles.emptyCopy}>
+          <h2 className={styles.emptyTitle}>Connecting to local Songs library…</h2>
+          <p className={styles.emptyDesc}>
+            Reading your extracted songs from local Desktop storage.
+          </p>
+        </div>
+      </Card>
+    );
+  }
+
   if (jobs.length === 0) {
     return (
       <Card className={styles.emptyCard}>

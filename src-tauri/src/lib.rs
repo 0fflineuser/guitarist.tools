@@ -498,12 +498,13 @@ async fn ollama_chat_json(
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let tracks_manager = Arc::new(TracksEngineManager::new());
+    let tracks_manager_for_boot = Arc::clone(&tracks_manager);
     let tracks_manager_for_exit = Arc::clone(&tracks_manager);
     let recording_manager = Arc::new(VideoRecordingManager::new());
     let recording_manager_for_exit = Arc::clone(&recording_manager);
 
     let app = tauri::Builder::default()
-        .setup(|app| {
+        .setup(move |app| {
             let config_dir = app
                 .path()
                 .app_config_dir()
@@ -513,7 +514,15 @@ pub fn run() {
                 .app_data_dir()
                 .map_err(|e| format!("Unable to resolve OS data directory: {e}"))?;
             let storage = Arc::new(DesktopStorage::new(config_dir, default_data_dir)?);
-            app.manage(storage);
+            app.manage(Arc::clone(&storage));
+
+            // Pre-warm the local Songs sidecar in the background at app launch so opening Songs is instant.
+            let boot_handle = app.handle().clone();
+            let boot_storage = Arc::clone(&storage);
+            let boot_tracks = Arc::clone(&tracks_manager_for_boot);
+            std::thread::spawn(move || {
+                let _ = boot_tracks.ensure_started(&boot_handle, &boot_storage);
+            });
             Ok(())
         })
         .manage(Arc::new(CoreAudioEngine::new()))

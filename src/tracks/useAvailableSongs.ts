@@ -2,6 +2,11 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { isTauriRuntime } from '../audio/nativeRhythmBridge';
 import type { AvailableSongOption } from '../audio/geminiRoutinePlanner';
 import { SONG_LADDER } from '../data/songs';
+import {
+  readSongsLibraryCache,
+  writeSongsEngineSnapshot,
+  writeSongsLibraryJobs,
+} from './songsLibraryCache';
 import { getTrackDisplayMetadata } from './trackMetadata';
 import { getTracksEngineStatus, listTrackJobs, startTracksEngine } from './tracksApi';
 import type { TrackJobRecord } from './types';
@@ -28,6 +33,8 @@ async function fetchExtractedSongs(allowStart: boolean): Promise<{
     return { apiBaseUrl: null, jobs: [] };
   }
   const jobs = await listTrackJobs(status.apiUrl);
+  writeSongsEngineSnapshot(status, null);
+  writeSongsLibraryJobs(jobs);
   return {
     apiBaseUrl: status.apiUrl,
     jobs: jobs.filter((job) => job.status === 'completed'),
@@ -39,9 +46,16 @@ async function fetchExtractedSongs(allowStart: boolean): Promise<{
  * and builds a unified list of song options for Gemini voice planning, Builder, and Session Song Widgets.
  */
 export function useAvailableSongs(autoStartEngine = false): AvailableSongsResult {
-  const [apiBaseUrl, setApiBaseUrl] = useState<string | null>(null);
-  const [extractedJobs, setExtractedJobs] = useState<TrackJobRecord[]>([]);
-  const [isLoading, setIsLoading] = useState<boolean>(() => isTauriRuntime());
+  const initialCache = readSongsLibraryCache();
+  const [apiBaseUrl, setApiBaseUrl] = useState<string | null>(
+    () => (initialCache.engineStatus?.running ? initialCache.engineStatus.apiUrl : null),
+  );
+  const [extractedJobs, setExtractedJobs] = useState<TrackJobRecord[]>(() =>
+    initialCache.jobs.filter((job) => job.status === 'completed'),
+  );
+  const [isLoading, setIsLoading] = useState<boolean>(
+    () => isTauriRuntime() && initialCache.jobs.length === 0 && !initialCache.hasLoadedFromEngine,
+  );
   const [engineError, setEngineError] = useState<string | null>(null);
 
   const refresh = useCallback(

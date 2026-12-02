@@ -21,6 +21,7 @@ interface BarContextMenuProps {
   onReplaceWithCopy: (barIndex: number) => void;
   onLoopBar: (barIndex: number) => void;
   onEditLabel: (barIndex: number) => void;
+  onEditTempo: (barIndex: number) => void;
   onDelete: (barIndex: number) => void;
 }
 
@@ -40,6 +41,7 @@ export function BarContextMenu({
   onReplaceWithCopy,
   onLoopBar,
   onEditLabel,
+  onEditTempo,
   onDelete,
 }: BarContextMenuProps) {
   const rawId = useId();
@@ -264,6 +266,18 @@ export function BarContextMenu({
               label
             </span>
             <span>Edit Bar Label</span>
+          </button>
+
+          <button
+            type="button"
+            className={styles.barContextItem}
+            onPointerMove={(e) => e.currentTarget.focus({ preventScroll: true })}
+            onClick={() => runAction(onEditTempo)}
+          >
+            <span className="material-symbols-outlined" aria-hidden="true">
+              speed
+            </span>
+            <span>Set Tempo Change…</span>
           </button>
 
           <hr className={styles.barContextSep} />

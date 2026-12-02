@@ -48,6 +48,11 @@ struct RunningProcess {
     port: u16,
     python_path: PathBuf,
     storage_dir: PathBuf,
+    python_ready: bool,
+    beat_tracker_ready: bool,
+    stt_ready: bool,
+    ffmpeg_ready: bool,
+    uv_ready: bool,
 }
 
 #[derive(Default)]
@@ -60,12 +65,14 @@ struct ManagerState {
 /// Manages the lifecycle of the local Python FastAPI stem-separation & Whisper STT sidecar.
 pub struct TracksEngineManager {
     state: Mutex<ManagerState>,
+    startup_lock: Mutex<()>,
 }
 
 impl TracksEngineManager {
     pub fn new() -> Self {
         Self {
             state: Mutex::new(ManagerState::default()),
+            startup_lock: Mutex::new(()),
         }
     }
 
@@ -73,53 +80,50 @@ impl TracksEngineManager {
         let engine_dir = resolve_engine_dir(app);
         let storage_dir = storage.tracks_dir();
         let models_dir = storage.models_cache_dir();
+
+        {
+            let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            prune_exited_process(&mut guard);
+
+            if let Some(proc) = &guard.process {
+                return TracksEngineStatus {
+                    running: true,
+                    api_url: Some(format!("http://127.0.0.1:{}/api", proc.port)),
+                    python_ready: proc.python_ready,
+                    beat_tracker_ready: proc.beat_tracker_ready,
+                    stt_ready: proc.stt_ready,
+                    ffmpeg_ready: proc.ffmpeg_ready,
+                    native_decoder_ready: true,
+                    uv_ready: proc.uv_ready,
+                    python_path: Some(proc.python_path.to_string_lossy().to_string()),
+                    engine_dir: engine_dir.map(|p| p.to_string_lossy().to_string()),
+                    storage_dir: storage_dir.to_string_lossy().to_string(),
+                    models_cache_dir: models_dir.to_string_lossy().to_string(),
+                    is_setting_up: guard.is_setting_up,
+                    error: guard.last_error.clone(),
+                };
+            }
+        }
+
         let ffmpeg_ready = has_ffmpeg();
         let path_env = augmented_path_env();
         let uv_ready = uv_bootstrap::find_existing_uv(storage, &path_env).is_some();
-
-        let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        prune_exited_process(&mut guard);
-
-        if let Some(proc) = &guard.process {
-            let python_ready = is_python_with_tracks_deps(&proc.python_path);
-            let beat_tracker_ready = is_python_with_beat_this(&proc.python_path);
-            let stt_ready = is_python_with_stt_server(&proc.python_path);
-            return TracksEngineStatus {
-                running: true,
-                api_url: Some(format!("http://127.0.0.1:{}/api", proc.port)),
-                python_ready,
-                beat_tracker_ready,
-                stt_ready,
-                ffmpeg_ready,
-                native_decoder_ready: true,
-                uv_ready,
-                python_path: Some(proc.python_path.to_string_lossy().to_string()),
-                engine_dir: engine_dir.map(|p| p.to_string_lossy().to_string()),
-                storage_dir: storage_dir.to_string_lossy().to_string(),
-                models_cache_dir: models_dir.to_string_lossy().to_string(),
-                is_setting_up: guard.is_setting_up,
-                error: guard.last_error.clone(),
-            };
-        }
-
         let detected_tracks = find_ready_python(storage, engine_dir.as_deref());
         let detected_stt = detected_tracks
             .clone()
             .or_else(|| find_stt_ready_python(storage, engine_dir.as_deref()));
-        let beat_tracker_ready = detected_tracks
+        let caps = detected_stt
             .as_deref()
-            .map(is_python_with_beat_this)
-            .unwrap_or(false);
-        let stt_ready = detected_stt
-            .as_deref()
-            .map(is_python_with_stt_server)
-            .unwrap_or(false);
+            .map(probe_python_capabilities)
+            .unwrap_or_default();
+
+        let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
         TracksEngineStatus {
             running: false,
             api_url: None,
-            python_ready: detected_tracks.is_some(),
-            beat_tracker_ready,
-            stt_ready,
+            python_ready: detected_tracks.is_some() || caps.tracks_ready,
+            beat_tracker_ready: caps.beat_tracker_ready,
+            stt_ready: caps.stt_ready,
             ffmpeg_ready,
             native_decoder_ready: true,
             uv_ready,
@@ -137,6 +141,7 @@ impl TracksEngineManager {
         app: &AppHandle,
         storage: &DesktopStorage,
     ) -> Result<TracksEngineStatus, String> {
+        let _startup_guard = self.startup_lock.lock().unwrap_or_else(|p| p.into_inner());
         let engine_dir = resolve_engine_dir(app).ok_or_else(|| {
             "Bundled Track Extraction engine directory was not found.".to_string()
         })?;
@@ -161,6 +166,11 @@ impl TracksEngineManager {
             .ok_or_else(|| {
                 "Local Python runtime is not installed yet. Click 'Install Extraction Engine' in Songs or enable Smart speech to text features in Settings.".to_string()
             })?;
+
+        let caps = probe_python_capabilities(&python_path);
+        let ffmpeg_ready = has_ffmpeg();
+        let path_env = augmented_path_env();
+        let uv_ready = uv_bootstrap::find_existing_uv(storage, &path_env).is_some();
 
         let port = pick_ephemeral_port()?;
         let log_path = storage_dir.join("engine.log");
@@ -190,6 +200,11 @@ impl TracksEngineManager {
                 port,
                 python_path,
                 storage_dir,
+                python_ready: caps.tracks_ready,
+                beat_tracker_ready: caps.beat_tracker_ready,
+                stt_ready: caps.stt_ready,
+                ffmpeg_ready,
+                uv_ready,
             });
         }
 
@@ -491,22 +506,60 @@ fn probe_python_expr(python: &Path, expr: &str) -> bool {
     cmd.status().map(|s| s.success()).unwrap_or(false)
 }
 
-fn is_python_with_tracks_deps(python: &Path) -> bool {
-    probe_python_expr(
-        python,
-        "import fastapi, uvicorn, multipart, audio_separator, demucs, soundfile, scipy, librosa, onnxruntime",
-    )
+#[derive(Default, Clone, Copy)]
+struct PythonCapabilities {
+    tracks_ready: bool,
+    beat_tracker_ready: bool,
+    stt_ready: bool,
 }
 
-fn is_python_with_beat_this(python: &Path) -> bool {
-    probe_python_expr(python, "import beat_this")
+fn probe_python_capabilities(python: &Path) -> PythonCapabilities {
+    if python.is_absolute() && !python.is_file() {
+        return PythonCapabilities::default();
+    }
+    #[cfg(target_os = "windows")]
+    if is_windows_store_stub(python) {
+        return PythonCapabilities::default();
+    }
+    let expr = concat!(
+        "import importlib.util as u; ",
+        "has = lambda m: u.find_spec(m) is not None; ",
+        "t = all(has(m) for m in ('fastapi','uvicorn','multipart','audio_separator','demucs','soundfile','scipy','librosa','onnxruntime')); ",
+        "b = has('beat_this'); ",
+        "s = all(has(m) for m in ('fastapi','uvicorn','multipart','soundfile','scipy','faster_whisper')); ",
+        "print(f'{int(t)}{int(b)}{int(s)}')"
+    );
+    let mut cmd = Command::new(python);
+    cmd.args(["-c", expr])
+        .env("PATH", augmented_path_env())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    apply_no_window(&mut cmd);
+    let Ok(output) = cmd.output() else {
+        return PythonCapabilities::default();
+    };
+    if !output.status.success() {
+        return PythonCapabilities::default();
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    let trimmed = text.trim();
+    let bytes = trimmed.as_bytes();
+    if bytes.len() < 3 {
+        return PythonCapabilities::default();
+    }
+    PythonCapabilities {
+        tracks_ready: bytes[0] == b'1',
+        beat_tracker_ready: bytes[1] == b'1',
+        stt_ready: bytes[2] == b'1',
+    }
+}
+
+fn is_python_with_tracks_deps(python: &Path) -> bool {
+    probe_python_capabilities(python).tracks_ready
 }
 
 fn is_python_with_stt_server(python: &Path) -> bool {
-    probe_python_expr(
-        python,
-        "import fastapi, uvicorn, multipart, soundfile, scipy, faster_whisper",
-    )
+    probe_python_capabilities(python).stt_ready
 }
 
 fn find_base_python() -> Option<PathBuf> {

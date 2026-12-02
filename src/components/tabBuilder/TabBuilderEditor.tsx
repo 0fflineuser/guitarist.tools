@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react';
-import type { TabBar } from '../../domain/tabModel';
+import { getEffectiveBpmAtBar, type TabBar } from '../../domain/tabModel';
+import { validateTabBars } from '../../domain/tabValidation';
 import { DEFAULT_GUITAR_TUNING_CONFIG, type GuitarTuningConfig } from '../../domain/tuning';
 import {
   clearNoteAtCursor,
@@ -17,6 +18,7 @@ import {
   setDurationAtCursor,
   setDurationForRange,
   setFretAtCursor,
+  stepsToDurationId,
   summarizeSelection,
   toggleTechniqueAtCursor,
   toggleTechniqueForRange,
@@ -76,9 +78,11 @@ export function TabBuilderEditor({
   const [cursor, setCursor] = useState<TabCursor>({ barIndex: 0, stepInBar: 0, stringIndex: 5 });
   const [selection, setSelection] = useState<TabSelectionRange | null>(null);
   const [editingLabelBarIndex, setEditingLabelBarIndex] = useState<number | null>(null);
+  const [editingTempoBarIndex, setEditingTempoBarIndex] = useState<number | null>(null);
   const shiftAnchorRef = useRef<TabStepPos | null>(null);
 
   const [activeDuration, setActiveDuration] = useState<NoteDurationId>('1/8');
+  const [volume, setVolume] = useState<number>(0.82);
   const [isPlaying, setIsPlaying] = useState(false);
   const [loopEnabled, setLoopEnabled] = useState(true);
   const [copiedBar, setCopiedBar] = useState<TabBar | null>(null);
@@ -146,6 +150,25 @@ export function TabBuilderEditor({
   const activeNote =
     activeCol?.notes.find((n) => n.stringIndex === safeCursor.stringIndex) ?? null;
 
+  const displayedDuration = useMemo<NoteDurationId>(() => {
+    if (!safeBar) return activeDuration;
+    const refNote = activeNote ?? activeCol?.notes[0] ?? null;
+    if (refNote) return stepsToDurationId(refNote.durationSteps, safeBar);
+    return activeDuration;
+  }, [activeCol, activeDuration, activeNote, safeBar]);
+
+  const activeTempoBarIndex = playCursor?.bar ?? safeCursor.barIndex;
+  const effectiveBpm = useMemo(
+    () => getEffectiveBpmAtBar(bars, bpm, activeTempoBarIndex),
+    [activeTempoBarIndex, bars, bpm],
+  );
+  const hasAnyBarTempo = useMemo(
+    () => bars.some((b) => typeof b.bpm === 'number' && b.bpm > 0),
+    [bars],
+  );
+
+  const barValidation = useMemo(() => validateTabBars(bars), [bars]);
+
   useEffect(() => {
     const engine = new TabPlaybackEngine();
     engine.onCursor = (bar, step) => setPlayCursor({ bar, step });
@@ -171,12 +194,12 @@ export function TabBuilderEditor({
       baseBpm: bpm,
       speedRatio: 1.0,
       pedalboard: data.pedalboard,
-      volume: 0.82,
+      volume,
       metronome,
       loopEnabled,
       loopRange: activeLoopRange,
     });
-  }, [activeLoopRange, bars, bpm, data.pedalboard, loopEnabled, metronome]);
+  }, [activeLoopRange, bars, bpm, data.pedalboard, loopEnabled, metronome, volume]);
 
   // When a loop region is updated while playing, jump cleanly into the loop if playhead is outside it
   useEffect(() => {
@@ -390,11 +413,23 @@ export function TabBuilderEditor({
         commitBars(setDurationForRange(bars, safeSelection, dur), `Set selected notes to ${dur}`);
         return;
       }
-      if (activeCol && activeCol.notes.length > 0) {
-        commitBars(setDurationAtCursor(bars, safeCursor, dur), `Set duration ${dur}`);
+      if (activeCol && activeCol.notes.length > 0 && safeBar) {
+        const prevSteps = safeBar.stepsPerBar;
+        const nextBars = setDurationAtCursor(bars, safeCursor, dur);
+        const nextBarSteps = nextBars[safeCursor.barIndex]?.stepsPerBar ?? prevSteps;
+        if (nextBarSteps !== prevSteps) {
+          setCursor((c) => ({
+            ...c,
+            stepInBar: Math.min(
+              nextBarSteps - 1,
+              Math.round((c.stepInBar * nextBarSteps) / Math.max(1, prevSteps)),
+            ),
+          }));
+        }
+        commitBars(nextBars, `Set duration ${dur}`);
       }
     },
-    [activeCol, bars, commitBars, safeCursor, safeSelection],
+    [activeCol, bars, commitBars, safeBar, safeCursor, safeSelection],
   );
 
   const handleToggleTechnique = useCallback(
@@ -475,6 +510,64 @@ export function TabBuilderEditor({
   const handleCancelBarLabel = useCallback(() => {
     setEditingLabelBarIndex(null);
   }, []);
+
+  const handleEditBarTempo = useCallback((barIndex: number) => {
+    setSelection(null);
+    shiftAnchorRef.current = null;
+    setEditingLabelBarIndex(null);
+    setCursor((c) => ({ ...c, barIndex, stepInBar: 0 }));
+    setEditingTempoBarIndex(barIndex);
+  }, []);
+
+  const handleCommitBarTempo = useCallback(
+    (barIndex: number, nextBpm: number | undefined) => {
+      setEditingTempoBarIndex(null);
+      if (bars[barIndex]?.bpm !== nextBpm) {
+        commitBars(
+          updateMeasureMeta(bars, barIndex, { bpm: nextBpm }),
+          nextBpm ? `Set Bar ${barIndex + 1} tempo to ${nextBpm} BPM` : `Cleared Bar ${barIndex + 1} tempo change`,
+        );
+      }
+    },
+    [bars, commitBars],
+  );
+
+  const handleCancelBarTempo = useCallback(() => {
+    setEditingTempoBarIndex(null);
+  }, []);
+
+  const handleChangeToolbarBpm = useCallback(
+    (nextBpm: number) => {
+      const targetBar = bars[activeTempoBarIndex];
+      // If the active bar sits inside a song with explicit bar-level tempos (e.g. Run to the Hills),
+      // update the nearest active tempo mark so the change applies cleanly right here!
+      if (targetBar && hasAnyBarTempo) {
+        let tempoOwnerIdx = -1;
+        for (let i = activeTempoBarIndex; i >= 0; i -= 1) {
+          if (typeof bars[i]?.bpm === 'number' && bars[i]!.bpm! > 0) {
+            tempoOwnerIdx = i;
+            break;
+          }
+        }
+        if (tempoOwnerIdx >= 0) {
+          commitBars(updateMeasureMeta(bars, tempoOwnerIdx, { bpm: nextBpm }), `Set tempo to ${nextBpm} BPM`);
+          if (tempoOwnerIdx === 0 && bars.filter((b) => typeof b.bpm === 'number').length === 1) {
+            onChangeBpm(nextBpm);
+          }
+          return;
+        }
+      }
+      onChangeBpm(nextBpm);
+    },
+    [activeTempoBarIndex, bars, commitBars, hasAnyBarTempo, onChangeBpm],
+  );
+
+  const handleJumpToInvalidBar = useCallback(() => {
+    const first = barValidation.invalidBars[0];
+    if (!first) return;
+    setSelection(null);
+    setCursor((c) => ({ ...c, barIndex: first.barIndex, stepInBar: 0 }));
+  }, [barValidation.invalidBars]);
 
   const handleCanvasKeyDown = useCallback(
     (e: KeyboardEvent<HTMLDivElement>) => {
@@ -631,8 +724,11 @@ export function TabBuilderEditor({
         loopEnabled={loopEnabled}
         metronome={metronome}
         countInStatus={countInStatus}
-        bpm={bpm}
-        activeDuration={activeDuration}
+        bpm={effectiveBpm}
+        isBarTempoOverride={hasAnyBarTempo}
+        volume={volume}
+        invalidBarCount={barValidation.invalidBars.length}
+        activeDuration={displayedDuration}
         activeNote={activeNote}
         activeColumnPm={Boolean(activeCol?.isPalmMuted)}
         activeBar={safeBar}
@@ -645,7 +741,9 @@ export function TabBuilderEditor({
         onStop={handleStop}
         onToggleLoop={() => setLoopEnabled((v) => !v)}
         onChangeMetronome={handleMetronomeChange}
-        onChangeBpm={onChangeBpm}
+        onChangeBpm={handleChangeToolbarBpm}
+        onChangeVolume={setVolume}
+        onJumpToInvalidBar={handleJumpToInvalidBar}
         onChangeTimeSig={(beats) =>
           commitBars(updateMeasureMeta(bars, safeCursor.barIndex, { beats }), `Set time signature ${beats}/4`)
         }
@@ -666,16 +764,22 @@ export function TabBuilderEditor({
       <TabBuilderCanvas
         id={canvasId}
         bars={bars}
+        baseBpm={bpm}
         tuning={tuning}
         cursor={safeCursor}
         selection={safeSelection}
         playCursor={playCursor}
+        barValidations={barValidation.byIndex}
         editingLabelBarIndex={editingLabelBarIndex}
+        editingTempoBarIndex={editingTempoBarIndex}
         onSelectCell={handleSelectCell}
         onSelectionChange={setSelection}
         onEditBarLabel={handleEditBarLabel}
         onCommitBarLabel={handleCommitBarLabel}
         onCancelBarLabel={handleCancelBarLabel}
+        onEditBarTempo={handleEditBarTempo}
+        onCommitBarTempo={handleCommitBarTempo}
+        onCancelBarTempo={handleCancelBarTempo}
         onBarContextMenu={handleOpenBarContextMenu}
         onKeyDown={handleCanvasKeyDown}
       />
@@ -692,6 +796,7 @@ export function TabBuilderEditor({
         onReplaceWithCopy={handleReplaceBarWithCopy}
         onLoopBar={handleLoopBarAt}
         onEditLabel={handleEditBarLabel}
+        onEditTempo={handleEditBarTempo}
         onDelete={handleDeleteBarAt}
       />
 

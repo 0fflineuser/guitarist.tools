@@ -54,7 +54,7 @@ describe('tabSheetLayout', () => {
 
     expect(wEighth).toBeLessThan(wSixteenth);
     expect(wEighth).toBeLessThanOrEqual(170);
-    expect(wSixteenth).toBeLessThanOrEqual(240);
+    expect(wSixteenth).toBeLessThanOrEqual(260);
   });
 
   it('packs more identical fixed-size bars onto wider rows without stretching individual bars', () => {

@@ -1,6 +1,7 @@
-import { useEffect, useId, type ReactNode } from 'react';
-import { NavLink, useLocation } from 'react-router-dom';
+import { useEffect, useId, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
+import { NavLink, useLocation, useNavigate } from 'react-router-dom';
 import { getRuntimeCapabilities } from '../../audio/runtimeCapabilities';
+import { useNavigationGuard } from '../../state/navigationGuard';
 import { AppToastHost } from '../ui/AppToastHost';
 import styles from './AppShell.module.css';
 
@@ -93,8 +94,18 @@ const MOBILE_TABS: readonly NavItem[] = [...NAV_GROUPS[0]!.items];
 export function AppShell({ children }: { children: ReactNode }) {
   const { engineBadgeLabel, isDesktopApp } = getRuntimeCapabilities();
   const location = useLocation();
+  const navigate = useNavigate();
+  const { hasDirtyGuard, guardAction } = useNavigationGuard();
   const isFullWidthStudio =
     location.pathname === '/track-extraction' || location.pathname.startsWith('/session/');
+
+  const handleGuardedNavClick = (event: ReactMouseEvent<HTMLAnchorElement>, targetTo: string) => {
+    if (!hasDirtyGuard) return;
+    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
+    if (location.pathname === targetTo && !location.search) return;
+    event.preventDefault();
+    guardAction(() => navigate(targetTo));
+  };
 
   // Disable the native browser/WebView right-click menu globally across the app.
   // Runs in the bubble phase so components with custom Popover contextual menus
@@ -137,6 +148,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                     key={item.to}
                     to={item.to}
                     end={item.end}
+                    onClick={(e) => handleGuardedNavClick(e, item.to)}
                     className={({ isActive }) =>
                       `${styles.sideLink} ${isActive ? styles.sideLinkActive : ''}`
                     }
@@ -172,6 +184,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           <div style={{ display: 'flex', gap: 'var(--space-1)' }}>
             <NavLink
               to="/rig-builder"
+              onClick={(e) => handleGuardedNavClick(e, '/rig-builder')}
               className={({ isActive }) =>
                 `${styles.mobileSettingsBtn} ${isActive ? styles.mobileLinkActive : ''}`
               }
@@ -183,6 +196,7 @@ export function AppShell({ children }: { children: ReactNode }) {
             </NavLink>
             <NavLink
               to="/tools"
+              onClick={(e) => handleGuardedNavClick(e, '/tools')}
               className={({ isActive }) =>
                 `${styles.mobileSettingsBtn} ${isActive ? styles.mobileLinkActive : ''}`
               }
@@ -194,6 +208,7 @@ export function AppShell({ children }: { children: ReactNode }) {
             </NavLink>
             <NavLink
               to="/settings"
+              onClick={(e) => handleGuardedNavClick(e, '/settings')}
               className={({ isActive }) =>
                 `${styles.mobileSettingsBtn} ${isActive ? styles.mobileLinkActive : ''}`
               }
@@ -219,6 +234,7 @@ export function AppShell({ children }: { children: ReactNode }) {
             key={item.to}
             to={item.to}
             end={item.end}
+            onClick={(e) => handleGuardedNavClick(e, item.to)}
             className={({ isActive }) =>
               `${styles.mobileLink} ${isActive ? styles.mobileLinkActive : ''}`
             }

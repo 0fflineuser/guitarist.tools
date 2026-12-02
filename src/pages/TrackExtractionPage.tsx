@@ -14,6 +14,11 @@ import {
   updateTrackJobMetadata,
   uploadTrackForExtraction,
 } from '../tracks/tracksApi';
+import {
+  readSongsLibraryCache,
+  writeSongsEngineSnapshot,
+  writeSongsLibraryJobs,
+} from '../tracks/songsLibraryCache';
 import { getTrackDisplayMetadata } from '../tracks/trackMetadata';
 import type {
   BeatMap,
@@ -53,13 +58,21 @@ export default function TrackExtractionPage() {
 }
 
 function DesktopTrackExtractionStudio() {
-  const [engineStatus, setEngineStatus] = useState<TracksEngineStatus | null>(null);
-  const [health, setHealth] = useState<TracksHealthInfo | null>(null);
-  const [booting, setBooting] = useState(true);
+  const initialCache = readSongsLibraryCache();
+  const [engineStatus, setEngineStatus] = useState<TracksEngineStatus | null>(
+    () => initialCache.engineStatus,
+  );
+  const [health, setHealth] = useState<TracksHealthInfo | null>(() => initialCache.health);
+  const [booting, setBooting] = useState<boolean>(
+    () => !(initialCache.engineStatus?.running && initialCache.hasLoadedFromEngine),
+  );
+  const [hasLoadedJobs, setHasLoadedJobs] = useState<boolean>(
+    () => initialCache.hasLoadedFromEngine || initialCache.jobs.length > 0,
+  );
   const [setupLog, setSetupLog] = useState<string | null>(null);
   const [engineError, setEngineError] = useState<string | null>(null);
 
-  const [jobs, setJobs] = useState<TrackJobRecord[]>([]);
+  const [jobs, setJobs] = useState<TrackJobRecord[]>(() => [...initialCache.jobs]);
   const [view, setView] = useState<TrackStudioView>('library');
   const [selectedJobId, setSelectedJobId] = useState<string | null>(null);
   const [pendingDelete, setPendingDelete] = useState<TrackJobRecord | null>(null);
@@ -73,21 +86,38 @@ function DesktopTrackExtractionStudio() {
   const selectedJob = jobs.find((job) => job.id === selectedJobId) ?? null;
   const activeView: TrackStudioView = view === 'song' && !selectedJob ? 'library' : view;
 
-  const hydrateFromEngine = useCallback(async (status: TracksEngineStatus) => {
-    setEngineStatus(status);
-    if (!status.running || !status.apiUrl) return;
-    try {
-      const [nextHealth, initialJobs] = await Promise.all([
-        fetchTracksHealth(status.apiUrl),
-        listTrackJobs(status.apiUrl),
-      ]);
-      setHealth(nextHealth);
-      setJobs(initialJobs);
-      setEngineError(null);
-    } catch (err) {
-      setEngineError(err instanceof Error ? err.message : String(err));
-    }
-  }, []);
+  const updateJobs = useCallback(
+    (updater: TrackJobRecord[] | ((prev: TrackJobRecord[]) => TrackJobRecord[])) => {
+      setJobs((prev) => {
+        const next = typeof updater === 'function' ? updater(prev) : updater;
+        writeSongsLibraryJobs(next);
+        return next;
+      });
+    },
+    [],
+  );
+
+  const hydrateFromEngine = useCallback(
+    async (status: TracksEngineStatus) => {
+      setEngineStatus(status);
+      writeSongsEngineSnapshot(status, null);
+      if (!status.running || !status.apiUrl) return;
+      try {
+        const [nextHealth, initialJobs] = await Promise.all([
+          fetchTracksHealth(status.apiUrl),
+          listTrackJobs(status.apiUrl),
+        ]);
+        setHealth(nextHealth);
+        writeSongsEngineSnapshot(status, nextHealth);
+        updateJobs(initialJobs);
+        setHasLoadedJobs(true);
+        setEngineError(null);
+      } catch (err) {
+        setEngineError(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [updateJobs],
+  );
 
   useEffect(() => {
     let active = true;
@@ -135,19 +165,19 @@ function DesktopTrackExtractionStudio() {
       selectedJobId,
       (updated) => {
         setLastHeartbeatAt(updated.updated_at);
-        setJobs((prev) => upsertJob(prev, updated));
+        updateJobs((prev) => upsertJob(prev, updated));
       },
       () => {
         void getTrackJob(apiBaseUrl, selectedJobId)
           .then((latest) => {
             setLastHeartbeatAt(latest.updated_at);
-            setJobs((prev) => upsertJob(prev, latest));
+            updateJobs((prev) => upsertJob(prev, latest));
           })
           .catch(() => {});
       },
       (heartbeatIso) => setLastHeartbeatAt(heartbeatIso),
     );
-  }, [apiBaseUrl, selectedJobId, isSelectedJobActive]);
+  }, [apiBaseUrl, selectedJobId, isSelectedJobActive, updateJobs]);
 
   const handleStartOrSetup = async () => {
     setBooting(true);
@@ -174,7 +204,7 @@ function DesktopTrackExtractionStudio() {
       setUploadError(null);
       try {
         const created = await uploadTrackForExtraction(apiBaseUrl, file, options);
-        setJobs((prev) => upsertJob(prev, created));
+        updateJobs((prev) => upsertJob(prev, created));
         setSelectedJobId(created.id);
         setView('song');
       } catch (error) {
@@ -183,7 +213,7 @@ function DesktopTrackExtractionStudio() {
         setIsUploading(false);
       }
     },
-    [apiBaseUrl],
+    [apiBaseUrl, updateJobs],
   );
 
   const handleConfirmDelete = async () => {
@@ -192,7 +222,7 @@ function DesktopTrackExtractionStudio() {
     setPendingDelete(null);
     try {
       await deleteTrackJob(apiBaseUrl, targetId);
-      setJobs((prev) => prev.filter((job) => job.id !== targetId));
+      updateJobs((prev) => prev.filter((job) => job.id !== targetId));
       setSelectedJobId((current) => {
         if (current === targetId) {
           setView('library');
@@ -221,22 +251,25 @@ function DesktopTrackExtractionStudio() {
     }
   };
 
-  const handleBeatMapDetected = useCallback((jobId: string, beatMap: BeatMap) => {
-    setJobs((prev) =>
-      prev.map((job) =>
-        job.id === jobId
-          ? {
-              ...job,
-              beat_map_status: 'ready',
-              median_bpm: beatMap.beats.length > 0 ? beatMap.median_bpm : null,
-              dominant_beats_per_bar:
-                beatMap.beats.length > 0 ? beatMap.dominant_beats_per_bar : null,
-              is_variable_tempo: beatMap.is_variable_tempo,
-            }
-          : job,
-      ),
-    );
-  }, []);
+  const handleBeatMapDetected = useCallback(
+    (jobId: string, beatMap: BeatMap) => {
+      updateJobs((prev) =>
+        prev.map((job) =>
+          job.id === jobId
+            ? {
+                ...job,
+                beat_map_status: 'ready',
+                median_bpm: beatMap.beats.length > 0 ? beatMap.median_bpm : null,
+                dominant_beats_per_bar:
+                  beatMap.beats.length > 0 ? beatMap.dominant_beats_per_bar : null,
+                is_variable_tempo: beatMap.is_variable_tempo,
+              }
+            : job,
+        ),
+      );
+    },
+    [updateJobs],
+  );
 
   const handleOpenUpload = () => {
     setUploadError(null);
@@ -272,9 +305,9 @@ function DesktopTrackExtractionStudio() {
         throw new Error('Track Extraction engine is offline.');
       }
       const updated = await updateTrackJobMetadata(apiBaseUrl, jobId, patch);
-      setJobs((prev) => upsertJob(prev, updated));
+      updateJobs((prev) => upsertJob(prev, updated));
     },
-    [apiBaseUrl],
+    [apiBaseUrl, updateJobs],
   );
 
   const hasAudioDecoder = Boolean(engineStatus?.nativeDecoderReady || engineStatus?.ffmpegReady);
@@ -365,7 +398,7 @@ function DesktopTrackExtractionStudio() {
         </div>
       )}
 
-      {(!apiBaseUrl || !hasAudioDecoder || engineError) && (
+      {(engineError || (!booting && (!apiBaseUrl || !hasAudioDecoder))) && (
         <section className={styles.engineBanner} aria-label="Track extraction engine status">
           <div className={styles.engineBannerInfo}>
             <div className={styles.engineBannerTitle}>
@@ -422,6 +455,7 @@ function DesktopTrackExtractionStudio() {
           apiBaseUrl={apiBaseUrl}
           jobs={jobs}
           isEngineReady={isEngineReady}
+          isLoading={booting && !hasLoadedJobs}
           onAddNewTrack={handleOpenUpload}
           onOpenTrack={handleOpenTrack}
           onContextMenuTrack={(job, x, y) => handleOpenContextMenu(job, x, y, true)}

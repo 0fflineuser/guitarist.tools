@@ -198,8 +198,20 @@ export function computeBarArticulationGeometry(
     const bendNotes = col.notes.filter((n) => n.technique === 'b');
     if (bendNotes.length > 0) {
       const widestHalf = Math.max(...bendNotes.map((n) => estimateFretHalfWidth(n, safeZoom)));
-      const startX = colCenterX(step) + widestHalf + 1.5 * safeZoom;
-      const sweepX = Math.max(10 * safeZoom, Math.min(stepW * 0.85, 17 * safeZoom));
+      const nextColHasNotes = step + 1 < bar.columns.length && bar.columns[step + 1]!.notes.length > 0;
+      const nextColHasTied =
+        nextColHasNotes &&
+        bendNotes.some((bn) =>
+          bar.columns[step + 1]!.notes.some((nn) => nn.stringIndex === bn.stringIndex && nn.tied),
+        );
+      // When the very next step is occupied (e.g. Run to the Hills 12/15 -> (12)/(15)),
+      // either tighten the bend shaft into the inter-column gap or sweep past the tied ghost.
+      const startX = colCenterX(step) + widestHalf + 1.2 * safeZoom;
+      const sweepX = nextColHasTied
+        ? Math.max(stepW * 1.15, 20 * safeZoom)
+        : nextColHasNotes
+          ? Math.max(5.5 * safeZoom, Math.min(stepW * 0.45, 9 * safeZoom))
+          : Math.max(10 * safeZoom, Math.min(stepW * 0.82, 16 * safeZoom));
       const tipX = Math.min(staffInnerWidthPx - 5 * safeZoom, startX + sweepX);
       const tipY = -15.5 * safeZoom;
       const arrowBaseY = tipY + 6.5 * safeZoom;
@@ -350,15 +362,21 @@ export function computeBarArticulationGeometry(
       // Check for intra-bar or cross-barline tie continuation on the same string
       const nextSameStr = findNextNoteOnString(bar.columns, step, note.stringIndex, nextBarFirstCol);
       if (nextSameStr && nextSameStr.note.tied && nextSameStr.note.fret === note.fret) {
-        const xStart = colCenterX(step) + halfW * 0.65;
         if (nextSameStr.crossBar) {
+          const xStart = colCenterX(step) + halfW * 0.65;
           ties.push({
             key: `tie-out-${col.id}-s${note.stringIndex}`,
             path: buildCrossBarTiePath(xStart, staffInnerWidthPx, stringY, curveBelow, 'out', safeZoom),
           });
         } else {
+          const isAdjacentStep = nextSameStr.step === step + 1;
+          const xStart = isAdjacentStep
+            ? colCenterX(step) + 1.5 * safeZoom
+            : colCenterX(step) + halfW * 0.55;
           const nextHalfW = estimateFretHalfWidth(nextSameStr.note, safeZoom);
-          const xEnd = Math.max(xStart + 4, colCenterX(nextSameStr.step) - nextHalfW * 0.65);
+          const xEnd = isAdjacentStep
+            ? Math.max(xStart + 6 * safeZoom, colCenterX(nextSameStr.step) - 1.5 * safeZoom)
+            : Math.max(xStart + 5 * safeZoom, colCenterX(nextSameStr.step) - nextHalfW * 0.55);
           ties.push({
             key: `tie-mid-${col.id}-s${note.stringIndex}`,
             path: buildTieArcPath(xStart, xEnd, stringY, curveBelow, safeZoom),

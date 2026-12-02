@@ -15,6 +15,7 @@ import {
   type GuitarTuningConfig,
 } from '../../domain/tuning';
 import type { TabBar } from '../../domain/tabModel';
+import type { BarValidationResult } from '../../domain/tabValidation';
 import {
   DEFAULT_SHEET_WIDTH_PX,
   packBarsIntoFixedSystems,
@@ -145,19 +146,96 @@ function InlineBarLabelInput({
   );
 }
 
+interface InlineBarTempoInputProps {
+  barNumber: number;
+  initialValue: number;
+  onCommit: (nextBpm: number | undefined) => void;
+  onCancel: () => void;
+}
+
+function InlineBarTempoInput({
+  barNumber,
+  initialValue,
+  onCommit,
+  onCancel,
+}: InlineBarTempoInputProps) {
+  const [draft, setDraft] = useState(String(initialValue));
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  const cancelledRef = useRef(false);
+
+  useEffect(() => {
+    const input = inputRef.current;
+    if (!input) return;
+    input.focus();
+    input.select();
+  }, []);
+
+  const commitDraft = () => {
+    const trimmed = draft.trim();
+    if (!trimmed) {
+      onCommit(undefined);
+      return;
+    }
+    const parsed = Number(trimmed);
+    if (Number.isFinite(parsed) && parsed >= 30 && parsed <= 280) {
+      onCommit(Math.round(parsed));
+    } else {
+      onCancel();
+    }
+  };
+
+  return (
+    <input
+      ref={inputRef}
+      type="number"
+      min={30}
+      max={280}
+      className={`${styles.inlineTempoInput} mono-tabular`}
+      value={draft}
+      placeholder="BPM"
+      aria-label={`Bar ${barNumber} tempo BPM`}
+      onChange={(e) => setDraft(e.target.value)}
+      onPointerDown={(e) => e.stopPropagation()}
+      onClick={(e) => e.stopPropagation()}
+      onKeyDown={(e) => {
+        e.stopPropagation();
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          commitDraft();
+        } else if (e.key === 'Escape') {
+          e.preventDefault();
+          cancelledRef.current = true;
+          onCancel();
+        }
+      }}
+      onBlur={() => {
+        if (!cancelledRef.current) {
+          commitDraft();
+        }
+      }}
+    />
+  );
+}
+
 interface TabBuilderCanvasProps {
   id: string;
   bars: readonly TabBar[];
+  baseBpm: number;
   tuning?: GuitarTuningConfig;
   cursor: TabCursor;
   selection: TabSelectionRange | null;
   playCursor: { bar: number; step: number } | null;
+  barValidations: readonly BarValidationResult[];
   editingLabelBarIndex: number | null;
+  editingTempoBarIndex: number | null;
   onSelectCell: (next: TabCursor, extendSelection: boolean) => void;
   onSelectionChange: (range: TabSelectionRange | null) => void;
   onEditBarLabel: (barIndex: number) => void;
   onCommitBarLabel: (barIndex: number, section: string) => void;
   onCancelBarLabel: () => void;
+  onEditBarTempo: (barIndex: number) => void;
+  onCommitBarTempo: (barIndex: number, bpm: number | undefined) => void;
+  onCancelBarTempo: () => void;
   onBarContextMenu: (barIndex: number, x: number, y: number) => void;
   onKeyDown: (e: KeyboardEvent<HTMLDivElement>) => void;
 }
@@ -170,16 +248,22 @@ interface TabBuilderCanvasProps {
 export function TabBuilderCanvas({
   id,
   bars,
+  baseBpm,
   tuning = DEFAULT_GUITAR_TUNING_CONFIG,
   cursor,
   selection,
   playCursor,
+  barValidations,
   editingLabelBarIndex,
+  editingTempoBarIndex,
   onSelectCell,
   onSelectionChange,
   onEditBarLabel,
   onCommitBarLabel,
   onCancelBarLabel,
+  onEditBarTempo,
+  onCommitBarTempo,
+  onCancelBarTempo,
   onBarContextMenu,
   onKeyDown,
 }: TabBuilderCanvasProps) {
@@ -417,8 +501,11 @@ export function TabBuilderCanvas({
               style={{ gridTemplateColumns: sys.gridTemplateColumns }}
             >
               {sysBars.map((bar, barPosInSys) => {
+                const globalPos = sys.startOffset + barPosInSys;
                 const isLastBar = bar.index === bars.length - 1;
                 const isSelectedBar = cursor.barIndex === bar.index;
+                const validation = barValidations[globalPos];
+                const isInvalidBar = validation ? !validation.isValid : false;
                 const barWidthPx = sys.barWidths[barPosInSys] ?? 160;
                 const colGrid = { gridTemplateColumns: `repeat(${bar.stepsPerBar}, minmax(0, 1fr))` };
                 const beatSteps = Math.max(1, Math.round(bar.stepsPerBar / (bar.beats ?? 4)));
@@ -435,9 +522,14 @@ export function TabBuilderCanvas({
                 return (
                   <div
                     key={bar.index}
-                    className={`${styles.measure} ${isLastBar ? styles.measureFinal : ''} ${
-                      isSelectedBar ? styles.measureSelected : ''
-                    }`}
+                    className={[
+                      styles.measure,
+                      isLastBar ? styles.measureFinal : '',
+                      isSelectedBar ? styles.measureSelected : '',
+                      isInvalidBar ? styles.measureInvalid : '',
+                    ]
+                      .filter(Boolean)
+                      .join(' ')}
                     onContextMenu={(e) => {
                       e.preventDefault();
                     }}
@@ -449,7 +541,7 @@ export function TabBuilderCanvas({
                       }
                     }}
                   >
-                    {/* Measure Meta + Clickable Custom Bar Label */}
+                    {/* Measure Meta + Clickable Custom Bar Label + Tempo Mark + Validation */}
                     <div className={styles.measureMetaRow}>
                       <span className={`${styles.measureNum} mono-tabular`}>
                         {bar.barNumber ?? bar.index + 1}
@@ -491,8 +583,43 @@ export function TabBuilderCanvas({
                         </button>
                       )}
 
+                      {editingTempoBarIndex === bar.index ? (
+                        <InlineBarTempoInput
+                          key={`tempo-edit-${bar.index}`}
+                          barNumber={bar.barNumber ?? bar.index + 1}
+                          initialValue={bar.bpm ?? baseBpm}
+                          onCommit={(nextBpm) => {
+                            onCommitBarTempo(bar.index, nextBpm);
+                            surfaceRef.current?.focus({ preventScroll: true });
+                          }}
+                          onCancel={() => {
+                            onCancelBarTempo();
+                            surfaceRef.current?.focus({ preventScroll: true });
+                          }}
+                        />
+                      ) : bar.bpm ? (
+                        <button
+                          type="button"
+                          tabIndex={-1}
+                          className={`${styles.measureTempoBtn} mono-tabular`}
+                          onClick={() => onEditBarTempo(bar.index)}
+                          title={`Tempo change: ♩=${bar.bpm} BPM (click to edit)`}
+                        >
+                          ♩={bar.bpm}
+                        </button>
+                      ) : null}
+
                       {bar.index > 0 && (bar.beats ?? 4) !== (bars[bar.index - 1]?.beats ?? 4) && (
                         <span className={`${styles.measureTimeBadge} mono-tabular`}>{bar.beats ?? 4}/4</span>
+                      )}
+
+                      {isInvalidBar && validation?.badgeLabel && (
+                        <span
+                          className={`${styles.measureErrorBadge} mono-tabular`}
+                          title={validation.message ?? 'Measure exceeds beat capacity'}
+                        >
+                          {validation.badgeLabel}
+                        </span>
                       )}
                     </div>
 
