@@ -132,7 +132,7 @@ function readTauriConfig() {
 
 function runTauriBuild(bundles, dryRun, skipSidecars = false) {
   if (!skipSidecars) {
-    console.log('\n0. Staging bundled standalone sidecars (FFmpeg, FFprobe, llama-server)...');
+    console.log('\n0. Staging bundled standalone sidecars (FFmpeg, FFprobe)...');
     runCmd('node', ['scripts/fetch-sidecars.mjs'], { dryRun });
   }
   console.log(`\n1. Building native Tauri release bundle (${bundles}) for ${process.platform}...`);

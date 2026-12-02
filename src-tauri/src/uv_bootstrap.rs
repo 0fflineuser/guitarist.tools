@@ -5,12 +5,15 @@
 //! standalone `uv` binary into `<app_data_dir>/bin/` and provisions an isolated relocatable
 //! Python 3.12 runtime inside `<app_data_dir>/python/`.
 
-use std::fs;
+use std::fs::{self, File};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use tauri::{AppHandle, Emitter};
+use zip::ZipArchive;
 
+use crate::runtime_pack;
 use crate::storage::DesktopStorage;
 
 const UV_RELEASE_BASE: &str = "https://github.com/astral-sh/uv/releases/latest/download";
@@ -121,13 +124,13 @@ pub fn ensure_uv_binary(
         "Downloading self-contained Python manager (uv) into desktop app data...",
     );
 
-    download_file(&url, &archive_path, path_env)?;
+    download_file(&url, &archive_path)?;
     let extract_dir = bin_dir.join("uv-unpack");
     let _ = fs::remove_dir_all(&extract_dir);
     fs::create_dir_all(&extract_dir)
         .map_err(|e| format!("Failed to create unpack directory: {e}"))?;
 
-    let unpack_res = extract_archive(&archive_path, &extract_dir, spec.is_zip, path_env);
+    let unpack_res = extract_archive(&archive_path, &extract_dir, spec.is_zip);
     let _ = fs::remove_file(&archive_path);
     unpack_res?;
 
@@ -240,81 +243,58 @@ fn probe_uv(bin: &Path, path_env: &str) -> bool {
     cmd.status().map(|s| s.success()).unwrap_or(false)
 }
 
-fn download_file(url: &str, dest: &Path, path_env: &str) -> Result<(), String> {
-    let mut cmd = Command::new("curl");
-    cmd.args([
-        "-fsSL",
-        "--retry",
-        "2",
-        "--connect-timeout",
-        "15",
-        "-o",
-        &dest.to_string_lossy(),
-        url,
-    ])
-    .env("PATH", path_env);
-    apply_no_window(&mut cmd);
-
-    if let Ok(out) = cmd.output() {
-        if out.status.success() && dest.is_file() {
-            return Ok(());
-        }
-    }
-
-    #[cfg(target_os = "windows")]
-    {
-        let ps_script = format!(
-            "Invoke-WebRequest -UseBasicParsing -Uri '{}' -OutFile '{}'",
-            url,
-            dest.to_string_lossy()
-        );
-        let mut ps = Command::new("powershell");
-        ps.args(["-NoProfile", "-Command", &ps_script]);
-        apply_no_window(&mut ps);
-        let out = ps
-            .output()
-            .map_err(|e| format!("Failed to download uv via PowerShell: {e}"))?;
-        if out.status.success() && dest.is_file() {
-            return Ok(());
-        }
-    }
-
-    Err(format!("Failed to download uv archive from {url}."))
+fn download_file(url: &str, dest: &Path) -> Result<(), String> {
+    runtime_pack::download_file_verified(url, dest, None, |_, _| {})?;
+    Ok(())
 }
 
-fn extract_archive(
-    archive: &Path,
-    out_dir: &Path,
-    is_zip: bool,
-    path_env: &str,
-) -> Result<(), String> {
-    let mut cmd = Command::new("tar");
-    if is_zip {
-        cmd.args([
-            "-xf",
-            &archive.to_string_lossy(),
-            "-C",
-            &out_dir.to_string_lossy(),
-        ]);
-    } else {
-        cmd.args([
-            "-xzf",
-            &archive.to_string_lossy(),
-            "-C",
-            &out_dir.to_string_lossy(),
-        ]);
-    }
-    cmd.env("PATH", path_env);
-    apply_no_window(&mut cmd);
+/// Safely extracts a `.zip` archive in pure Rust, rejecting any path-traversal entries.
+pub fn extract_zip(archive_path: &Path, out_dir: &Path) -> Result<(), String> {
+    fs::create_dir_all(out_dir)
+        .map_err(|e| format!("Failed to create extraction directory: {e}"))?;
+    let file = File::open(archive_path).map_err(|e| format!("Failed to open zip archive: {e}"))?;
+    let mut archive =
+        ZipArchive::new(file).map_err(|e| format!("Failed to read zip archive: {e}"))?;
 
-    let out = cmd
-        .output()
-        .map_err(|e| format!("Failed to unpack uv archive: {e}"))?;
-    if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        return Err(format!("Failed to extract uv archive: {}", stderr.trim()));
+    for idx in 0..archive.len() {
+        let mut entry = archive
+            .by_index(idx)
+            .map_err(|e| format!("Corrupt zip entry: {e}"))?;
+        let rel_path = entry
+            .enclosed_name()
+            .ok_or_else(|| format!("Rejected unsafe zip entry path: {}", entry.name()))?
+            .to_path_buf();
+        let target_path = out_dir.join(&rel_path);
+
+        if entry.is_dir() {
+            fs::create_dir_all(&target_path)
+                .map_err(|e| format!("Failed to create directory {}: {e}", target_path.display()))?;
+            continue;
+        }
+        if let Some(parent) = target_path.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("Failed to create parent dir {}: {e}", parent.display()))?;
+        }
+        let mut out_file = File::create(&target_path)
+            .map_err(|e| format!("Failed to create file {}: {e}", target_path.display()))?;
+        io::copy(&mut entry, &mut out_file)
+            .map_err(|e| format!("Failed to extract {}: {e}", target_path.display()))?;
+
+        #[cfg(unix)]
+        if let Some(mode) = entry.unix_mode() {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&target_path, fs::Permissions::from_mode(mode));
+        }
     }
     Ok(())
+}
+
+fn extract_archive(archive: &Path, out_dir: &Path, is_zip: bool) -> Result<(), String> {
+    if is_zip {
+        extract_zip(archive, out_dir)
+    } else {
+        runtime_pack::extract_tar_gz(archive, out_dir)
+    }
 }
 
 fn find_file_recursive(dir: &Path, target_name: &str) -> Option<PathBuf> {
@@ -364,5 +344,44 @@ mod tests {
         let lin = resolve_uv_asset("linux", "x86_64").expect("linux x64");
         assert_eq!(lin.archive_name, "uv-x86_64-unknown-linux-gnu.tar.gz");
         assert!(resolve_uv_asset("freebsd", "riscv64").is_none());
+    }
+
+    #[test]
+    fn extracts_zip_in_pure_rust_and_rejects_path_traversal() {
+        use std::io::Write;
+        use zip::write::SimpleFileOptions;
+        use zip::ZipWriter;
+
+        let base = std::env::temp_dir().join(format!("gt-uv-zip-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+
+        // 1. Valid archive
+        let good_zip = base.join("good.zip");
+        {
+            let f = File::create(&good_zip).unwrap();
+            let mut zw = ZipWriter::new(f);
+            zw.start_file("uv-dir/uv.exe", SimpleFileOptions::default()).unwrap();
+            zw.write_all(b"MZ-test-payload").unwrap();
+            zw.finish().unwrap();
+        }
+        let out_good = base.join("out-good");
+        extract_zip(&good_zip, &out_good).expect("extracts valid zip");
+        let extracted = out_good.join("uv-dir").join("uv.exe");
+        assert_eq!(fs::read(&extracted).unwrap(), b"MZ-test-payload");
+
+        // 2. Malicious traversal archive
+        let bad_zip = base.join("bad.zip");
+        {
+            let f = File::create(&bad_zip).unwrap();
+            let mut zw = ZipWriter::new(f);
+            zw.start_file("../escape.txt", SimpleFileOptions::default()).unwrap();
+            zw.write_all(b"evil").unwrap();
+            zw.finish().unwrap();
+        }
+        let err = extract_zip(&bad_zip, &base.join("out-bad")).unwrap_err();
+        assert!(err.contains("Rejected unsafe zip entry"));
+
+        let _ = fs::remove_dir_all(&base);
     }
 }

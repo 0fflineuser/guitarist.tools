@@ -285,14 +285,34 @@ pub fn install_verified_runtime_pack(
     Ok(py_bin)
 }
 
-/// Returns the expected Python binary path inside `<app_data_dir>/runtime/venv/`.
+/// Returns the expected Python binary path inside `<app_data_dir>/runtime/`.
+/// Prefers the new relocatable standalone layout (`runtime/python/...`) and falls back
+/// to the legacy venv layout (`runtime/venv/...`) for existing installations.
 pub fn runtime_pack_python_path(storage: &DesktopStorage) -> PathBuf {
-    let venv_dir = storage.data_dir().join("runtime").join("venv");
-    if cfg!(target_os = "windows") {
-        venv_dir.join("Scripts").join("python.exe")
+    resolve_runtime_python_in_root(&storage.data_dir().join("runtime"))
+}
+
+/// Resolves the Python executable inside a given unpacked runtime root directory.
+pub fn resolve_runtime_python_in_root(runtime_root: &Path) -> PathBuf {
+    let candidates = if cfg!(target_os = "windows") {
+        vec![
+            runtime_root.join("python").join("python.exe"),
+            runtime_root.join("venv").join("Scripts").join("python.exe"),
+        ]
     } else {
-        venv_dir.join("bin").join("python")
+        vec![
+            runtime_root.join("python").join("bin").join("python3"),
+            runtime_root.join("python").join("bin").join("python"),
+            runtime_root.join("venv").join("bin").join("python"),
+        ]
+    };
+
+    for cand in &candidates {
+        if cand.is_file() {
+            return cand.clone();
+        }
     }
+    candidates.into_iter().next().unwrap_or_else(|| runtime_root.join("python"))
 }
 
 #[cfg(test)]
@@ -320,5 +340,33 @@ mod tests {
             Some("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
         );
         assert!(parse_sha256_file("not-a-hash file.tar.gz").is_none());
+    }
+
+    #[test]
+    fn resolves_standalone_python_layout_and_legacy_venv_fallback() {
+        let base = std::env::temp_dir().join(format!("gt-rp-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+
+        // Legacy layout only
+        let legacy_py = if cfg!(target_os = "windows") {
+            base.join("venv").join("Scripts").join("python.exe")
+        } else {
+            base.join("venv").join("bin").join("python")
+        };
+        fs::create_dir_all(legacy_py.parent().unwrap()).unwrap();
+        fs::write(&legacy_py, b"stub").unwrap();
+        assert_eq!(resolve_runtime_python_in_root(&base), legacy_py);
+
+        // New standalone relocatable layout takes precedence
+        let standalone_py = if cfg!(target_os = "windows") {
+            base.join("python").join("python.exe")
+        } else {
+            base.join("python").join("bin").join("python3")
+        };
+        fs::create_dir_all(standalone_py.parent().unwrap()).unwrap();
+        fs::write(&standalone_py, b"stub").unwrap();
+        assert_eq!(resolve_runtime_python_in_root(&base), standalone_py);
+
+        let _ = fs::remove_dir_all(&base);
     }
 }
