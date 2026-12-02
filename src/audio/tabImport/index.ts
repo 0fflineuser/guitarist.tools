@@ -1,9 +1,8 @@
 /**
- * Unified Zero-Python Tab Importer entry point:
- *   Tier 0 — Native Guitar Pro (.gp) & MusicXML (.musicxml / .xml) (100% lossless, <30 ms)
- *   Tier 1 — Native Vector PDF (Guitar Pro / MuseScore / Songsterr / guitarist.tools, ~99.5%, <50 ms)
- *   Tier 2 — Deterministic Staff/Barline/Stem OMR + Bundled 10 KB INT8 Zero-Shot CNN (~0.8–1.5s, $0)
- *   Tier 3 — Optional Gemini Vision fallback ONLY for low-confidence warped/photo scans when API key is set
+ * Unified Tab Importer entry point:
+ *   Tier 0 — Native Guitar Pro (.gp / .gpx) & MusicXML (.musicxml / .xml) (100% lossless, <30 ms)
+ *   Tier 1 — Native Vector PDF (Guitar Pro / MuseScore / LilyPond / guitarist.tools, >99% F1, <200 ms)
+ *   Tier 2 — Gemini Vision (primary path for Ultimate Guitar & raster/scanned PDFs with full articulations & sections)
  */
 import type { GuitarTuningConfig } from '../../domain/tuning';
 import { importTabPdf, type PdfImportProgress, type PdfTabParseResult } from '../pdfTabImporter';

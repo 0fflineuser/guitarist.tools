@@ -256,4 +256,57 @@ describe('pdfTabImporter (Gemini 4 Hydrogen, structured bars, truncated recovery
     expect(stitched.bars[3]!.section).toBe('Verse 2');
     expect(stitched.bars[3]!.columns[0]!.id).toBe('b3-s0');
   });
+
+  it('routes non-vector/raster PDFs directly to Gemini Vision when an API key is configured', async () => {
+    const fetchMock = vi.fn().mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    text: JSON.stringify({
+                      title: 'Supersonic',
+                      artist: 'Oasis',
+                      bpm: 104,
+                      bars: [
+                        {
+                          barNumber: 5,
+                          section: 'Intro',
+                          steps: 8,
+                          notes: [
+                            { s: 5, f: 4, t: 0, d: 1 },
+                            { s: 4, f: 4, t: 1, d: 1 },
+                            { s: 3, f: 2, t: 2, d: 1, k: 'b' },
+                          ],
+                        },
+                      ],
+                    }),
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+        { status: 200 },
+      ),
+    );
+
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      const rasterFile = new File([new Uint8Array([0x25, 0x50, 0x44, 0x46])], 'supersonic.pdf', {
+        type: 'application/pdf',
+      });
+      const result = await importTabPdf(rasterFile, 'AIzaVisionKey');
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(result.method).toBe('gemini-ai');
+      expect(result.title).toBe('Supersonic');
+      expect(result.bpm).toBe(104);
+      expect(result.bars[0]!.section).toBe('Intro');
+      expect(result.bars[0]!.columns[2]!.notes[0]!.technique).toBe('b');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

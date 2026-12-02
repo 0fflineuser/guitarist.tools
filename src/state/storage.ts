@@ -14,12 +14,6 @@ import { DEFAULT_GUITAR_TUNING_CONFIG, normalizeGuitarTuning } from '../domain/t
 
 const STORAGE_KEY = 'guitarist_tools_v2_data';
 
-export const DEFAULT_LOCAL_AI_PREFS = {
-  speechToRoutineEnabled: false,
-  ollamaBaseUrl: 'http://127.0.0.1:11434',
-  ollamaModel: 'qwen3:4b',
-} as const;
-
 export function createInitialPracticeData(): PracticeData {
   const songProgress: Record<string, SongProgressState> = {};
   for (const song of SONG_LADDER) {
@@ -46,7 +40,6 @@ export function createInitialPracticeData(): PracticeData {
     pedalboard: createDefaultPedalboard(),
     savedRigs: createDefaultSavedRigs(),
     activeRigId: 'metal-5153',
-    localAi: { ...DEFAULT_LOCAL_AI_PREFS },
     metronomeSound: 'woodblock',
     guitarTuning: DEFAULT_GUITAR_TUNING_CONFIG,
     trackStudio: { ...DEFAULT_TRACK_STUDIO_PREFS, trackMixByJobId: {} },
@@ -84,17 +77,6 @@ export function normalizePracticeData(parsed: Partial<PracticeData> | null | und
       ? parsed.dismissedFactoryRigIds
       : undefined,
     activeRigId: typeof parsed.activeRigId === 'string' ? parsed.activeRigId : defaults.activeRigId,
-    localAi: {
-      speechToRoutineEnabled: Boolean(parsed.localAi?.speechToRoutineEnabled),
-      ollamaBaseUrl:
-        typeof parsed.localAi?.ollamaBaseUrl === 'string' && parsed.localAi.ollamaBaseUrl.trim()
-          ? parsed.localAi.ollamaBaseUrl.trim()
-          : DEFAULT_LOCAL_AI_PREFS.ollamaBaseUrl,
-      ollamaModel:
-        typeof parsed.localAi?.ollamaModel === 'string' && parsed.localAi.ollamaModel.trim()
-          ? parsed.localAi.ollamaModel.trim()
-          : DEFAULT_LOCAL_AI_PREFS.ollamaModel,
-    },
     guitarTuning: normalizeGuitarTuning(parsed.guitarTuning),
     trackStudio: normalizeTrackStudioPreferences(parsed.trackStudio),
     pedalboard:

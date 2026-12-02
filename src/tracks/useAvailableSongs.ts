@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { isTauriRuntime } from '../audio/nativeRhythmBridge';
-import type { AvailableSongOption } from '../audio/geminiRoutinePlanner';
 import { SONG_LADDER } from '../data/songs';
 import {
   readSongsLibraryCache,
@@ -10,6 +9,14 @@ import {
 import { getTrackDisplayMetadata } from './trackMetadata';
 import { getTracksEngineStatus, listTrackJobs, startTracksEngine } from './tracksApi';
 import type { TrackJobRecord } from './types';
+
+export interface AvailableSongOption {
+  readonly id: string;
+  readonly title: string;
+  readonly artist?: string;
+  readonly bpm?: number;
+  readonly source: 'extracted' | 'ladder';
+}
 
 export interface AvailableSongsResult {
   readonly apiBaseUrl: string | null;

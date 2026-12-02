@@ -1,3 +1,4 @@
+import { useMemo } from 'react';
 import type { BendIntervalId, BendMode, BendPrecisionId } from '../../domain/bending';
 import { LEGATO_DRILLS, type LegatoDrillId } from '../../domain/legato';
 import { NOTES, SCALE_DEFINITIONS } from '../../domain/music';
@@ -10,6 +11,12 @@ import {
   MIN_SONG_PLAYBACK_RATE,
 } from '../../domain/trackStudioPrefs';
 import type { ScaleType } from '../../domain/types';
+import { STANDARD_SONG_SECTION_OPTIONS } from '../../tracks/songSectionMath';
+import {
+  collectSongSectionOptions,
+  normalizeSongTokens,
+  type SyncedTabCandidate,
+} from '../../tracks/tabSyncMath';
 import { getTrackDisplayMetadata } from '../../tracks/trackMetadata';
 import type { TrackJobRecord } from '../../tracks/types';
 import styles from './BlockEditorModal.module.css';
@@ -17,6 +24,7 @@ import styles from './BlockEditorModal.module.css';
 interface WidgetConfigFieldsProps {
   readonly widget: ExerciseWidgetConfig;
   readonly extractedSongs: readonly TrackJobRecord[];
+  readonly tabCandidates?: readonly SyncedTabCandidate[];
   readonly onChange: (next: ExerciseWidgetConfig) => void;
 }
 
@@ -29,12 +37,49 @@ const STRING_OPTIONS = [
   { value: 5, label: 'String 6 (low E)' },
 ] as const;
 
+const EMPTY_TAB_CANDIDATES: readonly SyncedTabCandidate[] = [];
+
 /** Renders widget-specific configuration controls inside `BlockEditorModal`. */
 export function WidgetConfigFields({
   widget,
   extractedSongs,
+  tabCandidates = EMPTY_TAB_CANDIDATES,
   onChange,
 }: WidgetConfigFieldsProps) {
+  const selectedSongTitle = widget.type === 'song' ? widget.songTitle ?? '' : '';
+  const selectedSongArtist = widget.type === 'song' ? widget.artist ?? '' : '';
+  const selectedJob =
+    widget.type === 'song' && widget.trackJobId
+      ? extractedSongs.find((job) => job.id === widget.trackJobId)
+      : undefined;
+
+  // Unique tab-only songs (not already represented in extractedSongs) for convenient selection
+  const tabOnlySongs = useMemo(() => {
+    const extractedNorms = new Set(
+      extractedSongs.map((job) => normalizeSongTokens(getTrackDisplayMetadata(job).title).join(' ')),
+    );
+    const seen = new Set<string>();
+    const out: Array<{ key: string; title: string; artist: string }> = [];
+    for (const cand of tabCandidates) {
+      const norm = normalizeSongTokens(cand.title).join(' ');
+      if (!norm || extractedNorms.has(norm) || seen.has(norm)) continue;
+      seen.add(norm);
+      out.push({ key: `tab:${cand.songId}`, title: cand.title, artist: cand.artist });
+    }
+    return out;
+  }, [extractedSongs, tabCandidates]);
+
+  const tabSectionsForSelectedSong = useMemo(() => {
+    if (widget.type !== 'song') return [];
+    const lookupTitle = selectedJob
+      ? `${getTrackDisplayMetadata(selectedJob).title} ${selectedJob.original_filename}`
+      : selectedSongTitle;
+    const lookupArtist = selectedJob
+      ? getTrackDisplayMetadata(selectedJob).artist ?? selectedSongArtist
+      : selectedSongArtist;
+    return collectSongSectionOptions(lookupTitle, lookupArtist, tabCandidates);
+  }, [widget.type, selectedJob, selectedSongTitle, selectedSongArtist, tabCandidates]);
+
   if (widget.type === 'timer') return null;
 
   if (widget.type === 'caged') {
@@ -242,54 +287,158 @@ export function WidgetConfigFields({
 
   const rate = clampSongPlaybackRate(widget.playbackRate ?? DEFAULT_SONG_PLAYBACK_RATE);
   const speedPct = Math.round(rate * 100);
+  const hasSelectedSong = Boolean(widget.trackJobId || widget.songTitle?.trim());
+  const activeSongSelectValue = widget.trackJobId
+    ? `job:${widget.trackJobId}`
+    : tabOnlySongs.find(
+          (s) => normalizeSongTokens(s.title).join(' ') === normalizeSongTokens(widget.songTitle ?? '').join(' '),
+        )?.key ?? '';
+  const availableSections =
+    tabSectionsForSelectedSong.length > 0
+      ? tabSectionsForSelectedSong
+      : hasSelectedSong
+        ? STANDARD_SONG_SECTION_OPTIONS
+        : [];
+  const currentSection = widget.sectionQuery?.trim() ?? '';
+  const hasCurrentInOptions =
+    !currentSection ||
+    availableSections.some((opt) => opt.value.toLowerCase() === currentSection.toLowerCase());
+  const matchedOptionValue =
+    availableSections.find((opt) => opt.value.toLowerCase() === currentSection.toLowerCase())?.value ??
+    currentSection;
+
+  const handleSelectSong = (rawValue: string) => {
+    if (!rawValue) {
+      onChange({
+        ...widget,
+        trackJobId: undefined,
+        songTitle: undefined,
+        artist: undefined,
+        sectionQuery: undefined,
+        autoLoop: false,
+      });
+      return;
+    }
+
+    let nextTrackJobId: string | undefined;
+    let nextTitle = '';
+    let nextArtist: string | undefined;
+    let lookupTitle = '';
+
+    if (rawValue.startsWith('job:')) {
+      const id = rawValue.slice(4);
+      const match = extractedSongs.find((job) => job.id === id);
+      if (!match) return;
+      const meta = getTrackDisplayMetadata(match);
+      nextTrackJobId = match.id;
+      nextTitle = meta.title;
+      nextArtist = meta.artist ?? undefined;
+      lookupTitle = `${meta.title} ${match.original_filename}`;
+    } else if (rawValue.startsWith('tab:')) {
+      const tabSong = tabOnlySongs.find((s) => s.key === rawValue);
+      if (!tabSong) return;
+      nextTitle = tabSong.title;
+      nextArtist = tabSong.artist || undefined;
+      lookupTitle = tabSong.title;
+    }
+
+    const nextSections = collectSongSectionOptions(lookupTitle, nextArtist ?? '', tabCandidates);
+    const keepSection =
+      currentSection &&
+      (nextSections.length > 0 ? nextSections : STANDARD_SONG_SECTION_OPTIONS).some(
+        (s) => s.value.toLowerCase() === currentSection.toLowerCase(),
+      );
+
+    onChange({
+      ...widget,
+      trackJobId: nextTrackJobId,
+      songTitle: nextTitle,
+      artist: nextArtist,
+      sectionQuery: keepSection ? widget.sectionQuery : undefined,
+      autoLoop: keepSection ? Boolean(widget.autoLoop) : false,
+    });
+  };
 
   return (
     <fieldset className={styles.cagedBox}>
       <legend className={styles.cagedHeading}>Song Player Widget</legend>
       <div className={styles.cagedCompactRow}>
         <label className={styles.cagedInlineField}>
-          <span>Extracted Song</span>
+          <span>Song</span>
           <select
-            value={widget.trackJobId ?? ''}
-            onChange={(e) => {
-              const id = e.target.value;
-              const match = extractedSongs.find((job) => job.id === id);
-              if (!match) {
-                onChange({ ...widget, trackJobId: undefined });
-                return;
-              }
-              const meta = getTrackDisplayMetadata(match);
-              onChange({
-                ...widget,
-                trackJobId: match.id,
-                songTitle: meta.title,
-                artist: meta.artist ?? undefined,
-              });
-            }}
+            value={activeSongSelectValue}
+            onChange={(e) => handleSelectSong(e.target.value)}
           >
             <option value="">
-              {extractedSongs.length > 0 ? 'Choose extracted song…' : 'Open Songs tab to extract songs'}
+              {extractedSongs.length > 0 || tabOnlySongs.length > 0
+                ? 'Choose a song…'
+                : 'Open Songs or Tabs to add songs'}
             </option>
-            {extractedSongs.map((job) => {
-              const meta = getTrackDisplayMetadata(job);
-              return (
-                <option key={job.id} value={job.id}>
-                  {meta.title}
-                  {meta.artist ? ` — ${meta.artist}` : ''}
-                </option>
-              );
-            })}
+            {extractedSongs.length > 0 && (
+              <optgroup label="Extracted Songs (Multi-Track Audio)">
+                {extractedSongs.map((job) => {
+                  const meta = getTrackDisplayMetadata(job);
+                  return (
+                    <option key={job.id} value={`job:${job.id}`}>
+                      {meta.title}
+                      {meta.artist ? ` — ${meta.artist}` : ''}
+                    </option>
+                  );
+                })}
+              </optgroup>
+            )}
+            {tabOnlySongs.length > 0 && (
+              <optgroup label="From Your Tabs Library">
+                {tabOnlySongs.map((song) => (
+                  <option key={song.key} value={song.key}>
+                    {song.title}
+                    {song.artist ? ` — ${song.artist}` : ''}
+                  </option>
+                ))}
+              </optgroup>
+            )}
           </select>
         </label>
 
         <label className={styles.cagedInlineField}>
-          <span>Song Title</span>
-          <input
-            type="text"
-            value={widget.songTitle ?? ''}
-            onChange={(e) => onChange({ ...widget, songTitle: e.target.value })}
-            placeholder="e.g. The Trooper"
-          />
+          <span>Song Part</span>
+          <select
+            value={matchedOptionValue}
+            disabled={!hasSelectedSong}
+            onChange={(e) => {
+              const nextSection = e.target.value;
+              onChange({
+                ...widget,
+                sectionQuery: nextSection || undefined,
+                autoLoop: nextSection ? true : false,
+                autoCountIn: nextSection ? true : widget.autoCountIn,
+              });
+            }}
+          >
+            <option value="">
+              {hasSelectedSong ? 'Full Song (No Section Loop)' : 'Select a song first…'}
+            </option>
+            {tabSectionsForSelectedSong.length > 0 ? (
+              <optgroup label="Loaded from Song Tab">
+                {tabSectionsForSelectedSong.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </optgroup>
+            ) : hasSelectedSong ? (
+              <optgroup label="Estimated Song Parts">
+                {STANDARD_SONG_SECTION_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </optgroup>
+            ) : null}
+            {!hasCurrentInOptions && currentSection && (
+              <option value={currentSection}>{currentSection}</option>
+            )}
+          </select>
         </label>
 
         <label className={styles.cagedInlineField}>
@@ -303,25 +452,6 @@ export function WidgetConfigFields({
             onChange={(e) =>
               onChange({ ...widget, playbackRate: clampSongPlaybackRate(Number(e.target.value) / 100) })
             }
-          />
-        </label>
-
-        <label className={styles.cagedInlineField}>
-          <span>Section (optional)</span>
-          <input
-            type="text"
-            value={widget.sectionQuery ?? ''}
-            onChange={(e) => {
-              const nextSection = e.target.value;
-              const trimmed = nextSection.trim();
-              onChange({
-                ...widget,
-                sectionQuery: nextSection || undefined,
-                autoLoop: trimmed ? (widget.autoLoop ?? true) : false,
-                autoCountIn: trimmed ? (widget.autoCountIn ?? true) : widget.autoCountIn,
-              });
-            }}
-            placeholder="e.g. Solo, Intro, Chorus"
           />
         </label>
 

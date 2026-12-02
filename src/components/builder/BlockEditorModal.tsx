@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import type { Subdivision, WorkoutBlock } from '../../domain/types';
 import {
   createDefaultWidgetConfig,
@@ -26,6 +26,7 @@ import {
 import { usePractice } from '../../state/store';
 import { useTabLibrary } from '../../state/tabLibraryDb';
 import { useAvailableSongs } from '../../tracks/useAvailableSongs';
+import { collectAvailableTabCandidates } from '../../tracks/tabSyncMath';
 import { Button, ModalDialog } from '../ui/Primitives';
 import { showAppToast } from '../ui/AppToast';
 import { TabTuningControl } from '../tabs/TabTuningControl';
@@ -71,6 +72,10 @@ export function BlockEditorModal({ block, onClose, onSave }: BlockEditorModalPro
   const { data } = usePractice();
   const { library, upsertTab } = useTabLibrary();
   const { extractedJobs } = useAvailableSongs(Boolean(block));
+  const tabCandidates = useMemo(
+    () => collectAvailableTabCandidates(data.tabSongs, library.tabs),
+    [data.tabSongs, library.tabs],
+  );
 
   const [title, setTitle] = useState(block?.title ?? '');
   const [durationMin, setDurationMin] = useState(block?.durationMin ?? 10);
@@ -252,6 +257,7 @@ export function BlockEditorModal({ block, onClose, onSave }: BlockEditorModalPro
       <WidgetConfigFields
         widget={widget}
         extractedSongs={extractedJobs}
+        tabCandidates={tabCandidates}
         onChange={setWidget}
       />
 

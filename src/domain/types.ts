@@ -185,12 +185,6 @@ export interface StageBlockOverride {
   subdivision?: Subdivision;
 }
 
-export interface LocalAiPreferences {
-  speechToRoutineEnabled: boolean;
-  ollamaBaseUrl: string;
-  ollamaModel: string;
-}
-
 export interface PracticeData {
   version: 2;
   activeStageId: string;
@@ -204,7 +198,7 @@ export interface PracticeData {
   bpmLogs: BpmLogEntry[];
   sessions: SessionRecord[];
   customWorkouts: Workout[];
-  /** Optional ID of the custom/voice routine currently active as Today's workout. */
+  /** Optional ID of the custom routine currently active as Today's workout. */
   activeTodayWorkoutId?: string;
   tabSongs: UploadedTabSong[];
   pedalboard: PedalboardConfig;
@@ -212,7 +206,6 @@ export interface PracticeData {
   dismissedFactoryRigIds?: string[];
   activeRigId?: string;
   geminiApiKey?: string;
-  localAi: LocalAiPreferences;
   metronomeSound: MetronomeSound;
   guitarTuning: GuitarTuningConfig;
   trackStudio: TrackStudioPreferences;

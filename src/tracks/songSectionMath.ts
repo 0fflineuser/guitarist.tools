@@ -17,18 +17,53 @@ export interface TabSectionSpan {
   readonly endBarIdx: number;
 }
 
+export interface SongSectionOption {
+  /** Canonical section label saved in `widget.sectionQuery` (e.g. `"Pre-Solo"`). */
+  readonly value: string;
+  /** Display label shown in select boxes (e.g. `"Pre-Solo (Bars 49–56)"`). */
+  readonly label: string;
+  readonly source: 'tab' | 'estimated';
+  readonly startBarNumber?: number;
+  readonly endBarNumber?: number;
+}
+
+export const STANDARD_SONG_SECTION_OPTIONS: readonly SongSectionOption[] = [
+  { value: 'Intro', label: 'Intro', source: 'estimated' },
+  { value: 'Main Riff', label: 'Main Riff', source: 'estimated' },
+  { value: 'Verse', label: 'Verse', source: 'estimated' },
+  { value: 'Pre-Chorus', label: 'Pre-Chorus', source: 'estimated' },
+  { value: 'Chorus', label: 'Chorus', source: 'estimated' },
+  { value: 'Bridge', label: 'Bridge', source: 'estimated' },
+  { value: 'Pre-Solo', label: 'Pre-Solo', source: 'estimated' },
+  { value: 'Solo', label: 'Solo', source: 'estimated' },
+  { value: 'Outro', label: 'Outro', source: 'estimated' },
+];
+
 const SECTION_SYNONYMS: Readonly<Record<string, readonly string[]>> = {
+  preSolo: ['pre solo', 'presolo', 'before solo', 'solo lead in', 'solo buildup', 'pre guitar solo'],
+  preChorus: ['pre chorus', 'prechorus', 'build up'],
+  postChorus: ['post chorus', 'postchorus'],
   solo: ['solo', 'guitar solo', 'lead', 'lead solo', 'main solo', 'outro solo', 'guitar break'],
-  intro: ['intro', 'introduction', 'opening', 'main riff'],
-  verse: ['verse', 'verse 1', 'verse 2'],
-  chorus: ['chorus', 'chorus 1', 'hook', 'refrain'],
-  bridge: ['bridge', 'interlude', 'breakdown', 'middle 8', 'pre-solo'],
+  intro: ['intro', 'introduction', 'opening'],
+  verse: ['verse', 'verse 1', 'verse 2', 'verse 3'],
+  chorus: ['chorus', 'chorus 1', 'chorus 2', 'hook', 'refrain'],
+  bridge: ['bridge', 'interlude', 'breakdown', 'middle 8'],
   outro: ['outro', 'ending', 'coda', 'fade'],
   riff: ['riff', 'main riff', 'intro riff', 'theme'],
 };
 
 function normalizeSectionText(raw: string): string {
   return raw.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+}
+
+function isPreSoloText(norm: string): boolean {
+  return /\bpre\s*solo\b|\bpresolo\b|\bbefore\s+(?:the\s+)?solo\b|\bsolo\s+lead\s+in\b|\bpre\s+guitar\s+solo\b/.test(
+    norm,
+  );
+}
+
+function isPreChorusText(norm: string): boolean {
+  return /\bpre\s*chorus\b|\bprechorus\b/.test(norm);
 }
 
 /** Extracts contiguous `[startBarIdx, endBarIdx]` spans from tab bars that carry `bar.section` tags. */
@@ -54,18 +89,33 @@ export function extractTabSectionSpans(bars: readonly TabBar[]): TabSectionSpan[
   return spans;
 }
 
-/** Scores how closely a tab section label matches a user query like `"solo"` or `"guitar solo"`. */
+/** Scores how closely a tab section label matches a user query like `"solo"`, `"pre-solo"`, or `"guitar solo"`. */
 export function scoreSectionLabelMatch(label: string, query: string): number {
   const normLabel = normalizeSectionText(label);
   const normQuery = normalizeSectionText(query);
   if (!normLabel || !normQuery) return 0;
   if (normLabel === normQuery) return 100;
-  if (normLabel.includes(normQuery) || normQuery.includes(normLabel)) return 80;
+
+  // Prevent compound prefix collisions: "pre-solo" must never match plain "solo" (and vice versa)
+  const queryPreSolo = isPreSoloText(normQuery);
+  const labelPreSolo = isPreSoloText(normLabel);
+  if (queryPreSolo !== labelPreSolo) {
+    if (queryPreSolo && /\bsolo\b/.test(normLabel)) return 0;
+    if (labelPreSolo && /\bsolo\b/.test(normQuery)) return 15;
+  }
+  const queryPreChorus = isPreChorusText(normQuery);
+  const labelPreChorus = isPreChorusText(normLabel);
+  if (queryPreChorus !== labelPreChorus) {
+    if (queryPreChorus && /\bchorus\b/.test(normLabel)) return 0;
+    if (labelPreChorus && /\bchorus\b/.test(normQuery)) return 15;
+  }
+
+  if (normLabel.includes(normQuery) || normQuery.includes(normLabel)) return 85;
 
   for (const aliases of Object.values(SECTION_SYNONYMS)) {
     const queryInGroup = aliases.some((a) => normQuery === a || normQuery.includes(a));
     const labelInGroup = aliases.some((a) => normLabel === a || normLabel.includes(a));
-    if (queryInGroup && labelInGroup) return 65;
+    if (queryInGroup && labelInGroup) return 70;
   }
 
   const queryWords = normQuery.split(' ').filter((w) => w.length >= 3);
@@ -158,9 +208,12 @@ export function estimateSongSectionFallback(
     return range ? { label, range, source: 'structure-estimate' } : null;
   }
 
-  // Solo / lead detection via highest-energy contiguous window on lead guitar stem
+  const wantsPreSolo = isPreSoloText(norm);
+  const wantsSolo = !wantsPreSolo && (norm.includes('solo') || norm.includes('lead'));
+
+  // Solo / Pre-Solo detection via highest-energy contiguous window on lead guitar stem
   if (
-    (norm.includes('solo') || norm.includes('lead')) &&
+    (wantsSolo || wantsPreSolo) &&
     leadGuitarPeaks &&
     leadGuitarPeaks.length >= 24
   ) {
@@ -182,38 +235,47 @@ export function estimateSongSectionFallback(
       }
     }
 
-    const startSec = (bestStartBin / leadGuitarPeaks.length) * durationSec;
-    const endSec = Math.min(durationSec, startSec + windowSec);
+    const soloStartSec = (bestStartBin / leadGuitarPeaks.length) * durationSec;
+    const startSec = wantsPreSolo ? Math.max(0, soloStartSec - windowSec) : soloStartSec;
+    const endSec = wantsPreSolo
+      ? Math.max(startSec + 6, soloStartSec)
+      : Math.min(durationSec, soloStartSec + windowSec);
     const range = normalizeTrackLoopRange(startSec, endSec, durationSec, beatsArg);
     if (range) return { label, range, source: 'stem-energy' };
   }
 
-  // Generic structural estimate (solo ~60%, bridge ~55%, chorus ~32%, verse ~18%)
-  const anchorRatio = norm.includes('solo') || norm.includes('lead')
-    ? 0.6
-    : norm.includes('bridge') || norm.includes('breakdown')
-      ? 0.55
-      : norm.includes('chorus') || norm.includes('hook')
-        ? 0.32
-        : 0.18;
+  // Generic structural estimate (pre-solo ~46%, solo ~60%, bridge ~55%, chorus ~32%, verse ~18%)
+  const anchorRatio = wantsPreSolo
+    ? 0.46
+    : wantsSolo
+      ? 0.6
+      : norm.includes('bridge') || norm.includes('breakdown')
+        ? 0.55
+        : norm.includes('chorus') || norm.includes('hook')
+          ? 0.32
+          : 0.18;
   const startSec = durationSec * anchorRatio;
   const endSec = Math.min(durationSec, startSec + Math.min(22, durationSec * 0.12));
   const range = normalizeTrackLoopRange(startSec, endSec, durationSec, beatsArg);
   return range ? { label, range, source: 'structure-estimate' } : null;
 }
 
-/** Extracts an implied section name from a spoken title like "The Trooper Solo" if omitted. */
+/** Extracts an implied section name from a spoken title like "Pre-Solo of Seek and Destroy" if omitted. */
 export function inferSectionFromTitle(title: string): string | undefined {
   const norm = normalizeSectionText(title);
   if (!norm) return undefined;
   const ordered: Array<[RegExp, string]> = [
-    [/\b(guitar\s+solo|outro\s+solo|solo)\b/, 'Solo'],
-    [/\b(intro|introduction)\b/, 'Intro'],
-    [/\b(chorus|hook)\b/, 'Chorus'],
+    [/\b(pre\s*solo|presolo|before\s+(?:the\s+)?solo|solo\s+lead\s+in|pre\s+guitar\s+solo)\b/, 'Pre-Solo'],
+    [/\b(pre\s*chorus|prechorus)\b/, 'Pre-Chorus'],
+    [/\b(post\s*chorus|postchorus)\b/, 'Post-Chorus'],
+    [/\b(outro\s+solo)\b/, 'Outro Solo'],
+    [/\b(guitar\s+solo|lead\s+solo|main\s+solo|solo)\b/, 'Solo'],
+    [/\b(main\s+riff|intro\s+riff|riff)\b/, 'Main Riff'],
+    [/\b(intro|introduction|opening)\b/, 'Intro'],
+    [/\b(chorus|hook|refrain)\b/, 'Chorus'],
     [/\b(verse)\b/, 'Verse'],
-    [/\b(bridge|breakdown|interlude)\b/, 'Bridge'],
-    [/\b(outro|ending)\b/, 'Outro'],
-    [/\b(main\s+riff|riff)\b/, 'Main Riff'],
+    [/\b(bridge|breakdown|interlude|middle\s+8)\b/, 'Bridge'],
+    [/\b(outro|ending|coda)\b/, 'Outro'],
   ];
   for (const [pattern, label] of ordered) {
     if (pattern.test(norm)) return label;

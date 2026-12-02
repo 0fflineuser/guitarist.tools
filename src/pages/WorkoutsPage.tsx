@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import type { Workout, WorkoutBlock } from '../domain/types';
 import { getRoutinePlayStats, getWorkoutExactDurationMin } from '../domain/routineStats';
@@ -10,17 +10,21 @@ import {
   resolveBlockWidget,
   type ExerciseWidgetConfig,
   type HighLevelExercisePreset,
+  type SongWidgetConfig,
 } from '../domain/routineWidgets';
 import { usePractice } from '../state/store';
+import { useTabLibrary } from '../state/tabLibraryDb';
+import { STANDARD_SONG_SECTION_OPTIONS } from '../tracks/songSectionMath';
+import {
+  collectAvailableTabCandidates,
+  collectSongSectionOptions,
+  normalizeSongTokens,
+} from '../tracks/tabSyncMath';
 import { getTrackDisplayMetadata } from '../tracks/trackMetadata';
 import { useAvailableSongs } from '../tracks/useAvailableSongs';
 import { Badge, Button, Card, ModalDialog } from '../components/ui/Primitives';
 import { BlockEditorModal } from '../components/builder/BlockEditorModal';
 import { ExerciseLibraryPalette } from '../components/builder/ExerciseLibraryPalette';
-import {
-  InlineVoiceBuilderBar,
-  type LiveRoutinePatch,
-} from '../components/builder/InlineVoiceBuilderBar';
 import { useBuilderPointerDrag } from '../components/builder/useBuilderPointerDrag';
 import styles from './WorkoutsPage.module.css';
 
@@ -47,7 +51,28 @@ export default function WorkoutsPage() {
   } = usePractice();
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
-  const { extractedJobs, songOptions, isLoading: isLoadingSongs } = useAvailableSongs(true);
+  const { extractedJobs, isLoading: isLoadingSongs } = useAvailableSongs(true);
+  const { library: tabLibrary } = useTabLibrary();
+
+  const tabCandidates = useMemo(
+    () => collectAvailableTabCandidates(data.tabSongs, tabLibrary.tabs),
+    [data.tabSongs, tabLibrary.tabs],
+  );
+
+  const tabOnlySongs = useMemo(() => {
+    const extractedNorms = new Set(
+      extractedJobs.map((job) => normalizeSongTokens(getTrackDisplayMetadata(job).title).join(' ')),
+    );
+    const seen = new Set<string>();
+    const out: Array<{ key: string; title: string; artist: string }> = [];
+    for (const cand of tabCandidates) {
+      const norm = normalizeSongTokens(cand.title).join(' ');
+      if (!norm || extractedNorms.has(norm) || seen.has(norm)) continue;
+      seen.add(norm);
+      out.push({ key: `tab:${cand.songId}`, title: cand.title, artist: cand.artist });
+    }
+    return out;
+  }, [extractedJobs, tabCandidates]);
 
   const requestedId = searchParams.get('id');
   const [selectedId, setSelectedId] = useState<string>(
@@ -85,19 +110,6 @@ export default function WorkoutsPage() {
 
   const persistDraft = (next: Workout) => {
     upsertCustomWorkout(next);
-  };
-
-  const handleApplyLivePatch = (patch: LiveRoutinePatch) => {
-    if (!selectedWorkout) return;
-    const nextName = patch.name.trim() || selectedWorkout.name;
-    persistDraft({
-      ...selectedWorkout,
-      name: nextName,
-      description: patch.description || selectedWorkout.description,
-      source: 'voice',
-      voiceTranscript: patch.voiceTranscript,
-      blocks: patch.blocks,
-    });
   };
 
   const handleConfirmDeleteWorkout = () => {
@@ -204,11 +216,10 @@ export default function WorkoutsPage() {
 
       <header className={styles.header}>
         <div>
-          <span className={styles.kicker}>Routine Builder · Configurable Widgets &amp; Live Voice</span>
+          <span className={styles.kicker}>Routine Builder · Configurable Drag &amp; Drop Widgets</span>
           <h1 className={styles.title}>Builder</h1>
           <p className={styles.subtitle}>
-            Use Talk to Build to assemble routines live as you speak, or drag exercises and songs from the library on
-            the right.
+            Drag exercises and songs from the library on the right, pick song parts, and configure every drill.
           </p>
         </div>
         <Button variant="primary" icon="add" onClick={handleCreateNewRoutine}>
@@ -308,15 +319,6 @@ export default function WorkoutsPage() {
                 </div>
               </div>
 
-              {data.localAi.speechToRoutineEnabled && (
-                <InlineVoiceBuilderBar
-                  key={selectedWorkout.id}
-                  activeWorkout={selectedWorkout}
-                  songOptions={songOptions}
-                  onApplyLivePatch={handleApplyLivePatch}
-                />
-              )}
-
               <div
                 ref={dropZoneRef}
                 className={[
@@ -336,9 +338,7 @@ export default function WorkoutsPage() {
                     <p className={activeDrag?.isOverCanvas ? styles.emptyDropActiveText : undefined}>
                       {activeDrag?.isOverCanvas
                         ? `Drop to add “${activeDrag.payload.label}”`
-                        : data.localAi.speechToRoutineEnabled
-                          ? 'Click Talk to Build above, or drag exercises and songs from the Exercise Library.'
-                          : 'Drag exercises or songs from the Exercise Library on the right, or click + Add.'}
+                        : 'Drag exercises or songs from the Exercise Library on the right, or click + Add.'}
                     </p>
                   </div>
                 ) : (
@@ -403,7 +403,189 @@ export default function WorkoutsPage() {
                                   }
                                 />
                               </label>
-                              {widget.type !== 'song' && (
+                              {widget.type === 'song' ? (
+                                (() => {
+                                  const songWidget: SongWidgetConfig = widget;
+                                  const matchedJob = songWidget.trackJobId
+                                    ? extractedJobs.find((j) => j.id === songWidget.trackJobId)
+                                    : undefined;
+                                  const hasSong = Boolean(songWidget.trackJobId || songWidget.songTitle?.trim());
+                                  const lookupTitle = matchedJob
+                                    ? `${getTrackDisplayMetadata(matchedJob).title} ${matchedJob.original_filename}`
+                                    : songWidget.songTitle ?? '';
+                                  const lookupArtist = matchedJob
+                                    ? getTrackDisplayMetadata(matchedJob).artist ?? songWidget.artist ?? ''
+                                    : songWidget.artist ?? '';
+                                  const tabSections = collectSongSectionOptions(
+                                    lookupTitle,
+                                    lookupArtist,
+                                    tabCandidates,
+                                  );
+                                  const songSelectValue = songWidget.trackJobId
+                                    ? `job:${songWidget.trackJobId}`
+                                    : tabOnlySongs.find(
+                                          (s) =>
+                                            normalizeSongTokens(s.title).join(' ') ===
+                                            normalizeSongTokens(songWidget.songTitle ?? '').join(' '),
+                                        )?.key ?? '';
+                                  const activePart = songWidget.sectionQuery?.trim() ?? '';
+                                  const partPool =
+                                    tabSections.length > 0
+                                      ? tabSections
+                                      : hasSong
+                                        ? STANDARD_SONG_SECTION_OPTIONS
+                                        : [];
+                                  const matchedPartValue =
+                                    partPool.find((p) => p.value.toLowerCase() === activePart.toLowerCase())
+                                      ?.value ?? activePart;
+                                  const hasActivePartInPool =
+                                    !activePart ||
+                                    partPool.some((p) => p.value.toLowerCase() === activePart.toLowerCase());
+
+                                  return (
+                                    <>
+                                      <label className={styles.miniSelect}>
+                                        <span>Song</span>
+                                        <select
+                                          aria-label={`Select song for ${blk.title}`}
+                                          value={songSelectValue}
+                                          onChange={(e) => {
+                                            const rawVal = e.target.value;
+                                            if (!rawVal) {
+                                              updateBlock({
+                                                ...blk,
+                                                title: 'Song Practice',
+                                                widget: {
+                                                  ...songWidget,
+                                                  trackJobId: undefined,
+                                                  songTitle: undefined,
+                                                  artist: undefined,
+                                                  sectionQuery: undefined,
+                                                  autoLoop: false,
+                                                },
+                                              });
+                                              return;
+                                            }
+                                            let nextJobId: string | undefined;
+                                            let nextTitle = '';
+                                            let nextArtist: string | undefined;
+                                            let nextLookup = '';
+                                            if (rawVal.startsWith('job:')) {
+                                              const job = extractedJobs.find((j) => j.id === rawVal.slice(4));
+                                              if (!job) return;
+                                              const meta = getTrackDisplayMetadata(job);
+                                              nextJobId = job.id;
+                                              nextTitle = meta.title;
+                                              nextArtist = meta.artist ?? undefined;
+                                              nextLookup = `${meta.title} ${job.original_filename}`;
+                                            } else if (rawVal.startsWith('tab:')) {
+                                              const tabSong = tabOnlySongs.find((s) => s.key === rawVal);
+                                              if (!tabSong) return;
+                                              nextTitle = tabSong.title;
+                                              nextArtist = tabSong.artist || undefined;
+                                              nextLookup = tabSong.title;
+                                            }
+                                            const nextSecs = collectSongSectionOptions(
+                                              nextLookup,
+                                              nextArtist ?? '',
+                                              tabCandidates,
+                                            );
+                                            const keepSec =
+                                              activePart &&
+                                              (nextSecs.length > 0 ? nextSecs : STANDARD_SONG_SECTION_OPTIONS).some(
+                                                (s) => s.value.toLowerCase() === activePart.toLowerCase(),
+                                              );
+                                            const nextSection = keepSec ? songWidget.sectionQuery : undefined;
+                                            updateBlock({
+                                              ...blk,
+                                              title: nextSection ? `${nextTitle} — ${nextSection}` : nextTitle,
+                                              widget: {
+                                                ...songWidget,
+                                                trackJobId: nextJobId,
+                                                songTitle: nextTitle,
+                                                artist: nextArtist,
+                                                sectionQuery: nextSection,
+                                                autoLoop: Boolean(nextSection),
+                                                autoCountIn: nextSection ? true : songWidget.autoCountIn,
+                                              },
+                                            });
+                                          }}
+                                        >
+                                          <option value="">Choose song…</option>
+                                          {extractedJobs.length > 0 && (
+                                            <optgroup label="Extracted Songs">
+                                              {extractedJobs.map((job) => {
+                                                const meta = getTrackDisplayMetadata(job);
+                                                return (
+                                                  <option key={job.id} value={`job:${job.id}`}>
+                                                    {meta.title}
+                                                  </option>
+                                                );
+                                              })}
+                                            </optgroup>
+                                          )}
+                                          {tabOnlySongs.length > 0 && (
+                                            <optgroup label="Tabs Library">
+                                              {tabOnlySongs.map((song) => (
+                                                <option key={song.key} value={song.key}>
+                                                  {song.title}
+                                                </option>
+                                              ))}
+                                            </optgroup>
+                                          )}
+                                        </select>
+                                      </label>
+
+                                      <label className={styles.miniSelect}>
+                                        <span>Part</span>
+                                        <select
+                                          aria-label={`Select song part for ${blk.title}`}
+                                          value={matchedPartValue}
+                                          disabled={!hasSong}
+                                          onChange={(e) => {
+                                            const nextSection = e.target.value;
+                                            const baseTitle = songWidget.songTitle?.trim() || blk.title;
+                                            updateBlock({
+                                              ...blk,
+                                              title: nextSection ? `${baseTitle} — ${nextSection}` : baseTitle,
+                                              widget: {
+                                                ...songWidget,
+                                                sectionQuery: nextSection || undefined,
+                                                autoLoop: Boolean(nextSection),
+                                                autoCountIn: nextSection ? true : songWidget.autoCountIn,
+                                              },
+                                            });
+                                          }}
+                                        >
+                                          <option value="">
+                                            {hasSong ? 'Full Song' : 'Select song first…'}
+                                          </option>
+                                          {tabSections.length > 0 ? (
+                                            <optgroup label="Loaded from Song Tab">
+                                              {tabSections.map((opt) => (
+                                                <option key={opt.value} value={opt.value}>
+                                                  {opt.label}
+                                                </option>
+                                              ))}
+                                            </optgroup>
+                                          ) : hasSong ? (
+                                            <optgroup label="Estimated Song Parts">
+                                              {STANDARD_SONG_SECTION_OPTIONS.map((opt) => (
+                                                <option key={opt.value} value={opt.value}>
+                                                  {opt.label}
+                                                </option>
+                                              ))}
+                                            </optgroup>
+                                          ) : null}
+                                          {!hasActivePartInPool && activePart && (
+                                            <option value={activePart}>{activePart}</option>
+                                          )}
+                                        </select>
+                                      </label>
+                                    </>
+                                  );
+                                })()
+                              ) : (
                                 <label className={styles.miniInput}>
                                   <span>BPM</span>
                                   <input
@@ -481,7 +663,7 @@ export default function WorkoutsPage() {
             </>
           ) : (
             <div className={styles.emptyDrop}>
-              <p>Create your first routine to start building with voice or drag-and-drop widgets.</p>
+              <p>Create your first routine to start building with drag-and-drop widgets.</p>
               <Button variant="primary" icon="add" onClick={handleCreateNewRoutine}>
                 New Routine
               </Button>

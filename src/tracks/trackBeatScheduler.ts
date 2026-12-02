@@ -56,6 +56,17 @@ export class TrackBeatScheduler {
     }
   }
 
+  /** Re-anchors playback rate in-place without tearing down audio nodes or interrupting playback. */
+  public setPlaybackRate(nextRate: number, nowAudioTime: number, currentSongOffset: number): void {
+    const clamped = Math.max(0.25, Math.min(2, nextRate || 1));
+    this.playbackRate = clamped;
+    if (!this.isRunning || !this.ctx) return;
+    if (nowAudioTime < this.startAtAudioTime) return;
+    this.startAtAudioTime = nowAudioTime;
+    this.startSongOffset = currentSongOffset;
+    this.scheduledUntilSongElapsed = 0.005 * clamped;
+  }
+
   public start(
     ctx: AudioContext,
     startAtAudioTime: number,

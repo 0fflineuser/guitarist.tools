@@ -54,6 +54,7 @@ export async function parsePdfTabLocally(
   pdfBytes: Uint8Array,
   fallbackTitle?: string,
   onProgress?: LocalPdfProgressCallback,
+  options: { readonly vectorOnly?: boolean } = {},
 ): Promise<LocalPdfOmrResult | null> {
   onProgress?.('inspecting', 'Inspecting PDF structure locally…');
   const { doc, loadingTask, OPS } = await loadPdfDocument(pdfBytes);
@@ -72,7 +73,7 @@ export async function parsePdfTabLocally(
 
     if (vectorResult && vectorResult.bars.length > 0) {
       const bars = structuredBarsToTabBars(vectorResult.bars);
-      onProgress?.('done', `Parsed ${bars.length} bars via native Vector PDF (<50 ms)`, bars.length);
+      onProgress?.('done', `Parsed ${bars.length} bars via native Vector PDF (<200 ms)`, bars.length);
       return {
         title: vectorResult.title || fallbackTitle,
         artist: vectorResult.artist,
@@ -83,6 +84,10 @@ export async function parsePdfTabLocally(
         meanConfidence: 0.99,
         lowConfidenceCount: 0,
       };
+    }
+
+    if (options.vectorOnly) {
+      return null;
     }
 
     // Tier 2: Direct Lossless XObject Extraction (Ultimate Guitar Official PDFs) -> Raster fallback

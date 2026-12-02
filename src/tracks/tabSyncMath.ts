@@ -2,7 +2,11 @@ import type { CustomTabDocument } from '../domain/tabBuilder';
 import type { TabBar, TabTrackRole, UploadedTabSong } from '../domain/tabModel';
 import type { GuitarTuningConfig } from '../domain/tuning';
 import type { TabPos } from '../audio/guitarSynth';
-import { tabHasMatchingSection } from './songSectionMath';
+import {
+  extractTabSectionSpans,
+  tabHasMatchingSection,
+  type SongSectionOption,
+} from './songSectionMath';
 
 export interface SyncedTabCandidate {
   readonly key: string;
@@ -171,7 +175,11 @@ export function findBestMatchingTabCandidate(
   let best: SyncedTabCandidate | null = null;
   let bestScore = 0;
   let bestRankScore = 0;
-  const wantSolo = Boolean(preferredSection && /solo|lead/i.test(preferredSection));
+  const wantSolo = Boolean(
+    preferredSection &&
+      !/\bpre[\s-]*solo\b/i.test(preferredSection) &&
+      /\b(solo|lead)\b/i.test(preferredSection),
+  );
 
   for (const candidate of candidates) {
     const score = scoreTabCandidateMatch(songTitle, songArtist, candidate);
@@ -193,6 +201,57 @@ export function findBestMatchingTabCandidate(
 
   if (!best || bestScore < minScore) return null;
   return { candidate: best, score: bestScore };
+}
+
+/**
+ * Loads all distinct named song parts (e.g. Intro, Verse, Pre-Solo, Solo) from any saved tab
+ * matching `songTitle` / `songArtist`, ordered chronologically with human bar ranges.
+ */
+export function collectSongSectionOptions(
+  songTitle: string,
+  songArtist: string,
+  candidates: readonly SyncedTabCandidate[],
+  minScore = 0.62,
+): SongSectionOption[] {
+  if (!songTitle.trim() || candidates.length === 0) return [];
+
+  const matched = candidates
+    .map((candidate) => ({
+      candidate,
+      score: scoreTabCandidateMatch(songTitle, songArtist, candidate),
+    }))
+    .filter((entry) => entry.score >= minScore)
+    .sort((a, b) => b.score - a.score);
+
+  const seen = new Set<string>();
+  const sections: SongSectionOption[] = [];
+
+  for (const { candidate } of matched) {
+    const spans = extractTabSectionSpans(candidate.bars);
+    for (const span of spans) {
+      const value = span.label.trim();
+      const key = value.toLowerCase();
+      if (!value || seen.has(key)) continue;
+      seen.add(key);
+
+      const startBarNumber = candidate.bars[span.startBarIdx]?.barNumber ?? span.startBarIdx + 1;
+      const endBarNumber = candidate.bars[span.endBarIdx]?.barNumber ?? span.endBarIdx + 1;
+      const barRangeText =
+        endBarNumber > startBarNumber
+          ? `Bars ${startBarNumber}–${endBarNumber}`
+          : `Bar ${startBarNumber}`;
+
+      sections.push({
+        value,
+        label: `${value} (${barRangeText})`,
+        source: 'tab',
+        startBarNumber,
+        endBarNumber,
+      });
+    }
+  }
+
+  return sections;
 }
 
 /**

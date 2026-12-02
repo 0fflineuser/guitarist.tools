@@ -16,16 +16,6 @@ use crate::uv_bootstrap;
 const STARTUP_TIMEOUT_SECS: u64 = 30;
 const STARTUP_POLL_MS: u64 = 150;
 
-const LIGHTWEIGHT_STT_DEPS: &[&str] = &[
-    "fastapi>=0.115.0",
-    "uvicorn[standard]>=0.32.0",
-    "python-multipart>=0.12.0",
-    "soundfile>=0.12.1",
-    "scipy>=1.14.0",
-    "numpy>=1.26.0",
-    "faster-whisper>=1.1.0",
-];
-
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TracksEngineStatus {
@@ -245,49 +235,6 @@ impl TracksEngineManager {
         }
 
         result?;
-        self.ensure_started(app, storage)
-    }
-
-    /// Installs lightweight Whisper STT runtime (bootstrapping a venv if needed) and starts the sidecar.
-    pub fn install_stt(
-        &self,
-        app: &AppHandle,
-        storage: &DesktopStorage,
-    ) -> Result<TracksEngineStatus, String> {
-        let engine_dir = resolve_engine_dir(app);
-        let python_path = match find_ready_python(storage, engine_dir.as_deref())
-            .or_else(|| find_stt_ready_python(storage, engine_dir.as_deref()))
-        {
-            Some(existing) => existing,
-            None => ensure_venv_created(app, storage)?,
-        };
-
-        if !is_python_with_stt_server(&python_path) {
-            let venv_dir = storage.tracks_venv_dir();
-            let path_env = augmented_path_env();
-            if let Some(uv_bin) = uv_bootstrap::find_existing_uv(storage, &path_env) {
-                uv_bootstrap::uv_pip_install(
-                    &uv_bin,
-                    &python_path,
-                    storage,
-                    LIGHTWEIGHT_STT_DEPS,
-                    &venv_dir,
-                    &path_env,
-                    "Installing local Whisper runtime failed",
-                )?;
-            } else {
-                let mut args = vec!["-m", "pip", "install", "--quiet"];
-                args.extend_from_slice(LIGHTWEIGHT_STT_DEPS);
-                run_checked_step(
-                    &python_path,
-                    &args,
-                    &venv_dir,
-                    "Installing local Whisper runtime failed",
-                )?;
-            }
-        }
-
-        self.stop();
         self.ensure_started(app, storage)
     }
 
@@ -837,7 +784,7 @@ fn run_venv_setup(
 
     let _ = app.emit(
         "tracks:setup-log",
-        "Installing FastAPI, HT-Demucs, BS-RoFormer, Beat This!, Whisper, and DSP dependencies...",
+        "Installing FastAPI, HT-Demucs, BS-RoFormer, Beat This!, and DSP dependencies...",
     );
 
     // Prefer installing from requirements.txt so read-only app bundles never receive *.egg-info writes

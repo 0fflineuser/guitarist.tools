@@ -1,7 +1,7 @@
 //! Curated local AI model catalog, disk inventory, streaming downloader, and cleanup manager.
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use serde::Serialize;
 use tauri::{AppHandle, Emitter};
@@ -21,7 +21,7 @@ pub struct ModelFileSpec {
 pub struct LocalModelSpec {
     pub id: &'static str,
     pub name: &'static str,
-    pub category: &'static str, // "core-separation" | "ultra-separation" | "local-llm"
+    pub category: &'static str, // "core-separation" | "ultra-separation"
     pub description: &'static str,
     pub approx_size_mb: u64,
     pub recommended: bool,
@@ -45,7 +45,6 @@ pub struct LocalModelStatus {
 #[serde(rename_all = "camelCase")]
 pub struct StandaloneEnvironmentSummary {
     pub ffmpeg_bundled: bool,
-    pub llama_server_bundled: bool,
     pub models_cache_dir: String,
     pub total_installed_bytes: u64,
     pub models: Vec<LocalModelStatus>,
@@ -115,34 +114,6 @@ pub const LOCAL_MODEL_CATALOG: &[LocalModelSpec] = &[
             inline_content: None,
         }],
     },
-    LocalModelSpec {
-        id: "qwen3-4b",
-        name: "Qwen3 4B (GGUF)",
-        category: "local-llm",
-        description: "Built-in offline voice-to-routine model for bundled llama-server (no Ollama needed).",
-        approx_size_mb: 2500,
-        recommended: true,
-        files: &[ModelFileSpec {
-            rel_path: "llm/Qwen3-4B-Q4_K_M.gguf",
-            url: Some("https://huggingface.co/Qwen/Qwen3-4B-GGUF/resolve/main/Qwen3-4B-Q4_K_M.gguf"),
-            inline_content: None,
-        }],
-    },
-    LocalModelSpec {
-        id: "qwen2.5-3b",
-        name: "Qwen2.5 3B (GGUF)",
-        category: "local-llm",
-        description: "Lightweight offline voice-to-routine model for 8 GB machines (no Ollama needed).",
-        approx_size_mb: 1930,
-        recommended: false,
-        files: &[ModelFileSpec {
-            rel_path: "llm/qwen2.5-3b-instruct-q4_k_m.gguf",
-            url: Some(
-                "https://huggingface.co/Qwen/Qwen2.5-3B-Instruct-GGUF/resolve/main/qwen2.5-3b-instruct-q4_k_m.gguf",
-            ),
-            inline_content: None,
-        }],
-    },
 ];
 
 pub fn find_model_spec(model_id: &str) -> Option<&'static LocalModelSpec> {
@@ -150,31 +121,6 @@ pub fn find_model_spec(model_id: &str) -> Option<&'static LocalModelSpec> {
     LOCAL_MODEL_CATALOG
         .iter()
         .find(|spec| spec.id == lower || spec.id.replace('-', ":") == lower)
-}
-
-/// Resolves the primary GGUF file path for a local LLM model ID if downloaded on disk.
-pub fn resolve_llm_gguf_path(storage: &DesktopStorage, model_id: &str) -> Option<PathBuf> {
-    let spec = find_model_spec(model_id)?;
-    if spec.category != "local-llm" {
-        return None;
-    }
-    let first = spec.files.first()?;
-    let full = storage.models_cache_dir().join(first.rel_path);
-    if full.is_file() && fs::metadata(&full).map(|m| m.len() > 10_000_000).unwrap_or(false) {
-        Some(full)
-    } else {
-        None
-    }
-}
-
-/// Lists all installed local GGUF LLM model IDs.
-pub fn list_installed_llm_model_ids(storage: &DesktopStorage) -> Vec<String> {
-    LOCAL_MODEL_CATALOG
-        .iter()
-        .filter(|spec| spec.category == "local-llm")
-        .filter(|spec| resolve_llm_gguf_path(storage, spec.id).is_some())
-        .map(|spec| spec.id.to_string())
-        .collect()
 }
 
 pub fn inspect_model_status(models_dir: &Path, spec: &LocalModelSpec) -> LocalModelStatus {
@@ -218,8 +164,6 @@ pub fn list_local_models(
 
     StandaloneEnvironmentSummary {
         ffmpeg_bundled: sidecars::resolve_bundled_sidecar(app, storage, "ffmpeg").is_some(),
-        llama_server_bundled: sidecars::resolve_bundled_sidecar(app, storage, "llama-server")
-            .is_some(),
         models_cache_dir: models_dir.to_string_lossy().to_string(),
         total_installed_bytes,
         models,

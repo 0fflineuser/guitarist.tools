@@ -94,6 +94,11 @@ const DEFAULT_METRONOME_SETTINGS: SmartMetronomeSettings = {
 const FULL_VIEW_WINDOW: TimelineViewportWindow = { startRatio: 0, endRatio: 1, spanRatio: 1 };
 const DEFAULT_STEM_MIX_STATE = { volume: 1, isMuted: false, isSolo: false } as const;
 const QUICK_LOOP_SPAN_SEC = 8;
+const MIX_PRESET_SAVE_DEBOUNCE_MS = 220;
+const GUITAR_MODE_OPTIONS = [
+  { value: 'split' as const, label: 'Lead & Rhythm' },
+  { value: 'combined' as const, label: 'Full Guitar' },
+];
 
 function pipelineBadge(mode: TrackJobRecord['mode']): string {
   if (mode === 'ultra_roformer') return 'BS-RoFormer + HT-Demucs 6s';
@@ -238,30 +243,78 @@ export function StemMixer({
     }
   }, [initialAutoCountIn, initialAutoLoop, initialSectionQuery, setCountInEnabled]);
 
+  const pendingMixPatchRef = useRef<{
+    masterVolume?: number;
+    playbackRate?: number;
+    guitarMode?: GuitarMixMode;
+    stemVolumes?: Record<string, number>;
+  } | null>(null);
+  const mixSaveTimerRef = useRef<number | null>(null);
+
+  const flushPendingMixSave = useCallback(() => {
+    if (mixSaveTimerRef.current !== null) {
+      window.clearTimeout(mixSaveTimerRef.current);
+      mixSaveTimerRef.current = null;
+    }
+    const patch = pendingMixPatchRef.current;
+    if (!patch) return;
+    pendingMixPatchRef.current = null;
+    saveTrackMixPreset(job.id, patch);
+  }, [job.id, saveTrackMixPreset]);
+
+  const scheduleMixPresetSave = useCallback(
+    (patch: {
+      masterVolume?: number;
+      playbackRate?: number;
+      guitarMode?: GuitarMixMode;
+      stemVolumes?: Record<string, number>;
+    }) => {
+      const prev = pendingMixPatchRef.current ?? {};
+      pendingMixPatchRef.current = {
+        ...prev,
+        ...patch,
+        ...(prev.stemVolumes || patch.stemVolumes
+          ? { stemVolumes: { ...prev.stemVolumes, ...patch.stemVolumes } }
+          : {}),
+      };
+      if (mixSaveTimerRef.current !== null) {
+        window.clearTimeout(mixSaveTimerRef.current);
+      }
+      mixSaveTimerRef.current = window.setTimeout(flushPendingMixSave, MIX_PRESET_SAVE_DEBOUNCE_MS);
+    },
+    [flushPendingMixSave],
+  );
+
+  useEffect(() => {
+    return () => {
+      flushPendingMixSave();
+    };
+  }, [flushPendingMixSave]);
+
   const handleMasterVolumeChange = useCallback(
     (next: number) => {
       if (next > 0.001) lastNonZeroMasterVolRef.current = next;
       setAudioMasterVolume(next);
-      saveTrackMixPreset(job.id, { masterVolume: next });
+      scheduleMixPresetSave({ masterVolume: next });
     },
-    [setAudioMasterVolume, job.id, saveTrackMixPreset],
+    [setAudioMasterVolume, scheduleMixPresetSave],
   );
 
   const handlePlaybackRateChange = useCallback(
     (next: number) => {
       const clamped = clampSongPlaybackRate(next);
       setAudioPlaybackRate(clamped);
-      saveTrackMixPreset(job.id, { playbackRate: clamped });
+      scheduleMixPresetSave({ playbackRate: clamped });
     },
-    [setAudioPlaybackRate, job.id, saveTrackMixPreset],
+    [setAudioPlaybackRate, scheduleMixPresetSave],
   );
 
   const handleStemVolumeChange = useCallback(
     (stemId: string, volume: number) => {
       setAudioStemVolume(stemId, volume);
-      saveTrackMixPreset(job.id, { stemVolumes: { [stemId]: volume } });
+      scheduleMixPresetSave({ stemVolumes: { [stemId]: volume } });
     },
-    [setAudioStemVolume, job.id, saveTrackMixPreset],
+    [setAudioStemVolume, scheduleMixPresetSave],
   );
 
   const handleGuitarModeChange = useCallback(
@@ -777,11 +830,15 @@ export function StemMixer({
     handlePlaybackRateChange,
   ]);
 
-  const visibleStems = job.stems.filter((stem) => {
-    if (!audio.hasSplitGuitar) return true;
-    if (audio.guitarMode === 'split') return stem.id !== 'guitar';
-    return !stem.is_sub_stem;
-  });
+  const visibleStems = useMemo(
+    () =>
+      job.stems.filter((stem) => {
+        if (!audio.hasSplitGuitar) return true;
+        if (audio.guitarMode === 'split') return stem.id !== 'guitar';
+        return !stem.is_sub_stem;
+      }),
+    [job.stems, audio.hasSplitGuitar, audio.guitarMode],
+  );
 
   const artistAlbumLine = [displayMeta.artist, displayMeta.album].filter(Boolean).join(' · ');
 
@@ -803,6 +860,7 @@ export function StemMixer({
             <Button
               variant="primary"
               size="sm"
+              className={styles.playToggleBtn}
               icon={audio.isLoading ? 'progress_activity' : audio.isPlaying ? 'pause' : 'play_arrow'}
               disabled={audio.isLoading || Boolean(audio.loadError)}
               onClick={audio.togglePlay}
@@ -1006,10 +1064,7 @@ export function StemMixer({
                 ariaLabel="Guitar track mode"
                 value={audio.guitarMode}
                 onChange={handleGuitarModeChange}
-                options={[
-                  { value: 'split', label: 'Lead & Rhythm' },
-                  { value: 'combined', label: 'Full Guitar' },
-                ]}
+                options={GUITAR_MODE_OPTIONS}
               />
             )}
           </div>
@@ -1162,14 +1217,10 @@ export function StemMixer({
               <Badge tone="neutral">{job.output_format.toUpperCase()}</Badge>
               {audio.duration > 0 && <Badge tone="neutral">{formatTrackTime(audio.duration)}</Badge>}
               {job.median_bpm && job.median_bpm > 0 && (
-                <Badge
-                  tone={
-                    Math.abs(audio.playbackRate - 1) > 0.005 ? 'accent' : 'neutral'
-                  }
-                >
-                  {Math.abs(audio.playbackRate - 1) > 0.005
-                    ? `${Math.round(job.median_bpm * audio.playbackRate)} BPM (${Math.round(audio.playbackRate * 100)}%)`
-                    : `${Math.round(job.median_bpm)} BPM`}
+                <Badge tone={Math.abs(audio.playbackRate - 1) > 0.005 ? 'accent' : 'neutral'}>
+                  <span className={`${styles.bpmMetaBadge} mono-tabular`}>
+                    {Math.round(job.median_bpm * audio.playbackRate)} BPM
+                  </span>
                 </Badge>
               )}
             </div>

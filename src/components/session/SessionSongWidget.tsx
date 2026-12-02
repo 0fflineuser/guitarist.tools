@@ -11,7 +11,34 @@ interface SessionSongWidgetProps {
 }
 
 function normalizeTitle(val: string): string {
-  return val.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  return val
+    .replace(/\[[^\]]*\]/g, ' ')
+    .replace(/\([^)]*remaster[^)]*\)/gi, ' ')
+    .replace(/&/g, ' and ')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+const TITLE_STOP_WORDS = new Set(['the', 'and', 'of', 'a', 'an', 'in', 'to', 'on', 'for', 'by']);
+
+function scoreJobTitleMatch(targetNorm: string, jobTitle: string, jobArtist?: string): number {
+  const titleNorm = normalizeTitle(jobTitle);
+  if (!titleNorm || !targetNorm) return 0;
+  if (titleNorm === targetNorm) return 100;
+  if (titleNorm.includes(targetNorm) || targetNorm.includes(titleNorm)) return 75;
+  const targetTokens = targetNorm.split(' ').filter((w) => w.length >= 2 && !TITLE_STOP_WORDS.has(w));
+  if (targetTokens.length === 0) return 0;
+  const hayTokens = new Set(
+    `${titleNorm} ${normalizeTitle(jobArtist ?? '')}`
+      .split(' ')
+      .filter((w) => w.length >= 2 && !TITLE_STOP_WORDS.has(w)),
+  );
+  let hits = 0;
+  for (const tok of targetTokens) {
+    if (hayTokens.has(tok)) hits += 1;
+  }
+  return hits > 0 ? Math.round((hits / targetTokens.length) * 65) : 0;
 }
 
 /**
@@ -32,12 +59,17 @@ export function SessionSongWidget({ widget }: SessionSongWidgetProps) {
     }
     if (widget.songTitle) {
       const target = normalizeTitle(widget.songTitle);
-      const fuzzy = extractedJobs.find((j) => {
+      let bestJob: (typeof extractedJobs)[number] | null = null;
+      let bestScore = 0;
+      for (const j of extractedJobs) {
         const meta = getTrackDisplayMetadata(j);
-        const title = normalizeTitle(meta.title);
-        return title === target || title.includes(target) || target.includes(title);
-      });
-      if (fuzzy) return fuzzy;
+        const score = scoreJobTitleMatch(target, meta.title, meta.artist ?? undefined);
+        if (score > bestScore) {
+          bestScore = score;
+          bestJob = j;
+        }
+      }
+      if (bestJob && bestScore >= 40) return bestJob;
     }
     return extractedJobs[0] ?? null;
   }, [extractedJobs, overrideJobId, widget.songTitle, widget.trackJobId]);

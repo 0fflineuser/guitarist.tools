@@ -340,6 +340,7 @@ export function useMultiTrackAudio(
   const loopPassesRef = useRef<ScheduledLoopPass[]>([]);
   const loopCountInPlanRef = useRef<CountInPlan | null>(null);
   const loopLookaheadTimerRef = useRef<number | null>(null);
+  const pendingRateResyncTimerRef = useRef<number | null>(null);
   const playSessionIdRef = useRef(0);
   const isPlayingRef = useRef(false);
   const rafIdRef = useRef<number | null>(null);
@@ -389,6 +390,10 @@ export function useMultiTrackAudio(
     if (loopLookaheadTimerRef.current !== null) {
       window.clearInterval(loopLookaheadTimerRef.current);
       loopLookaheadTimerRef.current = null;
+    }
+    if (pendingRateResyncTimerRef.current !== null) {
+      window.clearTimeout(pendingRateResyncTimerRef.current);
+      pendingRateResyncTimerRef.current = null;
     }
     loopPassesRef.current = [];
     loopCountInPlanRef.current = null;
@@ -766,7 +771,12 @@ export function useMultiTrackAudio(
 
             const tickLoop = () => {
               maintainPasses();
-              const display = resolveLoopPassDisplay(ctx.currentTime, passes, loopPlan, rate);
+              const display = resolveLoopPassDisplay(
+                ctx.currentTime,
+                passes,
+                loopPlan,
+                activePlaybackRateRef.current,
+              );
               if (!display) {
                 rafIdRef.current = requestAnimationFrame(tickLoop);
                 return;
@@ -872,7 +882,8 @@ export function useMultiTrackAudio(
             }
           }
 
-          const songElapsed = Math.max(0, ctx.currentTime - startedAtContextTimeRef.current) * rate;
+          const liveRate = activePlaybackRateRef.current;
+          const songElapsed = Math.max(0, ctx.currentTime - startedAtContextTimeRef.current) * liveRate;
           const { songTime, passNumber } = mapElapsedToSongPosition(
             offsetSecondsRef.current,
             songElapsed,
@@ -1031,19 +1042,62 @@ export function useMultiTrackAudio(
       const clamped = clampSongPlaybackRate(nextRate);
       if (Math.abs(clamped - playbackRateRef.current) < 0.001) return;
       const ctx = audioContextRef.current;
-      const currentPos =
-        isPlayingRef.current && ctx
-          ? resolveCurrentSongPosition(ctx, activeLoopRef.current)
-          : offsetSecondsRef.current;
       playbackRateRef.current = clamped;
       setPlaybackRateState(clamped);
+
       if (ctx) {
+        const now = ctx.currentTime;
         const pitchParam = pitchRestorerRef.current?.parameters.get('pitchRatio');
-        pitchParam?.setValueAtTime(1 / clamped, ctx.currentTime);
-      }
-      if (isPlayingRef.current && ctx) {
-        offsetSecondsRef.current = currentPos;
-        startPlaybackFrom(currentPos, undefined, false);
+        if (pitchParam) {
+          pitchParam.cancelScheduledValues(now);
+          pitchParam.setTargetAtTime(1 / clamped, now, 0.015);
+        }
+
+        if (isPlayingRef.current) {
+          const activeNodes = activeNodesRef.current;
+          const hasLoopPasses = loopPassesRef.current.length > 0;
+          const pastInitialCountIn = now >= startedAtContextTimeRef.current;
+
+          if (activeNodes && !hasLoopPasses && pastInitialCountIn) {
+            // Zero-glitch in-place AudioParam speed change (no source teardown, no silence gap, no playhead jump)
+            const currentPos = resolveCurrentSongPosition(ctx, activeLoopRef.current);
+            offsetSecondsRef.current = currentPos;
+            startedAtContextTimeRef.current = now;
+            activePlaybackRateRef.current = clamped;
+            for (const source of activeNodes.sources) {
+              try {
+                source.playbackRate.setValueAtTime(clamped, now);
+              } catch {
+                // Ignore if source already ended.
+              }
+            }
+            beatSchedulerRef.current?.setPlaybackRate(clamped, now, currentPos);
+            return;
+          }
+
+          // In repeated count-in loop mode or mid-count-in, adjust live pitch/speed immediately
+          // and debounce pass rescheduling so continuous slider drags never stutter.
+          if (activeNodes) {
+            for (const source of activeNodes.sources) {
+              try {
+                source.playbackRate.setValueAtTime(clamped, now);
+              } catch {
+                // Ignore if source already ended.
+              }
+            }
+          }
+          if (pendingRateResyncTimerRef.current !== null) {
+            window.clearTimeout(pendingRateResyncTimerRef.current);
+          }
+          pendingRateResyncTimerRef.current = window.setTimeout(() => {
+            pendingRateResyncTimerRef.current = null;
+            const liveCtx = audioContextRef.current;
+            if (!isPlayingRef.current || !liveCtx) return;
+            const pos = resolveCurrentSongPosition(liveCtx, activeLoopRef.current);
+            offsetSecondsRef.current = pos;
+            startPlaybackFrom(pos, undefined, false);
+          }, 140);
+        }
       }
     },
     [resolveCurrentSongPosition, startPlaybackFrom],

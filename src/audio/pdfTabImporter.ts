@@ -2,6 +2,7 @@ import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import {
   barsToAsciiTab,
   parseAsciiTabToBars,
+  recomputeBarsMidiForTuning,
   structuredBarsToTabBars,
   type StructuredBarInput,
   type TabBar,
@@ -12,6 +13,7 @@ import {
   renderAnnotatedSystemsCanvas,
 } from './tabImageAnnotator';
 import { parsePdfTabLocally } from './tabImport/localPdfTabEngine';
+import { parseTuningLineFromText } from './tabImport/pdfXObjectExtractor';
 
 /** Primary Gemini model ID for multimodal PDF tab transcription. */
 export const GEMINI_TAB_MODEL = 'gemini-4-hydrogen';
@@ -89,9 +91,10 @@ STRICT READING RULES:
    - NEVER smear "k": "pm" onto unmuted notes outside the dashed bracket.
 5. TECHNIQUES ("k"):
    - Unison bends: keep the stationary upper string note without "k" and mark ONLY the bent lower string note with "k": "b" at the same step "t".
-   - Mark hammer-ons "h", pull-offs "p", bends "b", slides "s", vibrato "v", palm mutes "pm".
+   - Mark EVERY articulation printed on or above the staff: bends ("b", including 1/4, 1/2, 3/4, 1, full, bend-release), hammer-ons ("h" on the origin note under an H slur or grace hammer-on), pull-offs ("p" on the origin note under a P slur), slides ("s" for / or \\ slide-in/out/legato), vibrato ("v" under wavy/sawtooth ~~~~ lines above the staff — include "v" even on sustained/tied notes!), and palm mutes ("pm").
+   - NEVER mistake vocal lyrics printed below the rhythm beams for "P.M."!
 6. METADATA & COMPLETENESS:
-   - Read "title", "artist", initial "bpm", and per-bar "barNumber", "section" ("Intro 1", "Verse 2", "Chorus", "Solo", etc.), and mid-song "bpm" ("♩ = 180", "♩ = 208") whenever printed.
+   - Read "title", "artist", initial "bpm", and per-bar "barNumber", "section" ("Intro", "Verse 1", "Pre-Chorus", "Chorus", "Solo 1", "Bridge", "Outro", etc. — including left-edge clipped headers like "erse 1" -> "Verse 1"), and mid-song "bpm" ("♩ = 180", "♩ = 208") whenever printed.
    - Skip ONLY multi-measure rest blocks before the guitar enters (e.g. a bold "4" rest bar). Transcribe EVERY playable or tied bar left-to-right, top-to-bottom without skipping repeats.
 
 WORKED REFERENCE EXAMPLE (16th-16th-8th + cross-bar tie + exact single-note P.M.):
@@ -578,6 +581,7 @@ async function streamGeminiPdf(
 const MAX_VISION_PAGES = 20;
 const MAX_PAGE_PNG_WIDTH = 2048;
 const SYSTEMS_PER_CHUNK = 2;
+const CONCURRENT_VISION_CHUNKS = 3;
 
 interface VisionImageChunk {
   base64Png: string;
@@ -589,6 +593,7 @@ interface ExtractedPdfVisionBundle {
   chunks: VisionImageChunk[];
   page1Title?: string;
   page1Artist?: string;
+  page1Tuning?: GuitarTuningConfig;
   totalPages: number;
 }
 
@@ -614,25 +619,25 @@ async function renderAnnotatedPdfChunks(file: File): Promise<ExtractedPdfVisionB
     const chunks: VisionImageChunk[] = [];
     let page1Title: string | undefined;
     let page1Artist: string | undefined;
+    let page1Tuning: GuitarTuningConfig | undefined;
 
     for (let p = 1; p <= totalPages; p++) {
       const page = await doc.getPage(p);
 
-      // Extract clean printed title/artist directly from page 1 text metadata if available
+      // Extract clean printed title/artist/tuning directly from page 1 text metadata if available
       if (p === 1) {
         try {
           const tc = await page.getTextContent();
-          const nonEmpty = tc.items
-            .map((it) => ('str' in it ? it.str.trim() : ''))
-            .filter(
-              (s) =>
-                s.length > 0 &&
-                !/^tuning:/i.test(s) &&
-                !/^https?:\/\//i.test(s) &&
-                !/^\d{1,2}\/\d{1,2}\/\d{2,4}/.test(s) &&
-                !/ultimate-guitar/i.test(s) &&
-                !/^\d+\/\d+$/.test(s),
-            );
+          const allStrings = tc.items.map((it) => ('str' in it ? it.str.trim() : '')).filter(Boolean);
+          page1Tuning = parseTuningLineFromText(allStrings.join(' '));
+          const nonEmpty = allStrings.filter(
+            (s) =>
+              !/^tuning:/i.test(s) &&
+              !/^https?:\/\//i.test(s) &&
+              !/^\d{1,2}\/\d{1,2}\/\d{2,4}/.test(s) &&
+              !/ultimate-guitar/i.test(s) &&
+              !/^\d+\/\d+$/.test(s),
+          );
           if (nonEmpty[0]) page1Title = nonEmpty[0];
           if (nonEmpty[1]) page1Artist = nonEmpty[1];
         } catch {
@@ -687,7 +692,7 @@ async function renderAnnotatedPdfChunks(file: File): Promise<ExtractedPdfVisionB
       page.cleanup();
     }
 
-    return chunks.length > 0 ? { chunks, page1Title, page1Artist, totalPages } : null;
+    return chunks.length > 0 ? { chunks, page1Title, page1Artist, page1Tuning, totalPages } : null;
   } catch {
     return null;
   }
@@ -898,38 +903,52 @@ async function parseWithGeminiPdf(
         `Detected & color-annotated ${bundle.chunks.length} system strips (${bundle.totalPages} pages) for exact string/rhythm OMR`,
       );
 
-      const chunkResults: PdfTabParseResult[] = [];
+      const chunkResults: PdfTabParseResult[] = new Array(bundle.chunks.length);
       let totalChars = 0;
       let totalBars = 0;
+      let completedCount = 0;
 
-      for (let c = 0; c < bundle.chunks.length; c++) {
-        const chunk = bundle.chunks[c]!;
-        const { parsed, rawChars } = await requestGeminiWithFailover({
-          base64Data: chunk.base64Png,
-          mimeType: 'image/png',
-          apiKey,
-          pageIndex: c,
-          totalPages: bundle.chunks.length,
-          priorChars: totalChars,
-          priorBars: totalBars,
-          emit,
-        });
-        totalChars += rawChars;
-        totalBars += parsed.bars.length;
-        chunkResults.push(parsed);
-        emit(
-          'parsing',
-          `Completed strip ${c + 1}/${bundle.chunks.length} (${chunk.label} · ${totalBars} bars)…`,
-          { model: parsed.model, charsReceived: totalChars, barsDetected: totalBars },
-          `Strip ${c + 1}/${bundle.chunks.length} (${chunk.label}): ${parsed.bars.length} bars by ${parsed.model ?? GEMINI_TAB_MODEL}`,
+      // Process up to CONCURRENT_VISION_CHUNKS strips in parallel while preserving exact bar order
+      for (let start = 0; start < bundle.chunks.length; start += CONCURRENT_VISION_CHUNKS) {
+        const batch = bundle.chunks.slice(start, start + CONCURRENT_VISION_CHUNKS);
+        await Promise.all(
+          batch.map(async (chunk, offset) => {
+            const c = start + offset;
+            const { parsed, rawChars } = await requestGeminiWithFailover({
+              base64Data: chunk.base64Png,
+              mimeType: 'image/png',
+              apiKey,
+              pageIndex: c,
+              totalPages: bundle.chunks.length,
+              priorChars: totalChars,
+              priorBars: totalBars,
+              emit,
+            });
+            chunkResults[c] = parsed;
+            totalChars += rawChars;
+            totalBars += parsed.bars.length;
+            completedCount += 1;
+            emit(
+              'parsing',
+              `Completed ${completedCount}/${bundle.chunks.length} strips (${chunk.label} · ${totalBars} bars)…`,
+              { model: parsed.model, charsReceived: totalChars, barsDetected: totalBars },
+              `Strip ${c + 1}/${bundle.chunks.length} (${chunk.label}): ${parsed.bars.length} bars by ${parsed.model ?? GEMINI_TAB_MODEL}`,
+            );
+          }),
         );
       }
 
       const stitched = stitchParsedTabPages(chunkResults);
+      const tunedBars = bundle.page1Tuning
+        ? recomputeBarsMidiForTuning(stitched.bars, bundle.page1Tuning)
+        : stitched.bars;
       const finalResult: PdfTabParseResult = {
         ...stitched,
+        bars: tunedBars,
+        ascii: bundle.page1Tuning ? barsToAsciiTab(tunedBars) : stitched.ascii,
         title: stitched.title ?? bundle.page1Title,
         artist: stitched.artist ?? bundle.page1Artist,
+        tuning: bundle.page1Tuning,
       };
       emit(
         'done',
@@ -1034,13 +1053,11 @@ async function parseLocallyFromPdfText(
   };
 }
 
-const MIN_LOCAL_OMR_CONFIDENCE = 0.72;
-
 /**
- * Tiered zero-Python PDF tab importer:
- *   1. Tier 1 (Native Vector PDF) -> Tier 2 (Deterministic OMR + Bundled 10 KB Zero-Shot CNN)
- *   2. Offline ASCII PDF text fallback
- *   3. Optional Tier 3 (Gemini Vision fallback ONLY when local OMR fails / has low confidence AND an API key is configured)
+ * Hybrid PDF tab importer:
+ *   1. Tier 1 (Native Vector PDF — Guitar Pro / MuseScore / LilyPond / guitarist.tools, >99% F1, <200 ms)
+ *   2. Tier 2 (Gemini Vision — primary path for Ultimate Guitar & raster/scanned PDFs with full articulations & sections)
+ *   3. Offline ASCII PDF text fallback when no Gemini API key is configured
  */
 export async function importTabPdf(
   file: File,
@@ -1050,67 +1067,54 @@ export async function importTabPdf(
   const logs: string[] = [];
   const fallbackTitle = file.name.replace(/\.pdf$/i, '');
 
+  // Step 1: Always check fast, exact Tier 1 Vector PDF extraction first (zero API cost, >99% accuracy)
   try {
     const bytes = new Uint8Array(await file.arrayBuffer());
-    const local = await parsePdfTabLocally(bytes, fallbackTitle, (_stage, detail, barsDetected) => {
-      logs.push(detail);
-      onProgress?.({
-        phase: _stage === 'done' ? 'done' : 'parsing',
-        message: detail,
-        barsDetected,
-        logs: [...logs],
-      });
-    });
+    const vectorLocal = await parsePdfTabLocally(
+      bytes,
+      fallbackTitle,
+      (_stage, detail, barsDetected) => {
+        logs.push(detail);
+        onProgress?.({
+          phase: _stage === 'done' ? 'done' : 'parsing',
+          message: detail,
+          barsDetected,
+          logs: [...logs],
+        });
+      },
+      { vectorOnly: true },
+    );
 
-    if (local && local.bars.length > 0 && local.meanConfidence >= MIN_LOCAL_OMR_CONFIDENCE) {
+    if (vectorLocal && vectorLocal.bars.length > 0) {
       return {
-        title: local.title,
-        artist: local.artist,
-        bpm: local.bpm,
-        tuning: local.tuning,
-        ascii: local.ascii,
-        bars: local.bars,
-        method: local.method,
-        meanConfidence: local.meanConfidence,
-        lowConfidenceCount: local.lowConfidenceCount,
-      };
-    }
-
-    // Low-confidence scan: escalate to Tier 3 Gemini only if API key is configured
-    const key = geminiApiKey?.trim();
-    if (key) {
-      logs.push('Low local OMR confidence — escalating to optional Gemini Vision fallback…');
-      onProgress?.({
-        phase: 'fallback',
-        message: 'Escalating blurry/complex scan to Gemini Vision…',
-        logs: [...logs],
-      });
-      return await parseWithGeminiPdf(file, key, onProgress);
-    }
-
-    if (local && local.bars.length > 0) {
-      return {
-        title: local.title,
-        artist: local.artist,
-        bpm: local.bpm,
-        ascii: local.ascii,
-        bars: local.bars,
-        method: local.method,
-        meanConfidence: local.meanConfidence,
-        lowConfidenceCount: local.lowConfidenceCount,
+        title: vectorLocal.title,
+        artist: vectorLocal.artist,
+        bpm: vectorLocal.bpm,
+        tuning: vectorLocal.tuning,
+        ascii: vectorLocal.ascii,
+        bars: vectorLocal.bars,
+        method: vectorLocal.method,
+        meanConfidence: vectorLocal.meanConfidence,
+        lowConfidenceCount: vectorLocal.lowConfidenceCount,
       };
     }
   } catch (err) {
-    logs.push(`Local OMR note: ${err instanceof Error ? err.message : String(err)}`);
+    logs.push(`Vector PDF check note: ${err instanceof Error ? err.message : String(err)}`);
   }
 
-  try {
-    return await parseLocallyFromPdfText(file, onProgress, logs);
-  } catch (textErr) {
-    const key = geminiApiKey?.trim();
-    if (key) {
-      return parseWithGeminiPdf(file, key, onProgress);
-    }
-    throw textErr;
+  // Step 2: Raster / Ultimate Guitar / Scanned PDFs -> route directly to Gemini Vision
+  const key = geminiApiKey?.trim();
+  if (key) {
+    logs.push(`Routing raster/image PDF directly to Gemini Vision (${GEMINI_TAB_MODEL})…`);
+    onProgress?.({
+      phase: 'encoding',
+      model: GEMINI_TAB_MODEL,
+      message: `Transcribing visual tab PDF with ${GEMINI_TAB_MODEL}…`,
+      logs: [...logs],
+    });
+    return parseWithGeminiPdf(file, key, onProgress);
   }
+
+  // Step 3: No Gemini API key configured -> try selectable ASCII text, otherwise ask for Gemini key
+  return parseLocallyFromPdfText(file, onProgress, logs);
 }

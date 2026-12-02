@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  collectSongSectionOptions,
   findBestMatchingTabCandidate,
   resolveSyncedTabCursor,
   resolveSyncedTabPositionToSeconds,
@@ -96,5 +97,37 @@ describe('tabSyncMath', () => {
       7.0,
       3,
     );
+  });
+
+  it('loads distinct song section options with bar ranges from matching tabs', () => {
+    const seekBars = makeDummyBars(6, 8).map((bar, idx) => ({
+      ...bar,
+      barNumber: idx + 1,
+      section: idx === 0 ? 'Intro' : idx === 2 ? 'Pre-Solo' : idx === 4 ? 'Solo' : undefined,
+    }));
+    const seekCandidates: SyncedTabCandidate[] = [
+      ...candidates,
+      {
+        key: 'tabs:seek:lead',
+        songId: 'seek',
+        trackId: 'lead',
+        title: 'Seek & Destroy',
+        artist: 'Metallica',
+        trackName: 'Lead Guitar',
+        role: 'lead',
+        bpm: 140,
+        bars: seekBars,
+        source: 'tabs',
+      },
+    ];
+
+    const sections = collectSongSectionOptions('Seek and Destroy', 'Metallica', seekCandidates);
+    expect(sections.map((s) => s.value)).toEqual(['Intro', 'Pre-Solo', 'Solo']);
+    expect(sections.map((s) => s.label)).toEqual([
+      'Intro (Bars 1–2)',
+      'Pre-Solo (Bars 3–4)',
+      'Solo (Bars 5–6)',
+    ]);
+    expect(collectSongSectionOptions('Unmatched Song', '', seekCandidates)).toEqual([]);
   });
 });

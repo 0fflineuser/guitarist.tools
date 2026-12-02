@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type {
   BpmLogEntry,
-  LocalAiPreferences,
   MetronomeSound,
   PracticeData,
   RoutineLength,
@@ -401,26 +400,6 @@ export function PracticeProvider({ children }: { children: ReactNode }) {
     setData((prev) => ({ ...prev, geminiApiKey: key.trim() || undefined }));
   }, []);
 
-  const updateLocalAiPrefs = useCallback((patch: Partial<LocalAiPreferences>) => {
-    setData((prev) => ({
-      ...prev,
-      localAi: {
-        speechToRoutineEnabled:
-          patch.speechToRoutineEnabled !== undefined
-            ? Boolean(patch.speechToRoutineEnabled)
-            : prev.localAi.speechToRoutineEnabled,
-        ollamaBaseUrl:
-          patch.ollamaBaseUrl !== undefined
-            ? patch.ollamaBaseUrl.trim() || 'http://127.0.0.1:11434'
-            : prev.localAi.ollamaBaseUrl,
-        ollamaModel:
-          patch.ollamaModel !== undefined
-            ? patch.ollamaModel.trim() || 'qwen3:4b'
-            : prev.localAi.ollamaModel,
-      },
-    }));
-  }, []);
-
   const replaceAllData = useCallback((next: PracticeData) => {
     setData(next);
   }, []);
@@ -467,7 +446,6 @@ export function PracticeProvider({ children }: { children: ReactNode }) {
       saveRigPreset,
       deleteRigPreset,
       setGeminiApiKey,
-      updateLocalAiPrefs,
       replaceAllData,
       resetStatisticsOnly,
       resetAllData,
@@ -500,7 +478,6 @@ export function PracticeProvider({ children }: { children: ReactNode }) {
       saveRigPreset,
       deleteRigPreset,
       setGeminiApiKey,
-      updateLocalAiPrefs,
       replaceAllData,
       resetStatisticsOnly,
       resetAllData,

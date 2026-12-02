@@ -408,15 +408,15 @@ export function UploadTabModal({
 
           <div className={styles.field}>
             <span>
-              Offline Zero-Python Importer{' '}
+              Tab Importer Engine{' '}
               <span className={styles.optionalTag}>
                 {data.geminiApiKey?.trim()
-                  ? `(100% free local Vector/OMR + optional ${GEMINI_TAB_MODEL} fallback for blurry scans)`
-                  : `(100% free & local — no API key required)`}
+                  ? `(Gemini Vision ${GEMINI_TAB_MODEL} for Ultimate Guitar & scanned PDFs · instant local parser for Vector PDF, .gp/.gpx & MusicXML)`
+                  : `(Gemini API key required for Ultimate Guitar & raster PDFs · .gp/.gpx, MusicXML & Vector PDFs work offline)`}
               </span>
             </span>
             <Link to="/settings" onClick={onClose} style={{ fontSize: 'var(--text-xs)', color: 'var(--accent-primary)' }}>
-              {data.geminiApiKey?.trim() ? 'Manage optional Gemini fallback key in Settings →' : 'Optional: add Gemini key for blurry photo scans →'}
+              {data.geminiApiKey?.trim() ? 'Manage Gemini Vision API key in Settings →' : 'Add Gemini API key in Settings for Ultimate Guitar PDFs →'}
             </Link>
           </div>
         </>

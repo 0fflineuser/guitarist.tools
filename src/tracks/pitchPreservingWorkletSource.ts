@@ -28,7 +28,7 @@ class WsolaPitchRestorerProcessor extends AudioWorkletProcessor {
     this.ringMask = this.ringSize - 1;
     this.grainSize = 2048;
     this.halfGrain = 1024;
-    this.searchRadius = 256;
+    this.searchRadius = 192;
 
     this.ringL = new Float32Array(this.ringSize);
     this.ringR = new Float32Array(this.ringSize);
@@ -61,16 +61,16 @@ class WsolaPitchRestorerProcessor extends AudioWorkletProcessor {
     const refBase = Math.floor(refPos);
     const nomBase = Math.floor(nominalStart);
 
-    // Search +-searchRadius (step 4) comparing 48 mono-summed samples spaced by 4 (~4 ms template)
+    // Search +-searchRadius (step 6) comparing 32 mono-summed samples spaced by 6 (~4 ms template)
     let bestOffset = 0;
     let bestScore = -1e18;
 
-    for (let offset = -this.searchRadius; offset <= this.searchRadius; offset += 4) {
+    for (let offset = -this.searchRadius; offset <= this.searchRadius; offset += 6) {
       let dot = 0;
       let energy = 1e-6;
       const candBase = nomBase + offset;
-      for (let k = 0; k < 48; k += 1) {
-        const step = k * 4;
+      for (let k = 0; k < 32; k += 1) {
+        const step = k * 6;
         const rIdx = (refBase + step) & mask;
         const cIdx = (candBase + step) & mask;
         const rv = rL[rIdx] + rR[rIdx];
@@ -152,7 +152,7 @@ class WsolaPitchRestorerProcessor extends AudioWorkletProcessor {
     const rL = this.ringL;
     const rR = this.ringR;
     const mask = this.ringMask;
-    const fadeStep = 1 / 256;
+    const fadeStep = 1 / 1024;
 
     for (let i = 0; i < blockLen; i += 1) {
       const l = inL[i];

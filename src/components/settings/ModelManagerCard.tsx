@@ -19,7 +19,6 @@ import styles from './ModelManagerCard.module.css';
 const CATEGORY_ORDER: readonly { readonly id: LocalModelCategory; readonly title: string }[] = [
   { id: 'core-separation', title: 'Core Stem Separation & Beat Tracking' },
   { id: 'ultra-separation', title: 'Ultra Precision (Optional)' },
-  { id: 'local-llm', title: 'Built-In Voice-to-Routine LLM (No Ollama Needed)' },
 ];
 
 function formatBytesMb(bytes: number, fallbackMb: number): string {
@@ -201,7 +200,7 @@ export function ModelManagerCard() {
     try {
       const updated = await deleteLocalModel(modelId);
       await refresh();
-      showAppToast({ tone: 'neutral', message: `Removed ${updated.name} from local cache.` });
+      showAppToast({ tone: 'info', message: `Removed ${updated.name} from local cache.` });
     } catch (err) {
       showAppToast({
         tone: 'danger',
@@ -249,9 +248,6 @@ export function ModelManagerCard() {
       <div className={styles.badgeStrip}>
         <Badge tone={summary.ffmpegBundled || engineStatus?.ffmpegReady ? 'success' : 'neutral'}>
           FFmpeg: {summary.ffmpegBundled ? 'Bundled' : engineStatus?.ffmpegReady ? 'System' : 'Not Bundled'}
-        </Badge>
-        <Badge tone={summary.llamaServerBundled ? 'success' : 'neutral'}>
-          llama-server: {summary.llamaServerBundled ? 'Bundled' : 'Not Bundled'}
         </Badge>
         <Badge tone={engineStatus?.pythonReady ? 'success' : 'neutral'}>
           AI Separation Runtime: {engineStatus?.pythonReady ? 'Ready' : 'Not Installed'}

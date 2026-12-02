@@ -1,7 +1,6 @@
 import { createContext, useContext } from 'react';
 import type {
   BpmLogEntry,
-  LocalAiPreferences,
   MetronomeSound,
   PracticeData,
   RoutineLength,
@@ -54,7 +53,6 @@ export interface PracticeContextValue {
   saveRigPreset: (rig: SavedRigPreset) => void;
   deleteRigPreset: (rigId: string) => void;
   setGeminiApiKey: (key: string) => void;
-  updateLocalAiPrefs: (patch: Partial<LocalAiPreferences>) => void;
   replaceAllData: (next: PracticeData) => void;
   resetStatisticsOnly: () => void;
   resetAllData: () => void;
