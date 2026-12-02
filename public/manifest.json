@@ -2,7 +2,7 @@
   "name": "guitarist.tools",
   "short_name": "Guitarist",
   "description": "Focused Metal & Blues guitar practice studio: mastery curriculum, routine builder, CAGED fretboard, metronome, and chromatic tuner.",
-  "start_url": ".",
+  "start_url": "./app.html",
   "display": "standalone",
   "background_color": "#0d0e11",
   "theme_color": "#0d0e11",

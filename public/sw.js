@@ -1,7 +1,8 @@
-const CACHE_NAME = 'guitarist-tools-v3';
+const CACHE_NAME = 'guitarist-tools-v4';
 const PRECACHE = [
   './',
   './index.html',
+  './app.html',
   './manifest.json',
   './favicon.svg',
   './icon-180.png',

@@ -24,7 +24,7 @@ const NAV_GROUPS: readonly NavGroup[] = [
   {
     label: 'Practice',
     items: [
-      { to: '/today', label: 'Today', icon: 'play_circle', end: true },
+      { to: '/', label: 'Today', icon: 'play_circle', end: true },
       { to: '/exercises', label: 'Exercises', icon: 'graphic_eq' },
       { to: '/workouts', label: 'Builder', icon: 'tune' },
       { to: '/tabs', label: 'Tabs', icon: 'queue_music' },
@@ -115,12 +115,21 @@ export function AppShell({ children }: { children: ReactNode }) {
       </a>
 
       <aside className={styles.sidebar}>
-        <div className={styles.brand}>
-          <span className={styles.brandMark} aria-hidden="true">
-            <BrandLogoMark size={30} />
-          </span>
-          <BrandWordmark />
-        </div>
+        {isDesktopApp ? (
+          <div className={styles.brand}>
+            <span className={styles.brandMark} aria-hidden="true">
+              <BrandLogoMark size={30} />
+            </span>
+            <BrandWordmark />
+          </div>
+        ) : (
+          <a href="./" className={styles.brand} aria-label="Back to guitarist.tools overview">
+            <span className={styles.brandMark} aria-hidden="true">
+              <BrandLogoMark size={30} />
+            </span>
+            <BrandWordmark />
+          </a>
+        )}
 
         <button
           type="button"

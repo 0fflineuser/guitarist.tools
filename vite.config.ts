@@ -4,6 +4,14 @@ import react from '@vitejs/plugin-react';
 export default defineConfig({
   base: './',
   plugins: [react()],
+  build: {
+    rollupOptions: {
+      input: {
+        main: new URL('./index.html', import.meta.url).pathname,
+        app: new URL('./app.html', import.meta.url).pathname,
+      },
+    },
+  },
   worker: {
     // AudioWorklets load via `audioWorklet.addModule()` as ES modules; using 'es'
     // prevents Vite from rewriting `import.meta.url` to `self.location.href`

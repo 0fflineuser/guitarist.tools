@@ -5,11 +5,23 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta
       name="description"
-      content="Focused Metal & Blues guitar practice studio: structured mastery curriculum, drag-and-drop routine builder, CAGED fretboard, metronome, and chromatic tuner."
+      content="guitarist.tools is a free, open source practice studio I use for my own daily practice. Separate songs into stems with a smart metronome, write tabs, and play them back with NAM rigs."
     />
+    <meta property="og:title" content="guitarist.tools — Practice guitar and author tabs" />
+    <meta
+      property="og:description"
+      content="Free, open-source guitar practice studio with local song track extraction, smart metronome, Guitar Pro-style tab authoring, and Neural Amp Modeling rigs."
+    />
+    <meta property="og:type" content="website" />
+    <meta property="og:url" content="https://guitarist.tools/" />
+    <meta property="og:image" content="https://guitarist.tools/screenshots/songs-dark.webp" />
     <meta name="color-scheme" content="light dark" />
     <script>
       (function () {
+        if (location.hash && location.hash.indexOf('#/') === 0) {
+          location.replace('./app.html' + location.hash);
+          return;
+        }
         try {
           var stored = localStorage.getItem('color-scheme');
           if (stored === 'light' || stored === 'dark') {
@@ -23,10 +35,6 @@
     <link rel="manifest" href="./manifest.json" />
     <meta name="theme-color" content="#09090b" media="(prefers-color-scheme: dark)" />
     <meta name="theme-color" content="#fafafa" media="(prefers-color-scheme: light)" />
-    <meta name="apple-mobile-web-app-capable" content="yes" />
-    <meta name="mobile-web-app-capable" content="yes" />
-    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-    <meta name="apple-mobile-web-app-title" content="GuitaristTools" />
     <link rel="apple-touch-icon" href="./icon-180.png" />
 
     <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -39,10 +47,527 @@
       rel="stylesheet"
       href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@20..48,400..600,0..1,0&display=block"
     />
-    <title>guitarist.tools — Studio Precision Practice</title>
+    <title>guitarist.tools — Free Open-Source Guitar Practice Studio</title>
   </head>
   <body>
-    <div id="root"></div>
-    <script type="module" src="/src/main.tsx"></script>
+    <div class="landing-page">
+      <a href="#landing-main" class="skip-link">Skip to content</a>
+
+      <header class="landing-header">
+        <div class="landing-header-inner">
+          <a href="./" class="brand-link" aria-label="guitarist.tools home">
+            <span class="brand-mark" aria-hidden="true">
+              <img src="./favicon.svg" alt="" width="28" height="28" />
+            </span>
+            <span class="brand-wordmark">
+              <span class="brand-primary">guitarist</span><span class="brand-tld">.tools</span>
+            </span>
+          </a>
+
+          <nav class="header-nav" aria-label="Page sections">
+            <a href="#features" class="nav-link">Features</a>
+            <a href="#demo" class="nav-link">Demo</a>
+            <a href="#open-source" class="nav-link">Open Source</a>
+          </nav>
+
+          <div class="header-actions">
+            <button
+              type="button"
+              id="theme-toggle"
+              class="theme-toggle"
+              aria-label="Toggle color theme"
+            >
+              <span id="theme-toggle-icon" class="material-symbols-outlined" aria-hidden="true">
+                contrast
+              </span>
+              <span id="theme-toggle-label" class="theme-toggle-label">Theme</span>
+            </button>
+
+            <a
+              href="https://github.com/Guitarist-Tools/guitarist.tools"
+              target="_blank"
+              rel="noopener noreferrer"
+              class="icon-link"
+              aria-label="View guitarist.tools on GitHub"
+              title="GitHub Repository"
+            >
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                <path
+                  d="M12 2C6.48 2 2 6.58 2 12.26c0 4.53 2.87 8.37 6.84 9.73.5.09.68-.22.68-.49 0-.24-.01-1.04-.01-1.89-2.78.62-3.37-1.21-3.37-1.21-.45-1.18-1.11-1.49-1.11-1.49-.91-.64.07-.63.07-.63 1 .07 1.53 1.06 1.53 1.06.9 1.57 2.35 1.12 2.92.86.09-.67.35-1.12.63-1.38-2.22-.26-4.56-1.14-4.56-5.08 0-1.12.39-2.04 1.03-2.76-.1-.26-.45-1.31.1-2.73 0 0 .84-.28 2.75 1.05A9.35 9.35 0 0 1 12 6.84c.85 0 1.71.12 2.51.35 1.91-1.33 2.75-1.05 2.75-1.05.55 1.42.2 2.47.1 2.73.64.72 1.03 1.64 1.03 2.76 0 3.95-2.34 4.82-4.57 5.07.36.32.68.94.68 1.9 0 1.37-.01 2.48-.01 2.82 0 .27.18.59.69.49A10.27 10.27 0 0 0 22 12.26C22 6.58 17.52 2 12 2Z"
+                />
+              </svg>
+            </a>
+
+            <a href="./app.html" class="header-cta">Open App</a>
+          </div>
+        </div>
+      </header>
+
+      <main id="landing-main" class="landing-main">
+        <!-- Hero -->
+        <section class="hero">
+          <div class="hero-backdrop" aria-hidden="true"></div>
+          <div class="landing-container">
+            <div class="hero-copy">
+              <div class="eyebrow-pill">
+                <span class="eyebrow-dot" aria-hidden="true"></span>
+                <span>Free &amp; Open Source</span>
+              </div>
+
+              <h1 class="hero-title">Practice guitar and author tabs</h1>
+
+              <p class="hero-subtitle">
+                <strong>guitarist.tools</strong> is a free, open source practice studio I use for my
+                own daily practice. Separate songs into stems with a smart metronome, write tabs,
+                and play them back with NAM rigs.
+              </p>
+
+              <div class="cta-group">
+                <a href="./app.html" class="btn-primary">
+                  <span class="material-symbols-outlined" aria-hidden="true">language</span>
+                  <span>Try Web Version</span>
+                </a>
+                <a
+                  href="https://github.com/Guitarist-Tools/guitarist.tools/releases/latest"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  class="btn-secondary"
+                >
+                  <span class="material-symbols-outlined" aria-hidden="true">download</span>
+                  <span>Download Latest Release</span>
+                </a>
+              </div>
+
+              <p class="cta-hint">
+                The <strong>web version</strong> runs right in your browser (tabs, neural amps,
+                exercises &amp; tools). Grab the <strong>desktop release</strong> for macOS,
+                Windows, or Linux to unlock local song track extraction and low-latency native
+                audio.
+              </p>
+            </div>
+
+            <div class="hero-showcase">
+              <div class="showcase-tabs" role="tablist" aria-label="Preview application screens">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected="true"
+                  data-showcase-tab="songs"
+                  class="showcase-tab showcase-tab-active"
+                >
+                  Track Extraction &amp; Smart Metronome
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected="false"
+                  data-showcase-tab="tabs"
+                  class="showcase-tab"
+                >
+                  Tab Authoring &amp; Playback
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected="false"
+                  data-showcase-tab="rigs"
+                  class="showcase-tab"
+                >
+                  Neural Amp Rigs
+                </button>
+              </div>
+
+              <figure class="shot-frame">
+                <div class="shot-chrome" aria-hidden="true">
+                  <span class="shot-dots"><span></span><span></span><span></span></span>
+                  <span id="hero-shot-title" class="shot-chrome-title">
+                    guitarist.tools — Songs Studio
+                  </span>
+                  <span id="hero-shot-badge" class="shot-badge">Desktop release</span>
+                </div>
+                <div class="shot-viewport">
+                  <img
+                    id="hero-shot-img"
+                    src="./screenshots/songs-dark.webp"
+                    data-dark="./screenshots/songs-dark.webp"
+                    data-light="./screenshots/songs-light.webp"
+                    alt="guitarist.tools Songs Studio showing multi-stem waveforms, loop controls, and the Smart Metronome bar"
+                    width="1440"
+                    height="900"
+                    fetchpriority="high"
+                    decoding="async"
+                    class="shot-img"
+                  />
+                </div>
+              </figure>
+            </div>
+          </div>
+        </section>
+
+        <!-- Feature Deep-Dives -->
+        <section id="features" class="landing-section">
+          <div class="landing-container">
+            <div class="section-header">
+              <span class="section-kicker">What it does</span>
+              <h2 class="section-title">Everything I reach for during daily practice</h2>
+              <p class="section-lead">
+                Designed to stay out of your way so you spend less time juggling apps and more time
+                with a guitar in your hands.
+              </p>
+            </div>
+
+            <div class="feature-list">
+              <!-- 01 Songs Studio -->
+              <article class="feature-row">
+                <div class="feature-copy">
+                  <div class="feature-meta">
+                    <span class="feature-index">01</span>
+                    <span class="feature-eyebrow">Songs Studio</span>
+                    <span class="feature-desktop-pill">Desktop release</span>
+                  </div>
+                  <h3 class="feature-title">Add any song, isolate stems, and play along</h3>
+                  <p class="feature-desc">
+                    Drop in a song from your library and separate vocals, drums, bass, and
+                    lead/rhythm guitar locally on your machine. Mute the guitar to become the
+                    guitarist, slow down tricky solos, loop any section, and lock into the groove
+                    with a Smart Metronome that follows the track&rsquo;s real dynamic tempo.
+                  </p>
+                  <ul class="feature-bullets">
+                    <li>
+                      <span class="material-symbols-outlined" aria-hidden="true">check</span>
+                      <span>Local AI stem separation into isolated guitar, drum, bass, and vocal tracks</span>
+                    </li>
+                    <li>
+                      <span class="material-symbols-outlined" aria-hidden="true">check</span>
+                      <span>Smart Metronome that tracks dynamic tempo changes bar-by-bar</span>
+                    </li>
+                    <li>
+                      <span class="material-symbols-outlined" aria-hidden="true">check</span>
+                      <span>Variable speed, section looping, synced tabs, and play-along video recording</span>
+                    </li>
+                  </ul>
+                </div>
+                <div class="feature-visual">
+                  <figure class="shot-frame">
+                    <div class="shot-chrome" aria-hidden="true">
+                      <span class="shot-dots"><span></span><span></span><span></span></span>
+                      <span class="shot-chrome-title">guitarist.tools — Songs Studio</span>
+                      <span class="shot-badge">Desktop release</span>
+                    </div>
+                    <div class="shot-viewport">
+                      <img
+                        src="./screenshots/songs-dark.webp"
+                        data-dark="./screenshots/songs-dark.webp"
+                        data-light="./screenshots/songs-light.webp"
+                        alt="guitarist.tools Songs Studio showing multi-stem waveforms, loop controls, and the Smart Metronome bar"
+                        width="1440"
+                        height="900"
+                        loading="lazy"
+                        decoding="async"
+                        class="shot-img"
+                      />
+                    </div>
+                  </figure>
+                </div>
+              </article>
+
+              <!-- 02 Tab Authoring -->
+              <article class="feature-row feature-row-reversed">
+                <div class="feature-copy">
+                  <div class="feature-meta">
+                    <span class="feature-index">02</span>
+                    <span class="feature-eyebrow">Tabs Library &amp; Editor</span>
+                  </div>
+                  <h3 class="feature-title">Author guitar tabs and hear them played back</h3>
+                  <p class="feature-desc">
+                    Write multi-track guitar tablature with fast keyboard shortcuts or import
+                    existing PDF, Guitar Pro, MusicXML, and ASCII tabs. Capture bends, vibrato,
+                    hammer-ons, pull-offs, slides, palm muting, and rhythms &mdash; then hit play to
+                    hear your riffs through your own configured guitar rigs.
+                  </p>
+                  <ul class="feature-bullets">
+                    <li>
+                      <span class="material-symbols-outlined" aria-hidden="true">check</span>
+                      <span>Multi-track tab editor with full articulations, timing, and folder organization</span>
+                    </li>
+                    <li>
+                      <span class="material-symbols-outlined" aria-hidden="true">check</span>
+                      <span>Live playback routed directly through your Neural Amp Modeling rigs</span>
+                    </li>
+                    <li>
+                      <span class="material-symbols-outlined" aria-hidden="true">check</span>
+                      <span>Clean PDF export and portable JSON backups</span>
+                    </li>
+                  </ul>
+                </div>
+                <div class="feature-visual">
+                  <figure class="shot-frame">
+                    <div class="shot-chrome" aria-hidden="true">
+                      <span class="shot-dots"><span></span><span></span><span></span></span>
+                      <span class="shot-chrome-title">guitarist.tools — Tabs Library &amp; Editor</span>
+                      <span class="shot-badge">Web &amp; Desktop</span>
+                    </div>
+                    <div class="shot-viewport">
+                      <img
+                        src="./screenshots/tabs-dark.webp"
+                        data-dark="./screenshots/tabs-dark.webp"
+                        data-light="./screenshots/tabs-light.webp"
+                        alt="guitarist.tools Tab Editor showing labeled studio toolbar bands, guitar tablature with bends and vibrato, and rig playback selector"
+                        width="1440"
+                        height="900"
+                        loading="lazy"
+                        decoding="async"
+                        class="shot-img"
+                      />
+                    </div>
+                  </figure>
+                </div>
+              </article>
+
+              <!-- 03 Rig Builder -->
+              <article class="feature-row">
+                <div class="feature-copy">
+                  <div class="feature-meta">
+                    <span class="feature-index">03</span>
+                    <span class="feature-eyebrow">Rig Builder</span>
+                  </div>
+                  <h3 class="feature-title">Configure custom rigs with Neural Amp Modeling</h3>
+                  <p class="feature-desc">
+                    Dial in clean, crunch, or high-gain tones using real Neural Amp Modeler (NAM)
+                    captures, cabinet impulse responses, overdrive pedals, and reverb. Save as many
+                    presets as you like and switch rigs seamlessly whenever you play back tabs or
+                    practice.
+                  </p>
+                  <ul class="feature-bullets">
+                    <li>
+                      <span class="material-symbols-outlined" aria-hidden="true">check</span>
+                      <span>Real-time Neural Amp Modeler (.nam) captures &amp; cabinet IRs in-app</span>
+                    </li>
+                    <li>
+                      <span class="material-symbols-outlined" aria-hidden="true">check</span>
+                      <span>Drag-and-drop signal chain with pre-amp pedals and post-FX loop</span>
+                    </li>
+                    <li>
+                      <span class="material-symbols-outlined" aria-hidden="true">check</span>
+                      <span>Built-in presets ready out of the box plus custom .nam file import</span>
+                    </li>
+                  </ul>
+                </div>
+                <div class="feature-visual">
+                  <figure class="shot-frame">
+                    <div class="shot-chrome" aria-hidden="true">
+                      <span class="shot-dots"><span></span><span></span><span></span></span>
+                      <span class="shot-chrome-title">guitarist.tools — Rig Builder</span>
+                      <span class="shot-badge">Web &amp; Desktop</span>
+                    </div>
+                    <div class="shot-viewport">
+                      <img
+                        src="./screenshots/rig-dark.webp"
+                        data-dark="./screenshots/rig-dark.webp"
+                        data-light="./screenshots/rig-light.webp"
+                        alt="guitarist.tools Rig Builder showing an EVH 5150 III Neural Amp Modeler head, Mesa 4x12 cabinet IR, reverb, and Tube Screamer pedalboard"
+                        width="1440"
+                        height="900"
+                        loading="lazy"
+                        decoding="async"
+                        class="shot-img"
+                      />
+                    </div>
+                  </figure>
+                </div>
+              </article>
+            </div>
+
+            <div class="pills-grid">
+              <div class="pill-card">
+                <span class="material-symbols-outlined pill-icon" aria-hidden="true">play_circle</span>
+                <h3 class="pill-title">Daily Practice Routines</h3>
+                <p class="pill-copy">
+                  Build structured routines, run timed sessions, and track streaks and BPM personal
+                  bests.
+                </p>
+              </div>
+              <div class="pill-card">
+                <span class="material-symbols-outlined pill-icon" aria-hidden="true">graphic_eq</span>
+                <h3 class="pill-title">Technique Drills</h3>
+                <p class="pill-copy">
+                  Live pitch &amp; rhythm feedback for gallops, bend intonation, legato, and scale
+                  heatmaps.
+                </p>
+              </div>
+              <div class="pill-card">
+                <span class="material-symbols-outlined pill-icon" aria-hidden="true">straighten</span>
+                <h3 class="pill-title">Tuner &amp; CAGED Fretboard</h3>
+                <p class="pill-copy">
+                  Chromatic tuner, standalone metronome, and interactive CAGED shapes for 6, 7, or 8
+                  strings.
+                </p>
+              </div>
+              <div class="pill-card">
+                <span class="material-symbols-outlined pill-icon" aria-hidden="true">lock_open</span>
+                <h3 class="pill-title">Local-First &amp; Free Forever</h3>
+                <p class="pill-copy">
+                  No accounts, no cloud lock-in, no subscriptions. Everything lives locally on your
+                  device.
+                </p>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Demo Video -->
+        <section id="demo" class="landing-section">
+          <div class="landing-container">
+            <div class="section-header">
+              <span class="section-kicker">See it in action</span>
+              <h2 class="section-title">Watch a quick walkthrough</h2>
+              <p class="section-lead">
+                A real look at how I use guitarist.tools to extract stems, follow the smart
+                metronome, edit tabs, and jam through Neural Amp Modeling rigs.
+              </p>
+            </div>
+
+            <div class="video-card">
+              <div id="yt-video-frame" class="video-frame">
+                <button
+                  type="button"
+                  id="yt-poster-btn"
+                  class="video-poster-btn"
+                  aria-label="Play guitarist.tools demo video on YouTube"
+                >
+                  <img
+                    id="yt-poster-img"
+                    src="https://i.ytimg.com/vi/UYn9fmuRc7U/maxresdefault.jpg"
+                    alt="guitarist.tools demo video preview"
+                    class="video-poster-img"
+                    loading="lazy"
+                    decoding="async"
+                  />
+                  <span class="video-poster-scrim" aria-hidden="true"></span>
+                  <span class="video-play-badge" aria-hidden="true">
+                    <span class="material-symbols-outlined">play_arrow</span>
+                    <span>Play Demo</span>
+                  </span>
+                </button>
+              </div>
+              <div class="video-caption-row">
+                <span class="video-caption-text">
+                  Quick walkthrough of daily practice, track extraction, tab playback, and NAM rigs.
+                </span>
+                <a
+                  href="https://youtu.be/UYn9fmuRc7U"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  class="text-link"
+                >
+                  <span>Watch on YouTube</span>
+                  <span class="material-symbols-outlined" aria-hidden="true">open_in_new</span>
+                </a>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Open Source / Hobby Note + Final CTA -->
+        <section id="open-source" class="landing-section">
+          <div class="landing-container">
+            <div class="hobby-card">
+              <div class="hobby-badge">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                  <path
+                    d="M12 2C6.48 2 2 6.58 2 12.26c0 4.53 2.87 8.37 6.84 9.73.5.09.68-.22.68-.49 0-.24-.01-1.04-.01-1.89-2.78.62-3.37-1.21-3.37-1.21-.45-1.18-1.11-1.49-1.11-1.49-.91-.64.07-.63.07-.63 1 .07 1.53 1.06 1.53 1.06.9 1.57 2.35 1.12 2.92.86.09-.67.35-1.12.63-1.38-2.22-.26-4.56-1.14-4.56-5.08 0-1.12.39-2.04 1.03-2.76-.1-.26-.45-1.31.1-2.73 0 0 .84-.28 2.75 1.05A9.35 9.35 0 0 1 12 6.84c.85 0 1.71.12 2.51.35 1.91-1.33 2.75-1.05 2.75-1.05.55 1.42.2 2.47.1 2.73.64.72 1.03 1.64 1.03 2.76 0 3.95-2.34 4.82-4.57 5.07.36.32.68.94.68 1.9 0 1.37-.01 2.48-.01 2.82 0 .27.18.59.69.49A10.27 10.27 0 0 0 22 12.26C22 6.58 17.52 2 12 2Z"
+                  />
+                </svg>
+                <span>MIT Open Source · Built for Fun</span>
+              </div>
+              <h2 class="hobby-title">Not a startup. Just a fun hobby project I use every day.</h2>
+              <p class="hobby-copy">
+                guitarist.tools isn&rsquo;t a commercial product &mdash; there are no accounts, no
+                telemetry, and no subscriptions. I build and polish it whenever I want a better tool
+                for my own daily guitar practice, and everything is shared openly on GitHub in case
+                other guitarists enjoy it too.
+              </p>
+
+              <div class="cta-group">
+                <a href="./app.html" class="btn-primary">
+                  <span class="material-symbols-outlined" aria-hidden="true">language</span>
+                  <span>Try Web Version</span>
+                </a>
+                <a
+                  href="https://github.com/Guitarist-Tools/guitarist.tools/releases/latest"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  class="btn-secondary"
+                >
+                  <span class="material-symbols-outlined" aria-hidden="true">download</span>
+                  <span>Download Latest Release</span>
+                </a>
+              </div>
+
+              <div class="hobby-links">
+                <a
+                  href="https://github.com/Guitarist-Tools/guitarist.tools"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  class="text-link"
+                >
+                  <span>Browse the source code on GitHub</span>
+                  <span class="material-symbols-outlined" aria-hidden="true">open_in_new</span>
+                </a>
+              </div>
+            </div>
+          </div>
+        </section>
+      </main>
+
+      <footer class="landing-footer">
+        <div class="footer-inner">
+          <div class="footer-brand">
+            <span class="brand-mark-sm" aria-hidden="true">
+              <img src="./favicon.svg" alt="" width="22" height="22" />
+            </span>
+            <span class="brand-wordmark brand-wordmark-sm">
+              <span class="brand-primary">guitarist</span><span class="brand-tld">.tools</span>
+            </span>
+          </div>
+          <p class="footer-note">
+            Free &amp; open-source guitar practice studio · Built for daily practice.
+          </p>
+          <div class="footer-links">
+            <a href="./app.html" class="footer-link">Web App</a>
+            <a
+              href="https://github.com/Guitarist-Tools/guitarist.tools/releases/latest"
+              target="_blank"
+              rel="noopener noreferrer"
+              class="footer-link"
+            >
+              Latest Release
+            </a>
+            <a
+              href="https://github.com/Guitarist-Tools/guitarist.tools"
+              target="_blank"
+              rel="noopener noreferrer"
+              class="footer-link"
+            >
+              GitHub
+            </a>
+          </div>
+        </div>
+      </footer>
+    </div>
+    <script>
+      (function () {
+        var meta = document.querySelector('meta[name="color-scheme"]');
+        var c = meta && meta.content;
+        var dark = c === 'dark' || (c !== 'light' && window.matchMedia('(prefers-color-scheme: dark)').matches);
+        if (!dark) {
+          var imgs = document.querySelectorAll('img[data-light]');
+          for (var i = 0; i < imgs.length; i++) {
+            imgs[i].setAttribute('src', imgs[i].getAttribute('data-light'));
+          }
+        }
+      })();
+    </script>
+    <script type="module" src="/src/landing/landing.ts"></script>
   </body>
 </html>
