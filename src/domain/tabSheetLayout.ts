@@ -6,6 +6,8 @@ export const DEFAULT_SHEET_WIDTH_PX = 1040;
 const COMPACT_BAR_PADDING_PX = 8;
 const BASE_COLUMN_UNIT_PX = 13.5;
 const EMPTY_COLUMN_WEIGHT = 0.48;
+const TRAILING_EMPTY_COLUMN_WEIGHT = 0.24;
+const TRAILING_EMPTY_FULL_BAR_WEIGHT = 0.14;
 const SINGLE_DIGIT_COLUMN_WEIGHT = 1.0;
 const DOUBLE_DIGIT_COLUMN_WEIGHT = 1.18;
 const WIDE_GLYPH_COLUMN_WEIGHT = 1.48;
@@ -60,9 +62,31 @@ function getColumnWeight(col: TabColumn, nextCol?: TabColumn): number {
 /** Computes proportional width weights for every step column in a measure. */
 export function computeBarColumnWeights(columns: readonly TabColumn[]): number[] {
   if (columns.length === 0) return [1];
+
+  let lastNoteIdx = -1;
+  let usedDurSteps = 0;
+  for (let i = 0; i < columns.length; i += 1) {
+    const notes = columns[i]!.notes;
+    if (notes.length === 0) continue;
+    lastNoteIdx = i;
+    let minDur = Infinity;
+    for (let j = 0; j < notes.length; j += 1) {
+      const d = Math.max(1, notes[j]!.durationSteps ?? 1);
+      if (d < minDur) minDur = d;
+    }
+    usedDurSteps += Number.isFinite(minDur) ? minDur : 1;
+  }
+
+  const trailingEmptyWeight =
+    usedDurSteps >= columns.length ? TRAILING_EMPTY_FULL_BAR_WEIGHT : TRAILING_EMPTY_COLUMN_WEIGHT;
+
   const weights = new Array<number>(columns.length);
   for (let i = 0; i < columns.length; i += 1) {
-    weights[i] = getColumnWeight(columns[i]!, columns[i + 1]);
+    if (lastNoteIdx >= 0 && i > lastNoteIdx) {
+      weights[i] = trailingEmptyWeight;
+    } else {
+      weights[i] = getColumnWeight(columns[i]!, columns[i + 1]);
+    }
   }
   return weights;
 }

@@ -105,12 +105,14 @@ interface TabBuilderCanvasProps {
   cursor: TabCursor;
   selection: TabSelectionRange | null;
   playCursor: { bar: number; step: number } | null;
+  isPlaying?: boolean;
   matchMap?: Readonly<Record<string, NoteMatchStatus>>;
   barValidations: readonly BarValidationResult[];
   editingLabelBarIndex: number | null;
   editingTempoBarIndex: number | null;
   onSelectCell: (next: TabCursor, extendSelection: boolean) => void;
   onSelectionChange: (range: TabSelectionRange | null) => void;
+  onSeekPlayCursor: (pos: { bar: number; step: number }) => void;
   onEditBarLabel: (barIndex: number) => void;
   onCommitBarLabel: (barIndex: number, section: string) => void;
   onCancelBarLabel: () => void;
@@ -134,12 +136,14 @@ export const TabBuilderCanvas = memo(function TabBuilderCanvas({
   cursor,
   selection,
   playCursor,
+  isPlaying = false,
   matchMap,
   barValidations,
   editingLabelBarIndex,
   editingTempoBarIndex,
   onSelectCell,
   onSelectionChange,
+  onSeekPlayCursor,
   onEditBarLabel,
   onCommitBarLabel,
   onCancelBarLabel,
@@ -205,6 +209,7 @@ export const TabBuilderCanvas = memo(function TabBuilderCanvas({
   const callbacksRef = useRef({
     onSelectCell,
     onSelectionChange,
+    onSeekPlayCursor,
     onEditBarLabel,
     onCommitBarLabel,
     onCancelBarLabel,
@@ -218,6 +223,7 @@ export const TabBuilderCanvas = memo(function TabBuilderCanvas({
     callbacksRef.current = {
       onSelectCell,
       onSelectionChange,
+      onSeekPlayCursor,
       onEditBarLabel,
       onCommitBarLabel,
       onCancelBarLabel,
@@ -239,6 +245,9 @@ export const TabBuilderCanvas = memo(function TabBuilderCanvas({
     };
   }, []);
 
+  const stableSeekPlayCursor = useCallback((pos: { bar: number; step: number }) => {
+    callbacksRef.current.onSeekPlayCursor(pos);
+  }, []);
   const stableEditBarLabel = useCallback((barIndex: number) => {
     callbacksRef.current.onEditBarLabel(barIndex);
   }, []);
@@ -396,9 +405,9 @@ export const TabBuilderCanvas = memo(function TabBuilderCanvas({
   );
 
   const activePlaySystemIdx = useMemo(() => {
-    if (!playCursor) return -1;
+    if (!isPlaying || !playCursor) return -1;
     return systems.findIndex((sys) => sys.bars.some((b) => b.index === playCursor.bar));
-  }, [playCursor, systems]);
+  }, [isPlaying, playCursor, systems]);
   const lastScrolledSysRef = useRef(-1);
   const systemRefs = useRef<Map<number, HTMLDivElement>>(new Map());
 
@@ -531,6 +540,7 @@ export const TabBuilderCanvas = memo(function TabBuilderCanvas({
                     matchMap={matchMap}
                     onCellPointerDown={handleCellPointerDown}
                     onCellClick={handleCellClick}
+                    onSeekPlayCursor={stableSeekPlayCursor}
                     onEditBarLabel={stableEditBarLabel}
                     onCommitBarLabel={stableCommitBarLabel}
                     onCancelBarLabel={stableCancelBarLabel}

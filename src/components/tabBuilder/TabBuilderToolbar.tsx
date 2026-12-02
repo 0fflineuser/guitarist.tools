@@ -30,7 +30,6 @@ export interface TabBuilderToolbarProps {
   speedRatio: number;
   isBarTempoOverride?: boolean;
   volume: number;
-  invalidBarCount: number;
   sections: readonly TabSectionAnchor[];
   activeDuration: NoteDurationId;
   activeNote: TabNote | null;
@@ -62,7 +61,6 @@ export interface TabBuilderToolbarProps {
   onChangeSpeedRatio: (ratio: number) => void;
   onChangeVolume: (volume: number) => void;
   onJumpToSection: (barIndex: number) => void;
-  onJumpToInvalidBar: () => void;
   onChangeTimeSig: (beats: number, beatType: 4 | 8) => void;
   onOpenPedalboard: () => void;
   onSelectDuration: (dur: NoteDurationId) => void;
@@ -80,7 +78,6 @@ export interface TabBuilderToolbarProps {
   onClearSelectionOrNote: () => void;
   onToggleAutoAdvance: () => void;
   onToggleGuitarInput: () => void;
-  onDismissSelection: () => void;
   onOpenShortcuts: () => void;
   onUndo: () => void;
   onRedo: () => void;
@@ -136,7 +133,6 @@ export function TabBuilderToolbar({
   speedRatio,
   isBarTempoOverride = false,
   volume,
-  invalidBarCount,
   sections,
   activeDuration,
   activeNote,
@@ -168,7 +164,6 @@ export function TabBuilderToolbar({
   onChangeSpeedRatio,
   onChangeVolume,
   onJumpToSection,
-  onJumpToInvalidBar,
   onChangeTimeSig,
   onOpenPedalboard,
   onSelectDuration,
@@ -186,7 +181,6 @@ export function TabBuilderToolbar({
   onClearSelectionOrNote,
   onToggleAutoAdvance,
   onToggleGuitarInput,
-  onDismissSelection,
   onOpenShortcuts,
   onUndo,
   onRedo,
@@ -705,61 +699,25 @@ export function TabBuilderToolbar({
             </div>
           </div>
 
-          {/* Contextual Status Strip (only rendered when matching, validation warning, or range selection is active) */}
-          {(matchEnabled || invalidBarCount > 0 || selection) && (
+          {/* Contextual Status Strip (only rendered when live guitar matching is active) */}
+          {matchEnabled && (
             <div className={styles.toolbarStatusRow}>
-              {matchEnabled && (
-                <div className={styles.matchStatusGroup} role="status" aria-live="polite">
-                  {matchDriverLabel && (
-                    <span className={`${styles.matchPill} mono-tabular`}>{matchDriverLabel}</span>
-                  )}
-                  <span
-                    className={`${styles.matchPill} ${matchNoteLabel ? styles.matchPillNote : ''} mono-tabular`}
-                  >
-                    {matchNoteLabel ? `Note: ${matchNoteLabel}` : 'Listening…'}
-                  </span>
-                  <span
-                    className={`${styles.matchPill} ${matchTotalCount > 0 && matchAccuracyPct >= 80 ? styles.matchPillSuccess : styles.matchPillAccent} mono-tabular`}
-                  >
-                    {loopEnabled ? `Pass ${matchLoopPass} · ` : ''}
-                    {matchAccuracyPct}% ({matchHitCount}/{matchTotalCount})
-                  </span>
-                </div>
-              )}
-
-              {invalidBarCount > 0 && (
-                <button
-                  type="button"
-                  className={styles.validationPill}
-                  onClick={onJumpToInvalidBar}
-                  title="Jump to measure exceeding beat capacity"
+              <div className={styles.matchStatusGroup} role="status" aria-live="polite">
+                {matchDriverLabel && (
+                  <span className={`${styles.matchPill} mono-tabular`}>{matchDriverLabel}</span>
+                )}
+                <span
+                  className={`${styles.matchPill} ${matchNoteLabel ? styles.matchPillNote : ''} mono-tabular`}
                 >
-                  <span className="material-symbols-outlined" aria-hidden="true">
-                    error
-                  </span>
-                  <span className="mono-tabular">
-                    {invalidBarCount} {invalidBarCount === 1 ? 'bar' : 'bars'} &gt; 1
-                  </span>
-                </button>
-              )}
-
-              {selection && (
-                <div className={styles.selectionPill} role="status">
-                  <span className="mono-tabular">
-                    Bars {selection.startBar + 1}.{selection.startStep + 1}–{selection.endBar + 1}.
-                    {selection.endStep + 1}
-                  </span>
-                  <button
-                    type="button"
-                    className={styles.selectionClearBtn}
-                    onClick={onDismissSelection}
-                    aria-label="Clear selection"
-                    title="Clear selection (Esc)"
-                  >
-                    ×
-                  </button>
-                </div>
-              )}
+                  {matchNoteLabel ? `Note: ${matchNoteLabel}` : 'Listening…'}
+                </span>
+                <span
+                  className={`${styles.matchPill} ${matchTotalCount > 0 && matchAccuracyPct >= 80 ? styles.matchPillSuccess : styles.matchPillAccent} mono-tabular`}
+                >
+                  {loopEnabled ? `Pass ${matchLoopPass} · ` : ''}
+                  {matchAccuracyPct}% ({matchHitCount}/{matchTotalCount})
+                </span>
+              </div>
             </div>
           )}
         </div>

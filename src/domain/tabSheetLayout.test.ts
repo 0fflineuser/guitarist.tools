@@ -84,4 +84,17 @@ describe('tabSheetLayout', () => {
     const totalUsed = systems[0]!.barWidths.reduce((acc, w) => acc + w, 0);
     expect(totalUsed).toBeLessThan(400);
   });
+
+  it('keeps trailing empty space compact after the last note when a bar is already filled in duration', () => {
+    const fullEighthsInLeftHalf = makeBar(0, 16, [0, 1, 2, 3, 4, 5, 6, 7], 3, {
+      durationSteps: 2,
+    });
+    const geom = computeBarColumnGeometry(fullEighthsInLeftHalf.columns, 200);
+    const notesWidth = geom.widths.slice(0, 8).reduce((acc, w) => acc + w, 0);
+    const trailingWidth = geom.widths.slice(8).reduce((acc, w) => acc + w, 0);
+
+    // 8 full eighth notes should occupy the clear majority of the bar (>80%), not leave a huge trailing void.
+    expect(notesWidth / (notesWidth + trailingWidth)).toBeGreaterThan(0.8);
+    expect(trailingWidth).toBeLessThan(35);
+  });
 });

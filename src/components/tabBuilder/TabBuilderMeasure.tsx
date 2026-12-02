@@ -1,7 +1,11 @@
 import { memo, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from 'react';
 import type { TabBar, TabColumn } from '../../domain/tabModel';
 import type { NoteMatchStatus } from '../../domain/tabMatcher';
-import { computeBarColumnWeights } from '../../domain/tabSheetLayout';
+import {
+  computeBarColumnGeometry,
+  computeBarColumnWeights,
+  resolveColumnIndexFromRatio,
+} from '../../domain/tabSheetLayout';
 import type { TabCursor } from '../../domain/tabBuilder';
 import { formatNoteFretGlyph } from '../../domain/tabArticulationGeometry';
 import { TabArticulationOverlay } from '../tabs/TabArticulationOverlay';
@@ -161,6 +165,7 @@ export interface TabBuilderMeasureProps {
   matchMap: Readonly<Record<string, NoteMatchStatus>> | undefined;
   onCellPointerDown: (e: ReactPointerEvent<HTMLButtonElement>, cell: TabCursor) => void;
   onCellClick: (e: ReactMouseEvent<HTMLButtonElement>, cell: TabCursor) => void;
+  onSeekPlayCursor: (pos: { bar: number; step: number }) => void;
   onEditBarLabel: (barIndex: number) => void;
   onCommitBarLabel: (barIndex: number, section: string) => void;
   onCancelBarLabel: () => void;
@@ -198,6 +203,7 @@ export const TabBuilderMeasure = memo(function TabBuilderMeasure({
   matchMap,
   onCellPointerDown,
   onCellClick,
+  onSeekPlayCursor,
   onEditBarLabel,
   onCommitBarLabel,
   onCancelBarLabel,
@@ -214,7 +220,25 @@ export const TabBuilderMeasure = memo(function TabBuilderMeasure({
     }),
     [bar.columns],
   );
+  const colEdges = useMemo(
+    () => computeBarColumnGeometry(bar.columns, Math.max(1, barWidthPx - EDITOR_STAFF_PADDING_X_PX * 2)).normalizedEdges,
+    [bar.columns, barWidthPx],
+  );
   const beatSteps = Math.max(1, Math.round(bar.stepsPerBar / (bar.beats ?? 4)));
+
+  const handleScrubPlayCursor = (e: ReactMouseEvent<HTMLDivElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const innerWidth = Math.max(1, rect.width - EDITOR_STAFF_PADDING_X_PX * 2);
+    const ratio = Math.max(
+      0,
+      Math.min(0.9999, (e.clientX - rect.left - EDITOR_STAFF_PADDING_X_PX) / innerWidth),
+    );
+    const stepInBar =
+      colEdges.length > 0
+        ? resolveColumnIndexFromRatio(colEdges, ratio)
+        : Math.floor(ratio * Math.max(1, bar.stepsPerBar));
+    onSeekPlayCursor({ bar: bar.index, step: stepInBar });
+  };
 
   const { pmSpans, letRingSpans } = useMemo(() => {
     const pm: Array<{ start: number; end: number }> = [];
@@ -259,7 +283,11 @@ export const TabBuilderMeasure = memo(function TabBuilderMeasure({
         window.requestAnimationFrame(() => onBarContextMenu(bar.index, x, y));
       }}
     >
-      <div className={styles.measureMetaRow}>
+      <div
+        className={`${styles.measureMetaRow} ${styles.playScrubZone}`}
+        onClick={handleScrubPlayCursor}
+        title="Click above or below the tab to move the playback cursor"
+      >
         <span className={`${styles.measureNum} mono-tabular`}>{barNum}</span>
 
         {isEditingLabel ? (
@@ -275,7 +303,10 @@ export const TabBuilderMeasure = memo(function TabBuilderMeasure({
             type="button"
             tabIndex={-1}
             className={styles.measureSectionBtn}
-            onClick={() => onEditBarLabel(bar.index)}
+            onClick={(e) => {
+              e.stopPropagation();
+              onEditBarLabel(bar.index);
+            }}
             title={`Edit Bar ${barNum} label`}
           >
             {bar.section}
@@ -285,7 +316,10 @@ export const TabBuilderMeasure = memo(function TabBuilderMeasure({
             type="button"
             tabIndex={-1}
             className={`${styles.addBarLabelBtn} ${isSelectedBar ? styles.addBarLabelVisible : ''}`}
-            onClick={() => onEditBarLabel(bar.index)}
+            onClick={(e) => {
+              e.stopPropagation();
+              onEditBarLabel(bar.index);
+            }}
             title={`Add custom label to Bar ${barNum}`}
           >
             + label
@@ -305,7 +339,10 @@ export const TabBuilderMeasure = memo(function TabBuilderMeasure({
             type="button"
             tabIndex={-1}
             className={`${styles.measureTempoBtn} mono-tabular`}
-            onClick={() => onEditBarTempo(bar.index)}
+            onClick={(e) => {
+              e.stopPropagation();
+              onEditBarTempo(bar.index);
+            }}
             title={`Tempo change: ♩=${bar.bpm} BPM (click to edit)`}
           >
             ♩={bar.bpm}
@@ -330,17 +367,29 @@ export const TabBuilderMeasure = memo(function TabBuilderMeasure({
           </span>
         )}
 
-        {isInvalidBar && validationBadge && (
+        {isInvalidBar && (validationBadge || validationMessage) && (
           <span
-            className={`${styles.measureErrorBadge} mono-tabular`}
+            className={styles.measureErrorIcon}
+            role="img"
+            aria-label={validationMessage ?? 'Measure exceeds beat capacity'}
+            data-tooltip={validationMessage ?? 'Measure exceeds beat capacity'}
             title={validationMessage ?? 'Measure exceeds beat capacity'}
+            onClick={(e) => e.stopPropagation()}
           >
-            {validationBadge}
+            <span className="material-symbols-outlined" aria-hidden="true">
+              warning
+            </span>
           </span>
         )}
       </div>
 
-      {hasArticulations && <div className={styles.measureArtBand} aria-hidden="true" />}
+      {hasArticulations && (
+        <div
+          className={`${styles.measureArtBand} ${styles.playScrubZone}`}
+          onClick={handleScrubPlayCursor}
+          title="Click above or below the tab to move the playback cursor"
+        />
+      )}
 
       <div
         className={styles.measureStaff}
@@ -442,7 +491,11 @@ export const TabBuilderMeasure = memo(function TabBuilderMeasure({
         ))}
       </div>
 
-      <div className={styles.measureFooter}>
+      <div
+        className={`${styles.measureFooter} ${styles.playScrubZone}`}
+        onClick={handleScrubPlayCursor}
+        title="Click above or below the tab to move the playback cursor"
+      >
         <TabRhythmSvg
           columns={bar.columns}
           stepsPerBar={bar.stepsPerBar}

@@ -260,7 +260,7 @@ export class TabPlaybackEngine {
     );
   }
 
-  public start(fromPos?: TabPos): void {
+  public start(fromPos?: TabPos, opts?: { skipCountIn?: boolean }): void {
     if (this.bars.length === 0) return;
     this.stop();
     const session = ++this.startSessionId;
@@ -291,7 +291,8 @@ export class TabPlaybackEngine {
       this.isPlaying = true;
       this.chain?.setOutputGate(true, 0.008);
       const t0 = this.ctx.currentTime + 0.05;
-      const countInTotal = this.metronome.enabled ? this.metronome.countInBeats : 0;
+      const countInTotal =
+        !opts?.skipCountIn && this.metronome.enabled ? this.metronome.countInBeats : 0;
 
       if (countInTotal > 0) {
         const startBar = this.bars[clampedBar];

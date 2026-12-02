@@ -152,7 +152,7 @@ export function TabBuilderEditor({
     [data.trackStudio.countInEnabled, setCountInEnabled],
   );
   const [countInStatus, setCountInStatus] = useState<{ beat: number; total: number } | null>(null);
-  const [playCursor, setPlayCursor] = useState<{ bar: number; step: number } | null>(null);
+  const [playCursor, setPlayCursor] = useState<{ bar: number; step: number }>({ bar: 0, step: 0 });
   const [pedalboardOpen, setPedalboardOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [namStatus, setNamStatus] = useState<{
@@ -207,7 +207,15 @@ export function TabBuilderEditor({
     return activeDuration;
   }, [activeCol, activeDuration, activeNote, safeBar]);
 
-  const activeTempoBarIndex = playCursor?.bar ?? safeCursor.barIndex;
+  const safePlayCursor = useMemo<{ bar: number; step: number }>(() => {
+    if (bars.length === 0) return { bar: 0, step: 0 };
+    const bar = Math.max(0, Math.min(bars.length - 1, playCursor.bar));
+    const maxStep = Math.max(0, (bars[bar]?.stepsPerBar ?? 16) - 1);
+    const step = Math.max(0, Math.min(maxStep, playCursor.step));
+    return { bar, step };
+  }, [bars, playCursor]);
+
+  const activeTempoBarIndex = isPlaying ? safePlayCursor.bar : safeCursor.barIndex;
   const effectiveBpm = useMemo(
     () => getEffectiveBpmAtBar(bars, bpm, activeTempoBarIndex),
     [activeTempoBarIndex, bars, bpm],
@@ -259,7 +267,7 @@ export function TabBuilderEditor({
     };
     engine.onEnded = () => {
       setIsPlaying(false);
-      setPlayCursor(null);
+      setPlayCursor({ bar: 0, step: 0 });
       setCountInStatus(null);
     };
     engine.onNamStatus = setNamStatus;
@@ -349,32 +357,35 @@ export function TabBuilderEditor({
       setCountInStatus(null);
     } else {
       resetMatchingState();
-      const resumePos = playCursor ?? { bar: safeCursor.barIndex, step: safeCursor.stepInBar };
-      const startPos = resolvePlayStartPos(
-        safeSelection ? { bar: safeSelection.startBar, step: safeSelection.startStep } : resumePos,
-        loopEnabled,
-        activeLoopRange,
-      );
+      const startPos = resolvePlayStartPos(safePlayCursor, loopEnabled, activeLoopRange);
       setPlayCursor(startPos);
       engine.setLoop(loopEnabled, activeLoopRange);
       engine.start(startPos);
       setIsPlaying(true);
     }
-  }, [
-    activeLoopRange,
-    isPlaying,
-    loopEnabled,
-    playCursor,
-    resetMatchingState,
-    safeCursor.barIndex,
-    safeCursor.stepInBar,
-    safeSelection,
-  ]);
+  }, [activeLoopRange, isPlaying, loopEnabled, resetMatchingState, safePlayCursor]);
+
+  const handleSeekPlayCursor = useCallback(
+    (pos: { bar: number; step: number }) => {
+      if (bars.length === 0) return;
+      const bar = Math.max(0, Math.min(bars.length - 1, pos.bar));
+      const maxStep = Math.max(0, (bars[bar]?.stepsPerBar ?? 16) - 1);
+      const step = Math.max(0, Math.min(maxStep, pos.step));
+      const nextPos = { bar, step };
+      setPlayCursor(nextPos);
+      if (isPlaying && engineRef.current) {
+        resetMatchingState();
+        engineRef.current.setLoop(loopEnabled, activeLoopRange);
+        engineRef.current.start(nextPos, { skipCountIn: true });
+      }
+    },
+    [activeLoopRange, bars, isPlaying, loopEnabled, resetMatchingState],
+  );
 
   const handleStop = useCallback(() => {
     engineRef.current?.stop();
     setIsPlaying(false);
-    setPlayCursor(null);
+    setPlayCursor({ bar: 0, step: 0 });
     setCountInStatus(null);
     resetMatchingState();
     setCursor((prev) => ({ ...prev, barIndex: 0, stepInBar: 0 }));
@@ -815,13 +826,6 @@ export function TabBuilderEditor({
     [activeTempoBarIndex, bars, commitBars, hasAnyBarTempo, onChangeBpm],
   );
 
-  const handleJumpToInvalidBar = useCallback(() => {
-    const first = barValidation.invalidBars[0];
-    if (!first) return;
-    setSelection(null);
-    setCursor((c) => ({ ...c, barIndex: first.barIndex, stepInBar: 0 }));
-  }, [barValidation.invalidBars]);
-
   const handleToggleGhostNote = useCallback(() => {
     commitBars(toggleGhostNote(bars, safeCursor, safeSelection), 'Toggled ghost note');
   }, [bars, commitBars, safeCursor, safeSelection]);
@@ -1199,7 +1203,14 @@ export function TabBuilderEditor({
     <div className={styles.editor}>
       <TabBuilderToolbar
         isPlaying={isPlaying}
-        canStop={isPlaying || playCursor !== null || countInStatus !== null || safeCursor.barIndex > 0 || safeCursor.stepInBar > 0}
+        canStop={
+          isPlaying ||
+          safePlayCursor.bar > 0 ||
+          safePlayCursor.step > 0 ||
+          countInStatus !== null ||
+          safeCursor.barIndex > 0 ||
+          safeCursor.stepInBar > 0
+        }
         loopEnabled={loopEnabled}
         metronome={metronome}
         countInStatus={countInStatus}
@@ -1207,7 +1218,6 @@ export function TabBuilderEditor({
         speedRatio={speedRatio}
         isBarTempoOverride={hasAnyBarTempo}
         volume={volume}
-        invalidBarCount={barValidation.invalidBars.length}
         sections={sections}
         activeDuration={displayedDuration}
         activeNote={activeNote}
@@ -1239,7 +1249,6 @@ export function TabBuilderEditor({
         onChangeSpeedRatio={setSpeedRatio}
         onChangeVolume={setVolume}
         onJumpToSection={handleJumpToSection}
-        onJumpToInvalidBar={handleJumpToInvalidBar}
         onChangeTimeSig={(beats, beatType) =>
           commitBars(
             updateMeasureMeta(bars, safeCursor.barIndex, { beats, beatType }),
@@ -1262,10 +1271,6 @@ export function TabBuilderEditor({
         onClearSelectionOrNote={handleClearSelectionOrNote}
         onToggleAutoAdvance={() => setAutoAdvance((v) => !v)}
         onToggleGuitarInput={handleToggleGuitarInput}
-        onDismissSelection={() => {
-          setSelection(null);
-          shiftAnchorRef.current = null;
-        }}
         onOpenShortcuts={() => setShortcutsOpen(true)}
         onUndo={handleUndo}
         onRedo={handleRedo}
@@ -1278,13 +1283,15 @@ export function TabBuilderEditor({
         tuning={tuning}
         cursor={safeCursor}
         selection={safeSelection}
-        playCursor={playCursor}
+        playCursor={safePlayCursor}
+        isPlaying={isPlaying}
         matchMap={matchEnabled ? matchMap : undefined}
         barValidations={barValidation.byIndex}
         editingLabelBarIndex={editingLabelBarIndex}
         editingTempoBarIndex={editingTempoBarIndex}
         onSelectCell={handleSelectCell}
         onSelectionChange={setSelection}
+        onSeekPlayCursor={handleSeekPlayCursor}
         onEditBarLabel={handleEditBarLabel}
         onCommitBarLabel={handleCommitBarLabel}
         onCancelBarLabel={handleCancelBarLabel}
