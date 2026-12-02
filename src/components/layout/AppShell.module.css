@@ -23,9 +23,9 @@
   .brand {
     display: flex;
     align-items: center;
-    gap: var(--space-2);
+    gap: 0.6rem;
     padding-inline: var(--space-2);
-    padding-block-end: var(--space-1);
+    padding-block: 0.1rem;
   }
 
   .brandMark {
@@ -43,26 +43,23 @@
     block-size: 100%;
   }
 
-  .brandCopy {
-    display: flex;
-    flex-direction: column;
-    gap: 0.05rem;
-    min-inline-size: 0;
-  }
-
   .brandName {
+    display: inline-flex;
+    align-items: baseline;
     font-weight: var(--weight-semibold);
-    font-size: var(--text-sm);
-    letter-spacing: -0.02em;
-    color: var(--text-primary);
-    line-height: 1.2;
+    font-size: var(--text-md);
+    letter-spacing: -0.025em;
+    line-height: 1;
+    white-space: nowrap;
   }
 
-  .brandSub {
-    font-size: 0.65rem;
-    color: var(--text-muted);
-    font-family: var(--font-mono);
-    line-height: 1.2;
+  .brandPrimary {
+    color: var(--text-primary);
+  }
+
+  .brandTld {
+    color: var(--text-secondary);
+    font-weight: var(--weight-medium);
   }
 
   .sideNav {

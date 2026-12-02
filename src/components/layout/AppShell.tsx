@@ -1,12 +1,19 @@
 import { useEffect, useId, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
 import { NavLink, useLocation, useNavigate } from 'react-router-dom';
 import { getRuntimeCapabilities } from '../../audio/runtimeCapabilities';
-import { formatTuningShortName } from '../../domain/tuning';
 import { useNavigationGuard } from '../../state/navigationGuard';
-import { usePractice } from '../../state/store';
 import { AppToastHost } from '../ui/AppToastHost';
 import { CommandPalette } from './CommandPalette';
 import styles from './AppShell.module.css';
+
+function BrandWordmark() {
+  return (
+    <span className={styles.brandName}>
+      <span className={styles.brandPrimary}>guitarist</span>
+      <span className={styles.brandTld}>.tools</span>
+    </span>
+  );
+}
 
 function BrandLogoMark({ size }: { size: number }) {
   const uid = useId().replace(/[^a-zA-Z0-9_-]/g, '');
@@ -109,12 +116,10 @@ const ROUTE_TITLES: ReadonlyArray<{ match: (path: string) => boolean; title: str
 
 export function AppShell({ children }: { children: ReactNode }) {
   const { engineBadgeLabel, isDesktopApp } = getRuntimeCapabilities();
-  const { data } = usePractice();
   const location = useLocation();
   const navigate = useNavigate();
   const { hasDirtyGuard, guardAction } = useNavigationGuard();
   const [paletteOpen, setPaletteOpen] = useState(false);
-  const tuningShortLabel = formatTuningShortName(data.guitarTuning);
   const isFullWidthStudio =
     location.pathname === '/track-extraction' ||
     location.pathname.startsWith('/session/') ||
@@ -171,10 +176,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           <span className={styles.brandMark} aria-hidden="true">
             <BrandLogoMark size={30} />
           </span>
-          <div className={styles.brandCopy}>
-            <div className={styles.brandName}>guitarist.tools</div>
-            <div className={styles.brandSub}>{tuningShortLabel} · 440 Hz</div>
-          </div>
+          <BrandWordmark />
         </div>
 
         <button
@@ -231,7 +233,7 @@ export function AppShell({ children }: { children: ReactNode }) {
             <span className={styles.brandMarkSm} aria-hidden="true">
               <BrandLogoMark size={26} />
             </span>
-            <span className={styles.brandName}>guitarist.tools</span>
+            <BrandWordmark />
           </div>
           <div style={{ display: 'flex', gap: 'var(--space-1)' }}>
             <NavLink
