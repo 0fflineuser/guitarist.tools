@@ -29,6 +29,7 @@ import { usePractice } from '../../state/store';
 import { useStickyStuckState } from '../../utils/useStickyStuckState';
 import { Badge, Button, Card, ModalDialog } from '../ui/Primitives';
 import { RigPresetPicker } from '../rig/RigPresetPicker';
+import { BpmInput } from './BpmInput';
 import { MetronomePopoverControl } from './MetronomePopoverControl';
 import { PedalboardModal } from './PedalboardModal';
 import { TabSheetView } from './TabSheetView';
@@ -470,14 +471,10 @@ export function TabPlayer({
               </div>
               <label className={styles.inlineBpm}>
                 <span>BPM</span>
-                <input
-                  type="number"
-                  min={40}
-                  max={260}
+                <BpmInput
                   value={track.bpm}
-                  onChange={(e) =>
-                    onUpdateTrack({ ...track, bpm: Math.max(40, Math.min(260, Number(e.target.value) || 120)) })
-                  }
+                  onChange={(nextBpm) => onUpdateTrack({ ...track, bpm: nextBpm })}
+                  ariaLabel="Track tempo BPM"
                 />
               </label>
             </div>

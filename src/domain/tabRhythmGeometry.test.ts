@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { structuredBarsToTabBars } from './tabModel';
+import { computeBarArticulationGeometry } from './tabArticulationGeometry';
 import { computeBarRhythmGeometry } from './tabRhythmGeometry';
 
 describe('tabRhythmGeometry', () => {
@@ -56,5 +57,48 @@ describe('tabRhythmGeometry', () => {
     expect(wholeGeom.stems).toHaveLength(0);
     expect(wholeGeom.beams).toHaveLength(0);
     expect(wholeGeom.flags).toHaveLength(0);
+  });
+
+  it('renders triplet brackets and lifts P.H. above legato H plus bend-release contours', () => {
+    const [bar] = structuredBarsToTabBars([
+      {
+        barNumber: 1,
+        steps: 16,
+        notes: [
+          { s: 3, f: 12, t: 0, d: 2 },
+          { s: 3, f: 14, t: 2, d: 2 },
+          { s: 3, f: 12, t: 4, d: 2 },
+          { s: 2, f: 14, t: 8, d: 4 },
+        ],
+      },
+    ]);
+    // Mark first three notes as triplet and first note as legato H + pinch harmonic, fourth note as bend-release
+    bar!.columns[0]!.notes[0] = {
+      ...bar!.columns[0]!.notes[0]!,
+      technique: 'h',
+      tuplet: 3,
+      harmonic: 'pinch',
+    };
+    bar!.columns[2]!.notes[0] = { ...bar!.columns[2]!.notes[0]!, tuplet: 3 };
+    bar!.columns[4]!.notes[0] = { ...bar!.columns[4]!.notes[0]!, tuplet: 3 };
+    bar!.columns[8]!.notes[0] = {
+      ...bar!.columns[8]!.notes[0]!,
+      technique: 'b',
+      bendSemitones: 2,
+      bendStyle: 'bend-release',
+    };
+
+    const rhythm = computeBarRhythmGeometry(bar!.columns, 16, 4, 188, 1);
+    expect(rhythm.triplets).toHaveLength(1);
+    expect(rhythm.triplets[0]!.x2).toBeGreaterThan(rhythm.triplets[0]!.x1);
+
+    const artic = computeBarArticulationGeometry(bar!, 188, 16, 1);
+    expect(artic.harmonics).toHaveLength(1);
+    expect(artic.legatos).toHaveLength(1);
+    // P.H. sits cleanly above legato H without overlapping vertically
+    expect(artic.harmonics[0]!.y).toBeLessThan(artic.legatos[0]!.labelY - 5);
+    expect(artic.bends).toHaveLength(1);
+    expect(artic.bends[0]!.releaseCurve).toBeTruthy();
+    expect(artic.bends[0]!.releaseArrowPath).toBeTruthy();
   });
 });

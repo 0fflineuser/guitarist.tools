@@ -97,7 +97,9 @@ export function AppShell({ children }: { children: ReactNode }) {
   const navigate = useNavigate();
   const { hasDirtyGuard, guardAction } = useNavigationGuard();
   const isFullWidthStudio =
-    location.pathname === '/track-extraction' || location.pathname.startsWith('/session/');
+    location.pathname === '/track-extraction' ||
+    location.pathname.startsWith('/session/') ||
+    location.pathname.startsWith('/tabs');
 
   const handleGuardedNavClick = (event: ReactMouseEvent<HTMLAnchorElement>, targetTo: string) => {
     if (!hasDirtyGuard) return;

@@ -1,4 +1,5 @@
 import type { TabColumn } from './tabModel';
+import { computeBarColumnGeometry } from './tabSheetLayout';
 
 export interface RhythmStem {
   readonly key: string;
@@ -69,6 +70,7 @@ export function computeBarRhythmGeometry(
 ): BarRhythmGeometry {
   const safeZoom = Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
   const n = Math.max(1, columns.length);
+  const colGeom = computeBarColumnGeometry(columns, staffInnerWidthPx);
   const stepW = staffInnerWidthPx / n;
   const safeBeats = Math.max(1, beats || 4);
   const sixteenthsPerStep = (safeBeats * 4) / Math.max(1, stepsPerBar || n);
@@ -89,7 +91,7 @@ export function computeBarRhythmGeometry(
     const durSteps = Math.max(1, minDurSteps);
     events.push({
       step: i,
-      x: (i + 0.5) * stepW,
+      x: colGeom.centers[i] ?? (i + 0.5) * stepW,
       durSteps,
       sixteenths: durSteps * sixteenthsPerStep,
       dotted: col.notes.some((note) => Boolean(note.dotted)),

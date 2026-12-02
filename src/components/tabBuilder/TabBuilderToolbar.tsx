@@ -10,6 +10,7 @@ import {
 import type { BendStyle, HarmonicKind, TabBar, TabNote } from '../../domain/tabModel';
 import { useStickyStuckState } from '../../utils/useStickyStuckState';
 import { RigPresetPicker } from '../rig/RigPresetPicker';
+import { BpmInput } from '../tabs/BpmInput';
 import { MetronomePopoverControl } from '../tabs/MetronomePopoverControl';
 import styles from './TabBuilder.module.css';
 
@@ -40,12 +41,22 @@ export interface TabBuilderToolbarProps {
   autoAdvance: boolean;
   guitarInputEnabled: boolean;
   guitarInputNoteLabel: string | null;
+  matchEnabled: boolean;
+  matchConnecting: boolean;
+  matchInputLabel: string;
+  matchDriverLabel: string | null;
+  matchNoteLabel: string | null;
+  matchHitCount: number;
+  matchTotalCount: number;
+  matchAccuracyPct: number;
+  matchLoopPass: number;
   canUndo: boolean;
   canRedo: boolean;
   canvasId: string;
   onTogglePlay: () => void;
   onStop: () => void;
   onToggleLoop: () => void;
+  onToggleMatch: () => void;
   onChangeMetronome: (next: TabMetronomeConfig) => void;
   onChangeBpm: (bpm: number) => void;
   onChangeSpeedRatio: (ratio: number) => void;
@@ -119,12 +130,22 @@ export function TabBuilderToolbar({
   autoAdvance,
   guitarInputEnabled,
   guitarInputNoteLabel,
+  matchEnabled,
+  matchConnecting,
+  matchInputLabel,
+  matchDriverLabel,
+  matchNoteLabel,
+  matchHitCount,
+  matchTotalCount,
+  matchAccuracyPct,
+  matchLoopPass,
   canUndo,
   canRedo,
   canvasId,
   onTogglePlay,
   onStop,
   onToggleLoop,
+  onToggleMatch,
   onChangeMetronome,
   onChangeBpm,
   onChangeSpeedRatio,
@@ -274,6 +295,25 @@ export function TabBuilderToolbar({
               <span>Loop</span>
             </button>
 
+            <button
+              type="button"
+              className={`${styles.tbBtn} ${matchEnabled ? styles.tbBtnMatchActive : ''}`}
+              aria-pressed={matchEnabled}
+              onClick={onToggleMatch}
+              title="Play along with your guitar and see live hit/miss note matching on the tab"
+            >
+              <span className="material-symbols-outlined" aria-hidden="true">
+                {matchEnabled ? 'mic' : 'mic_off'}
+              </span>
+              <span>
+                {matchConnecting
+                  ? `Connecting ${matchInputLabel}…`
+                  : matchEnabled
+                    ? `Matching ${matchInputLabel}`
+                    : 'Match Guitar'}
+              </span>
+            </button>
+
             <MetronomePopoverControl
               value={metronome}
               countInStatus={countInStatus}
@@ -330,14 +370,7 @@ export function TabBuilderToolbar({
               }
             >
               <span>BPM</span>
-              <input
-                type="number"
-                min={40}
-                max={260}
-                value={bpm}
-                onChange={(e) => onChangeBpm(Math.max(40, Math.min(260, Number(e.target.value) || 120)))}
-                aria-label="Tempo BPM"
-              />
+              <BpmInput value={bpm} onChange={onChangeBpm} ariaLabel="Tempo BPM" />
             </label>
 
             <label className={styles.inlineSelect} title="Measure time signature">
@@ -586,6 +619,25 @@ export function TabBuilderToolbar({
               </span>
             </button>
           </div>
+
+          {matchEnabled && (
+            <div className={styles.matchStatusGroup} role="status" aria-live="polite">
+              {matchDriverLabel && (
+                <span className={`${styles.matchPill} mono-tabular`}>{matchDriverLabel}</span>
+              )}
+              <span
+                className={`${styles.matchPill} ${matchNoteLabel ? styles.matchPillNote : ''} mono-tabular`}
+              >
+                {matchNoteLabel ? `Note: ${matchNoteLabel}` : 'Listening…'}
+              </span>
+              <span
+                className={`${styles.matchPill} ${matchTotalCount > 0 && matchAccuracyPct >= 80 ? styles.matchPillSuccess : styles.matchPillAccent} mono-tabular`}
+              >
+                {loopEnabled ? `Pass ${matchLoopPass} · ` : ''}
+                {matchAccuracyPct}% ({matchHitCount}/{matchTotalCount})
+              </span>
+            </div>
+          )}
 
           {invalidBarCount > 0 && (
             <button

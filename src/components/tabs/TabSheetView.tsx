@@ -1,8 +1,10 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import type { TabBar, TabColumn } from '../../domain/tabModel';
 import {
+  computeBarColumnGeometry,
   DEFAULT_SHEET_WIDTH_PX,
   packBarsIntoFixedSystems,
+  resolveColumnIndexFromRatio,
   type PackedTabSystem,
 } from '../../domain/tabSheetLayout';
 import {
@@ -47,6 +49,7 @@ interface TabSheetViewProps {
 interface CachedMeasureBox {
   barIndex: number;
   stepsPerBar: number;
+  normalizedEdges: readonly number[];
   left: number;
   right: number;
   top: number;
@@ -82,7 +85,10 @@ function resolvePosFromBoxes(
   if (!bestBox) return null;
   const width = Math.max(1, bestBox.right - bestBox.left);
   const ratio = Math.max(0, Math.min(0.9999, (docX - bestBox.left) / width));
-  const step = Math.floor(ratio * bestBox.stepsPerBar);
+  const step =
+    bestBox.normalizedEdges.length > 0
+      ? resolveColumnIndexFromRatio(bestBox.normalizedEdges, ratio)
+      : Math.floor(ratio * bestBox.stepsPerBar);
   return { bar: bestBox.barIndex, step };
 }
 
@@ -164,8 +170,11 @@ const TabMeasureView = memo(function TabMeasureView({
     return spans;
   }, [bar.columns]);
   const colGridStyle = useMemo(
-    () => ({ gridTemplateColumns: `repeat(${bar.columns.length}, minmax(0, 1fr))` }),
-    [bar.columns.length],
+    () => ({
+      gridTemplateColumns: computeBarColumnGeometry(bar.columns, Math.max(40, barWidthPx - SHEET_STAFF_PADDING_X_PX * 2))
+        .gridTemplateColumns,
+    }),
+    [bar.columns, barWidthPx],
   );
 
   return (
@@ -588,6 +597,10 @@ export const TabSheetView = memo(function TabSheetView({
     }
     const scrollX = window.scrollX;
     const scrollY = window.scrollY;
+    const barByIndex = new Map<number, TabBar>();
+    for (let i = 0; i < bars.length; i += 1) {
+      barByIndex.set(bars[i]!.index, bars[i]!);
+    }
     const nodes = root.querySelectorAll<HTMLElement>('[data-measure-bar]');
     const boxes: CachedMeasureBox[] = [];
     for (let i = 0; i < nodes.length; i++) {
@@ -596,9 +609,14 @@ export const TabSheetView = memo(function TabSheetView({
       if (rect.width <= 0 || rect.height <= 0) continue;
       const barIndex = Number(el.dataset.measureBar);
       const stepsPerBar = Number(el.dataset.measureSteps) || 8;
+      const barObj = barByIndex.get(barIndex);
+      const normalizedEdges = barObj
+        ? computeBarColumnGeometry(barObj.columns, rect.width).normalizedEdges
+        : [];
       boxes.push({
         barIndex,
         stepsPerBar,
+        normalizedEdges,
         left: rect.left + scrollX,
         right: rect.right + scrollX,
         top: rect.top + scrollY,
@@ -606,7 +624,7 @@ export const TabSheetView = memo(function TabSheetView({
       });
     }
     cachedBoxesRef.current = boxes;
-  }, []);
+  }, [bars]);
 
   useEffect(() => {
     if (!isPointerTracking) return;

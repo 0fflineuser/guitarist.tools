@@ -1,8 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import type { TabBar } from './tabModel';
+import type { TabBar, TabNote } from './tabModel';
 import {
-  computeUniformMeasureWidthPx,
+  COMPACT_CLEF_WIDTH_PX,
+  computeBarColumnGeometry,
+  computeCompactMeasureWidthPx,
   packBarsIntoFixedSystems,
+  resolveColumnIndexFromRatio,
 } from './tabSheetLayout';
 
 function makeBar(
@@ -10,6 +13,7 @@ function makeBar(
   stepsPerBar: number,
   noteSteps: readonly number[],
   fret = 5,
+  extra?: Partial<TabNote>,
 ): TabBar {
   return {
     index,
@@ -20,54 +24,64 @@ function makeBar(
       barIndex: index,
       stepInBar,
       notes: noteSteps.includes(stepInBar)
-        ? [{ stringIndex: 4, fret, midiNote: 45 + fret, durationSteps: 1 }]
+        ? [{ stringIndex: 4, fret, midiNote: 45 + fret, durationSteps: 1, ...extra }]
         : [],
     })),
   };
 }
 
 describe('tabSheetLayout', () => {
-  it('gives every measure in a sheet the exact same fixed width regardless of bar density', () => {
-    const mixedBars = [
-      makeBar(0, 16, [0, 2, 3, 4, 8, 9, 12]),
-      makeBar(1, 16, []),
-      makeBar(2, 8, [0, 4]),
-      makeBar(3, 16, [0, 1, 2, 3, 4, 5, 6, 7]),
-    ];
-
-    const systems = packBarsIntoFixedSystems(mixedBars, 1000);
-    const allWidths = systems.flatMap((sys) => sys.barWidths);
-
-    expect(new Set(allWidths).size).toBe(1);
-    expect(allWidths[0]).toBe(computeUniformMeasureWidthPx(mixedBars));
-    expect(systems[0]!.gridTemplateColumns).not.toContain('fr');
-  });
-
-  it('uses tighter uniform width for 8th-note sheets than 16th-note sheets', () => {
-    const eighthBars = [makeBar(0, 8, [0, 1, 2, 3, 4, 5, 6, 7])];
-    const sixteenthBars = [
-      makeBar(0, 16, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15], 14),
-    ];
-
-    const wEighth = computeUniformMeasureWidthPx(eighthBars);
-    const wSixteenth = computeUniformMeasureWidthPx(sixteenthBars);
-
-    expect(wEighth).toBeLessThan(wSixteenth);
-    expect(wEighth).toBeLessThanOrEqual(170);
-    expect(wSixteenth).toBeLessThanOrEqual(260);
-  });
-
-  it('packs more identical fixed-size bars onto wider rows without stretching individual bars', () => {
-    const bars = Array.from({ length: 12 }, (_, i) =>
-      makeBar(i, 8, [0, 1, 2, 3, 4, 5, 6, 7]),
+  it('keeps sparse measures compact instead of inflating every bar to a distant dense bar', () => {
+    const sparseSixteenth = makeBar(0, 16, [0, 2, 3, 4, 5], 12);
+    const emptyBar = makeBar(1, 16, []);
+    const denseThirtySecond = makeBar(
+      2,
+      32,
+      Array.from({ length: 32 }, (_, i) => i),
+      15,
     );
 
-    const narrow = packBarsIntoFixedSystems(bars, 640);
-    const wide = packBarsIntoFixedSystems(bars, 1100);
+    const wSparse = computeCompactMeasureWidthPx(sparseSixteenth);
+    const wEmpty = computeCompactMeasureWidthPx(emptyBar);
+    const wDense = computeCompactMeasureWidthPx(denseThirtySecond);
+
+    expect(wEmpty).toBeLessThan(wSparse);
+    expect(wSparse).toBeLessThan(200);
+    expect(wSparse).toBeLessThan(wDense * 0.6);
+  });
+
+  it('allocates wider proportional columns to double-digit and tied frets than empty sustain steps', () => {
+    const bar = makeBar(0, 16, [0, 2, 3], 12);
+    bar.columns[3]!.notes[0]!.tied = true;
+
+    const geom = computeBarColumnGeometry(bar.columns, 200);
+
+    expect(geom.widths[3]!).toBeGreaterThan(geom.widths[0]!);
+    expect(geom.widths[0]!).toBeGreaterThan(geom.widths[1]! * 2);
+    expect(resolveColumnIndexFromRatio(geom.normalizedEdges, 0)).toBe(0);
+    expect(resolveColumnIndexFromRatio(geom.normalizedEdges, 0.999)).toBe(15);
+  });
+
+  it('packs more measures per line and expands full rows edge-to-edge as the container widens', () => {
+    const bars = Array.from({ length: 14 }, (_, i) => makeBar(i, 16, [0, 2, 3, 4, 5], 12));
+
+    const narrow = packBarsIntoFixedSystems(bars, 700);
+    const wide = packBarsIntoFixedSystems(bars, 1400);
 
     expect(wide[0]!.bars.length).toBeGreaterThan(narrow[0]!.bars.length);
     expect(wide[0]!.bars.length).toBeGreaterThanOrEqual(6);
-    expect(wide[0]!.barWidths[0]).toBe(narrow[0]!.barWidths[0]);
+
+    const wideRowSum = wide[0]!.barWidths.reduce((acc, w) => acc + w, 0);
+    expect(wideRowSum + COMPACT_CLEF_WIDTH_PX).toBe(1400);
     expect(wide[0]!.gridTemplateColumns).not.toContain('fr');
+  });
+
+  it('does not over-stretch a short final row across a wide viewport', () => {
+    const bars = [makeBar(0, 8, [0, 2, 4, 6]), makeBar(1, 8, [0, 4])];
+    const systems = packBarsIntoFixedSystems(bars, 1400);
+
+    expect(systems).toHaveLength(1);
+    const totalUsed = systems[0]!.barWidths.reduce((acc, w) => acc + w, 0);
+    expect(totalUsed).toBeLessThan(400);
   });
 });

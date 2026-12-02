@@ -1,4 +1,5 @@
 import type { TabBar, TabColumn, TabNote } from './tabModel';
+import { computeBarColumnGeometry } from './tabSheetLayout';
 
 export interface BendGraphic {
   readonly key: string;
@@ -197,9 +198,11 @@ export function computeBarArticulationGeometry(
 ): BarArticulationGeometry {
   const safeZoom = Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
   const steps = Math.max(1, bar.columns.length);
-  const stepW = staffInnerWidthPx / steps;
+  const colGeom = computeBarColumnGeometry(bar.columns, staffInnerWidthPx);
+  const avgStepW = staffInnerWidthPx / steps;
 
-  const colCenterX = (step: number) => (step + 0.5) * stepW;
+  const colCenterX = (step: number) => colGeom.centers[step] ?? (step + 0.5) * avgStepW;
+  const colWidthAt = (step: number) => colGeom.widths[step] ?? avgStepW;
   const stringCenterY = (stringIndex: number) => (stringIndex + 0.5) * rowHeightPx;
 
   const bends: BendGraphic[] = [];
@@ -225,9 +228,10 @@ export function computeBarArticulationGeometry(
         );
       // When the very next step is occupied (e.g. Run to the Hills 12/15 -> (12)/(15)),
       // either tighten the bend shaft into the inter-column gap or sweep past the tied ghost.
+      const stepW = colWidthAt(step);
       const startX = colCenterX(step) + widestHalf + 1.2 * safeZoom;
       const sweepX = nextColHasTied
-        ? Math.max(stepW * 1.15, 20 * safeZoom)
+        ? Math.max(colCenterX(step + 1) - startX + 3 * safeZoom, 18 * safeZoom)
         : nextColHasNotes
           ? Math.max(5.5 * safeZoom, Math.min(stepW * 0.45, 9 * safeZoom))
           : Math.max(10 * safeZoom, Math.min(stepW * 0.82, 16 * safeZoom));
@@ -259,7 +263,10 @@ export function computeBarArticulationGeometry(
       if (style === 'bend-release' || style === 'pre-bend') {
         const relStartX = style === 'pre-bend' ? startX : effectiveTipX + 1.5 * safeZoom;
         const relStartY = style === 'pre-bend' ? tipY + 2 * safeZoom : tipY + 1.5 * safeZoom;
-        const relEndX = Math.min(staffInnerWidthPx - 3.5 * safeZoom, relStartX + Math.max(10 * safeZoom, stepW * 0.72));
+        const relEndX = Math.min(
+          staffInnerWidthPx - 3.5 * safeZoom,
+          relStartX + Math.max(10 * safeZoom, colWidthAt(step) * 0.72),
+        );
         const relEndY = stringCenterY(bendNotes[0]!.stringIndex) - 2 * safeZoom;
         releaseCurve = `M ${relStartX.toFixed(1)} ${relStartY.toFixed(1)} C ${relEndX.toFixed(1)} ${relStartY.toFixed(1)}, ${relEndX.toFixed(1)} ${(relStartY + (relEndY - relStartY) * 0.5).toFixed(1)}, ${relEndX.toFixed(1)} ${(relEndY - 3 * safeZoom).toFixed(1)}`;
         releaseArrowPath = `M ${relEndX.toFixed(1)} ${(relEndY + 2.5 * safeZoom).toFixed(1)} L ${(relEndX - 3 * safeZoom).toFixed(1)} ${(relEndY - 3.2 * safeZoom).toFixed(1)} L ${(relEndX + 3 * safeZoom).toFixed(1)} ${(relEndY - 3.2 * safeZoom).toFixed(1)} Z`;
@@ -278,13 +285,17 @@ export function computeBarArticulationGeometry(
       });
     }
 
-    // Pinch harmonic tag (`P.H.`) in headroom above note
+    // Pinch harmonic tag (`P.H.`) in headroom above note (lifted if H/P or vibrato occupies -8.5)
     if (col.notes.some((n) => n.harmonic === 'pinch')) {
+      const hasHeadroomConflict =
+        col.notes.some((n) => n.technique === 'h' || n.technique === 'p' || n.technique === 'v') ||
+        (step > 0 &&
+          bar.columns[step - 1]!.notes.some((n) => n.technique === 'h' || n.technique === 'p'));
       harmonics.push({
         key: `ph-${col.id}`,
         label: 'P.H.',
         x: Math.max(10 * safeZoom, Math.min(staffInnerWidthPx - 10 * safeZoom, colCenterX(step))),
-        y: -8.5 * safeZoom,
+        y: (hasHeadroomConflict ? -18 : -8.5) * safeZoom,
       });
     }
 
@@ -297,8 +308,9 @@ export function computeBarArticulationGeometry(
         bar.columns[step - 1]!.notes.some((n) => n.technique === 'h' || n.technique === 'p');
       const xStart = prevColHasLegato
         ? colCenterX(step) + 1.5 * safeZoom
-        : Math.max(2, colCenterX(step) - stepW * 0.25);
-      const naturalEnd = xStart + stepW * durSteps * 0.92;
+        : Math.max(2, colCenterX(step) - colWidthAt(step) * 0.25);
+      const lastDurStep = Math.min(steps - 1, step + durSteps - 1);
+      const naturalEnd = colCenterX(lastDurStep) + colWidthAt(lastDurStep) * 0.42;
       const minEnd = xStart + 26 * safeZoom;
       const xEnd = Math.min(staffInnerWidthPx - 2, Math.max(naturalEnd, minEnd));
       const clampedStart = Math.max(2, Math.min(xStart, xEnd - 16 * safeZoom));
@@ -317,7 +329,7 @@ export function computeBarArticulationGeometry(
         ? target.crossBar
           ? staffInnerWidthPx - 1
           : colCenterX(target.step) - 1.5 * safeZoom
-        : Math.min(staffInnerWidthPx - 2, x1 + stepW * 0.85);
+        : Math.min(staffInnerWidthPx - 2, x1 + colWidthAt(step) * 0.85);
       const yBase = stringCenterY(note.stringIndex) - 5.2 * safeZoom;
       const midX = (x1 + x2) / 2;
       const lift = Math.min(9.5 * safeZoom, Math.max(5.5 * safeZoom, (x2 - x1) * 0.26));

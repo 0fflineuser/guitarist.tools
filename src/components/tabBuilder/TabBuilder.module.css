@@ -123,6 +123,53 @@
     cursor: not-allowed;
   }
 
+  .tbBtnMatchActive {
+    background: color-mix(in oklab, var(--status-success) 15%, var(--surface-elevated));
+    border-color: color-mix(in oklab, var(--status-success) 52%, var(--border-subtle));
+    color: var(--status-success);
+  }
+
+  .matchStatusGroup {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.25rem;
+  }
+
+  .matchPill {
+    display: inline-flex;
+    align-items: center;
+    min-block-size: 1.75rem;
+    padding: 0.14rem 0.5rem;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-subtle);
+    background: var(--surface-sunken);
+    color: var(--text-secondary);
+    font-size: var(--text-xs);
+    font-weight: var(--weight-medium);
+    white-space: nowrap;
+  }
+
+  .matchPillNote {
+    background: color-mix(in oklab, var(--status-info) 14%, var(--surface-elevated));
+    border-color: color-mix(in oklab, var(--status-info) 45%, var(--border-subtle));
+    color: var(--status-info);
+  }
+
+  .matchPillSuccess {
+    background: color-mix(in oklab, var(--status-success) 15%, var(--surface-elevated));
+    border-color: color-mix(in oklab, var(--status-success) 48%, var(--border-subtle));
+    color: var(--status-success);
+    font-weight: var(--weight-semibold);
+  }
+
+  .matchPillAccent {
+    background: var(--accent-soft);
+    border-color: color-mix(in oklab, var(--accent-primary) 45%, var(--border-subtle));
+    color: var(--accent-primary);
+    font-weight: var(--weight-semibold);
+  }
+
   .tbBtnPrimary {
     min-inline-size: 4.9rem;
     background: var(--btn-primary-bg);
@@ -522,6 +569,8 @@
     display: flex;
     align-items: flex-end;
     gap: 0.18rem;
+    min-inline-size: 0;
+    overflow: hidden;
     block-size: 1.05rem;
     padding-inline: 0.12rem;
     padding-block-end: 0.06rem;
@@ -554,6 +603,8 @@
 
   .measureSectionBtn {
     min-block-size: auto;
+    min-inline-size: 0;
+    max-inline-size: 100%;
     padding: 0.08rem 0.36rem;
     border-radius: 3px;
     background: color-mix(in oklab, var(--accent-primary) 13%, transparent);
@@ -561,7 +612,9 @@
     font-weight: var(--weight-semibold);
     color: var(--accent-primary);
     white-space: nowrap;
-    flex-shrink: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    flex-shrink: 1;
   }
 
   @media (hover: hover) {
@@ -868,6 +921,14 @@
     box-shadow: inset 2px 0 0 var(--accent-primary);
   }
 
+  .colHit {
+    background: color-mix(in oklab, var(--status-success) 16%, transparent);
+  }
+
+  .colMiss {
+    background: color-mix(in oklab, var(--status-danger) 15%, transparent);
+  }
+
   .stringRow {
     box-sizing: border-box;
     flex-shrink: 0;
@@ -929,6 +990,15 @@
   .cellPlaying .fretGlyph {
     background: var(--accent-primary);
     color: var(--accent-contrast);
+  }
+
+  .cellHit .fretGlyph {
+    background: var(--status-success);
+    color: var(--accent-contrast);
+  }
+
+  .cellMiss .fretGlyph {
+    color: var(--status-danger);
   }
 
   .fretGlyph {

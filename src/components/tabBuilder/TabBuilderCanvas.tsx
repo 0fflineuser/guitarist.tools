@@ -15,10 +15,13 @@ import {
   type GuitarTuningConfig,
 } from '../../domain/tuning';
 import type { TabBar } from '../../domain/tabModel';
+import type { NoteMatchStatus } from '../../domain/tabMatcher';
 import type { BarValidationResult } from '../../domain/tabValidation';
 import {
+  computeBarColumnGeometry,
   DEFAULT_SHEET_WIDTH_PX,
   packBarsIntoFixedSystems,
+  resolveColumnIndexFromRatio,
 } from '../../domain/tabSheetLayout';
 import {
   isStepInSelection,
@@ -40,6 +43,7 @@ const EDITOR_STAFF_PADDING_X_PX = 2; // matches padding-inline: 0.12rem
 interface CachedBarBox {
   barIndex: number;
   stepsPerBar: number;
+  normalizedEdges: readonly number[];
   left: number;
   right: number;
   top: number;
@@ -75,9 +79,13 @@ function resolveStepFromBoxes(
   if (!best) return null;
   const width = Math.max(1, best.right - best.left);
   const ratio = Math.max(0, Math.min(0.9999, (clientX - best.left) / width));
+  const stepInBar =
+    best.normalizedEdges.length > 0
+      ? resolveColumnIndexFromRatio(best.normalizedEdges, ratio)
+      : Math.floor(ratio * best.stepsPerBar);
   return {
     barIndex: best.barIndex,
-    stepInBar: Math.floor(ratio * best.stepsPerBar),
+    stepInBar,
   };
 }
 
@@ -188,19 +196,19 @@ function InlineBarTempoInput({
   return (
     <input
       ref={inputRef}
-      type="number"
-      min={30}
-      max={280}
+      type="text"
+      inputMode="numeric"
+      enterKeyHint="done"
       className={`${styles.inlineTempoInput} mono-tabular`}
       value={draft}
       placeholder="BPM"
       aria-label={`Bar ${barNumber} tempo BPM`}
-      onChange={(e) => setDraft(e.target.value)}
+      onChange={(e) => setDraft(e.target.value.replace(/[^0-9]/g, ''))}
       onPointerDown={(e) => e.stopPropagation()}
       onClick={(e) => e.stopPropagation()}
       onKeyDown={(e) => {
         e.stopPropagation();
-        if (e.key === 'Enter') {
+        if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
           e.preventDefault();
           commitDraft();
         } else if (e.key === 'Escape') {
@@ -226,6 +234,7 @@ interface TabBuilderCanvasProps {
   cursor: TabCursor;
   selection: TabSelectionRange | null;
   playCursor: { bar: number; step: number } | null;
+  matchMap?: Readonly<Record<string, NoteMatchStatus>>;
   barValidations: readonly BarValidationResult[];
   editingLabelBarIndex: number | null;
   editingTempoBarIndex: number | null;
@@ -254,6 +263,7 @@ export function TabBuilderCanvas({
   cursor,
   selection,
   playCursor,
+  matchMap,
   barValidations,
   editingLabelBarIndex,
   editingTempoBarIndex,
@@ -274,17 +284,17 @@ export function TabBuilderCanvas({
   const [isDragging, setIsDragging] = useState(false);
   const [containerWidthPx, setContainerWidthPx] = useState<number>(DEFAULT_SHEET_WIDTH_PX);
 
-  // Measure available canvas width so wider screens pack more fixed-size bars per line without stretching notes
+  // Measure available canvas content width so wider windows expand & pack more bars per line
   useEffect(() => {
     const el = surfaceRef.current;
     if (!el) return;
-    const updateWidth = (rawWidth: number) => {
-      const inner = Math.floor(rawWidth - CANVAS_HORIZONTAL_PADDING_PX);
+    const updateWidth = (contentWidth: number) => {
+      const inner = Math.floor(contentWidth);
       if (inner > 0) {
         setContainerWidthPx((prev) => (Math.abs(prev - inner) >= 4 ? inner : prev));
       }
     };
-    updateWidth(el.clientWidth);
+    updateWidth(el.clientWidth - CANVAS_HORIZONTAL_PADDING_PX);
     if (typeof ResizeObserver === 'undefined') return;
     const observer = new ResizeObserver((entries) => {
       const entry = entries[0];
@@ -306,9 +316,11 @@ export function TabBuilderCanvas({
     pendingY: number;
   } | null>(null);
 
+  const barsRef = useRef(bars);
   const onSelectCellRef = useRef(onSelectCell);
   const onSelectionChangeRef = useRef(onSelectionChange);
   useEffect(() => {
+    barsRef.current = bars;
     onSelectCellRef.current = onSelectCell;
     onSelectionChangeRef.current = onSelectionChange;
   });
@@ -332,15 +344,24 @@ export function TabBuilderCanvas({
 
       // Snapshot all measure staff bounding boxes ONCE at drag start (zero layout reads during move)
       const boxes: CachedBarBox[] = [];
+      const barByIndex = new Map<number, TabBar>();
+      for (const b of barsRef.current) {
+        barByIndex.set(b.index, b);
+      }
       const staffEls = surfaceRef.current?.querySelectorAll<HTMLElement>('[data-bar-staff]');
       staffEls?.forEach((el) => {
         const barIndex = Number(el.dataset.barIdx);
         const stepsPerBar = Number(el.dataset.steps);
         const rect = el.getBoundingClientRect();
         if (Number.isFinite(barIndex) && Number.isFinite(stepsPerBar) && rect.width > 0) {
+          const barObj = barByIndex.get(barIndex);
+          const normalizedEdges = barObj
+            ? computeBarColumnGeometry(barObj.columns, rect.width).normalizedEdges
+            : [];
           boxes.push({
             barIndex,
             stepsPerBar,
+            normalizedEdges,
             left: rect.left,
             right: rect.right,
             top: rect.top,
@@ -538,7 +559,10 @@ export function TabBuilderCanvas({
                 const validation = barValidations[globalPos];
                 const isInvalidBar = validation ? !validation.isValid : false;
                 const barWidthPx = sys.barWidths[barPosInSys] ?? 160;
-                const colGrid = { gridTemplateColumns: `repeat(${bar.stepsPerBar}, minmax(0, 1fr))` };
+                const staffInnerW = Math.max(40, barWidthPx - EDITOR_STAFF_PADDING_X_PX * 2);
+                const colGrid = {
+                  gridTemplateColumns: computeBarColumnGeometry(bar.columns, staffInnerW).gridTemplateColumns,
+                };
                 const beatSteps = Math.max(1, Math.round(bar.stepsPerBar / (bar.beats ?? 4)));
 
                 const pmSpans: Array<{ start: number; end: number }> = [];
@@ -683,13 +707,14 @@ export function TabBuilderCanvas({
                         stringCount={tuning.stringCount}
                         className={styles.articulationOverlaySvg}
                       />
-                      {/* Beat guide, drag selection range & playhead lane overlay */}
+                      {/* Beat guide, drag selection range, live match & playhead lane overlay */}
                       <div className={styles.colOverlayGrid} style={colGrid} aria-hidden="true">
                         {bar.columns.map((col) => {
                           const isPlayingCol =
                             playCursor?.bar === bar.index && playCursor?.step === col.stepInBar;
                           const isBeatStart = col.stepInBar > 0 && col.stepInBar % beatSteps === 0;
                           const isInRange = isStepInSelection(bar.index, col.stepInBar, selection);
+                          const matchStatus = matchMap?.[col.id];
                           return (
                             <div
                               key={col.id}
@@ -698,6 +723,8 @@ export function TabBuilderCanvas({
                                 isBeatStart ? styles.colBeatGuide : '',
                                 isInRange ? styles.colSelected : '',
                                 isPlayingCol ? styles.colPlaying : '',
+                                matchStatus === 'hit' ? styles.colHit : '',
+                                matchStatus === 'miss' ? styles.colMiss : '',
                               ]
                                 .filter(Boolean)
                                 .join(' ')}
@@ -721,6 +748,7 @@ export function TabBuilderCanvas({
                                 playCursor?.bar === bar.index &&
                                 playCursor?.step === col.stepInBar &&
                                 Boolean(note);
+                              const matchStatus = note ? matchMap?.[col.id] : undefined;
 
                               return (
                                 <button
@@ -734,6 +762,8 @@ export function TabBuilderCanvas({
                                     note ? styles.cellHasNote : '',
                                     note?.tied ? styles.cellTied : '',
                                     isPlayingNote ? styles.cellPlaying : '',
+                                    matchStatus === 'hit' ? styles.cellHit : '',
+                                    matchStatus === 'miss' ? styles.cellMiss : '',
                                   ]
                                     .filter(Boolean)
                                     .join(' ')}

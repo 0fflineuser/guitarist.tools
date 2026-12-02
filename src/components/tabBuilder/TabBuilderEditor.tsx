@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { getEffectiveBpmAtBar, type BendStyle, type HarmonicKind, type TabBar } from '../../domain/tabModel';
+import { TabMatchSession, type NoteMatchStatus } from '../../domain/tabMatcher';
 import { validateTabBars } from '../../domain/tabValidation';
 import { DEFAULT_GUITAR_TUNING_CONFIG, type GuitarTuningConfig } from '../../domain/tuning';
 import {
@@ -55,6 +56,7 @@ import {
   type TabLoopRange,
   type TabMetronomeConfig,
 } from '../../audio/guitarSynth';
+import { getRuntimeCapabilities } from '../../audio/runtimeCapabilities';
 import { useLivePitch } from '../../state/useLivePitch';
 import { usePractice } from '../../state/store';
 import { showAppToast } from '../ui/AppToast';
@@ -93,6 +95,7 @@ export function TabBuilderEditor({
   onChangeBpm,
 }: TabBuilderEditorProps) {
   const { data, setPedalboard, setCountInEnabled } = usePractice();
+  const { inputShortLabel } = getRuntimeCapabilities();
   const canvasId = useId();
   const engineRef = useRef<TabPlaybackEngine | null>(null);
 
@@ -108,6 +111,21 @@ export function TabBuilderEditor({
   const [volume, setVolume] = useState<number>(0.82);
   const [autoAdvance, setAutoAdvance] = useState<boolean>(false);
   const [guitarInputEnabled, setGuitarInputEnabled] = useState<boolean>(false);
+  const [matchEnabled, setMatchEnabled] = useState<boolean>(false);
+  const [matchMap, setMatchMap] = useState<Record<string, NoteMatchStatus>>({});
+  const [loopPass, setLoopPass] = useState<number>(1);
+  const matchSessionRef = useRef(new TabMatchSession());
+  const matchEnabledRef = useRef(false);
+  const recentMatchMidiRef = useRef<{ midi: number; atMs: number } | null>(null);
+  useEffect(() => {
+    matchEnabledRef.current = matchEnabled;
+  }, [matchEnabled]);
+
+  const resetMatchingState = useCallback(() => {
+    matchSessionRef.current.reset();
+    setMatchMap({});
+    setLoopPass(1);
+  }, []);
   const [noteClipboard, setNoteClipboard] = useState<TabNoteClipboard | null>(null);
   const [isPlaying, setIsPlaying] = useState(false);
   const [loopEnabled, setLoopEnabled] = useState(true);
@@ -216,7 +234,20 @@ export function TabBuilderEditor({
 
   useEffect(() => {
     const engine = new TabPlaybackEngine();
-    engine.onCursor = (bar, step) => setPlayCursor({ bar, step });
+    engine.onColumnScheduled = (column, expectedOutputAtMs, iteration) => {
+      if (!matchEnabledRef.current || column.notes.length === 0) return;
+      matchSessionRef.current.scheduleTarget(column.id, expectedOutputAtMs, column.notes, iteration);
+    };
+    engine.onCursor = (bar, step, _column, iteration) => {
+      setPlayCursor({ bar, step });
+      if (matchEnabledRef.current) {
+        const res = matchSessionRef.current.advanceCursor(iteration, performance.now());
+        if (res.changed) {
+          setMatchMap(res.visibleMap);
+          setLoopPass(res.passNumber);
+        }
+      }
+    };
     engine.onCountInBeat = (beat, total) => {
       setCountInStatus(beat !== null ? { beat, total } : null);
     };
@@ -265,10 +296,11 @@ export function TabBuilderEditor({
     if (!engine || !isPlaying || !loopEnabled || !activeLoopRange) return;
     engine.setLoop(true, activeLoopRange);
     if (playCursor && !isPosInLoopRange(playCursor, activeLoopRange)) {
+      resetMatchingState();
       const loopStart = { bar: activeLoopRange.startBar, step: activeLoopRange.startStep };
       engine.start(loopStart);
     }
-  }, [activeLoopRange, isPlaying, loopEnabled, playCursor]);
+  }, [activeLoopRange, isPlaying, loopEnabled, playCursor, resetMatchingState]);
 
   const commitBars = useCallback(
     (nextBars: TabBar[], announcement?: string) => {
@@ -306,6 +338,7 @@ export function TabBuilderEditor({
       setIsPlaying(false);
       setCountInStatus(null);
     } else {
+      resetMatchingState();
       const resumePos = playCursor ?? { bar: safeCursor.barIndex, step: safeCursor.stepInBar };
       const startPos = resolvePlayStartPos(
         safeSelection ? { bar: safeSelection.startBar, step: safeSelection.startStep } : resumePos,
@@ -317,15 +350,25 @@ export function TabBuilderEditor({
       engine.start(startPos);
       setIsPlaying(true);
     }
-  }, [activeLoopRange, isPlaying, loopEnabled, playCursor, safeCursor.barIndex, safeCursor.stepInBar, safeSelection]);
+  }, [
+    activeLoopRange,
+    isPlaying,
+    loopEnabled,
+    playCursor,
+    resetMatchingState,
+    safeCursor.barIndex,
+    safeCursor.stepInBar,
+    safeSelection,
+  ]);
 
   const handleStop = useCallback(() => {
     engineRef.current?.stop();
     setIsPlaying(false);
     setPlayCursor(null);
     setCountInStatus(null);
+    resetMatchingState();
     setCursor((prev) => ({ ...prev, barIndex: 0, stepInBar: 0 }));
-  }, []);
+  }, [resetMatchingState]);
 
   const handleDuplicateBarAt = useCallback(
     (barIndex: number) => {
@@ -484,7 +527,7 @@ export function TabBuilderEditor({
     [activeDuration, autoAdvance, bars, commitBars, safeCursor, tuning],
   );
 
-  // Live guitar-to-tab step entry via real-time pitch & pick-onset detection
+  // Live guitar input: routes either to play-along note matching OR step-entry tab authoring
   const lastPitchRef = useRef<{ midi: number; atMs: number } | null>(null);
   const lastStampedAtRef = useRef(0);
   const latestEditorRef = useRef({ bars, safeCursor, activeDuration, tuning, commitBars });
@@ -492,11 +535,28 @@ export function TabBuilderEditor({
     latestEditorRef.current = { bars, safeCursor, activeDuration, tuning, commitBars };
   });
 
-  const livePitch = useLivePitch(guitarInputEnabled, {
+  const livePitch = useLivePitch(guitarInputEnabled || matchEnabled, {
     onPitchSample: (midiNote, compensatedAtMs) => {
+      if (matchEnabledRef.current) {
+        recentMatchMidiRef.current = { midi: midiNote, atMs: compensatedAtMs };
+        const res = matchSessionRef.current.recordPitch(midiNote, compensatedAtMs);
+        if (res.changed) {
+          setMatchMap(res.visibleMap);
+        }
+        return;
+      }
       lastPitchRef.current = { midi: midiNote, atMs: compensatedAtMs };
     },
     onPickOnset: (compensatedAtMs) => {
+      if (matchEnabledRef.current) {
+        const recent = recentMatchMidiRef.current;
+        const validRecentMidi = recent && compensatedAtMs - recent.atMs < 260 ? recent.midi : null;
+        const res = matchSessionRef.current.recordOnset(compensatedAtMs, validRecentMidi);
+        if (res.changed) {
+          setMatchMap(res.visibleMap);
+        }
+        return;
+      }
       if (compensatedAtMs - lastStampedAtRef.current < 240) return;
       const sample = lastPitchRef.current;
       if (!sample || compensatedAtMs - sample.atMs > 280) return;
@@ -517,6 +577,26 @@ export function TabBuilderEditor({
       setCursor(advanceCursorSteps(nextBars, targetCursor, delta));
     },
   });
+
+  const handleToggleMatch = useCallback(() => {
+    setMatchEnabled((prev) => {
+      const next = !prev;
+      if (next) setGuitarInputEnabled(false);
+      return next;
+    });
+    resetMatchingState();
+  }, [resetMatchingState]);
+
+  const handleToggleGuitarInput = useCallback(() => {
+    setGuitarInputEnabled((prev) => {
+      const next = !prev;
+      if (next) {
+        setMatchEnabled(false);
+        resetMatchingState();
+      }
+      return next;
+    });
+  }, [resetMatchingState]);
 
   const handleSelectDuration = useCallback(
     (dur: NoteDurationId) => {
@@ -958,6 +1038,12 @@ export function TabBuilderEditor({
     ],
   );
 
+  const matchEntries = Object.values(matchMap);
+  const matchHitCount = matchEntries.filter((v) => v === 'hit').length;
+  const matchTotalCount = matchEntries.length;
+  const matchAccuracyPct =
+    matchTotalCount > 0 ? Math.round((matchHitCount / matchTotalCount) * 100) : 0;
+
   return (
     <div className={styles.editor}>
       <TabBuilderToolbar
@@ -980,13 +1066,23 @@ export function TabBuilderEditor({
         selectionSummary={selectionSummary}
         autoAdvance={autoAdvance}
         guitarInputEnabled={guitarInputEnabled}
-        guitarInputNoteLabel={livePitch.noteName}
+        guitarInputNoteLabel={guitarInputEnabled ? livePitch.noteName : null}
+        matchEnabled={matchEnabled}
+        matchConnecting={matchEnabled && livePitch.isConnecting}
+        matchInputLabel={inputShortLabel}
+        matchDriverLabel={matchEnabled ? livePitch.driverLabel : null}
+        matchNoteLabel={matchEnabled ? livePitch.noteName : null}
+        matchHitCount={matchHitCount}
+        matchTotalCount={matchTotalCount}
+        matchAccuracyPct={matchAccuracyPct}
+        matchLoopPass={loopPass}
         canUndo={undoStack.length > 0}
         canRedo={redoStack.length > 0}
         canvasId={canvasId}
         onTogglePlay={handleTogglePlay}
         onStop={handleStop}
         onToggleLoop={() => setLoopEnabled((v) => !v)}
+        onToggleMatch={handleToggleMatch}
         onChangeMetronome={handleMetronomeChange}
         onChangeBpm={handleChangeToolbarBpm}
         onChangeSpeedRatio={setSpeedRatio}
@@ -1008,7 +1104,7 @@ export function TabBuilderEditor({
         onToggleTie={handleToggleTie}
         onClearSelectionOrNote={handleClearSelectionOrNote}
         onToggleAutoAdvance={() => setAutoAdvance((v) => !v)}
-        onToggleGuitarInput={() => setGuitarInputEnabled((v) => !v)}
+        onToggleGuitarInput={handleToggleGuitarInput}
         onDismissSelection={() => {
           setSelection(null);
           shiftAnchorRef.current = null;
@@ -1025,6 +1121,7 @@ export function TabBuilderEditor({
         cursor={safeCursor}
         selection={safeSelection}
         playCursor={playCursor}
+        matchMap={matchEnabled ? matchMap : undefined}
         barValidations={barValidation.byIndex}
         editingLabelBarIndex={editingLabelBarIndex}
         editingTempoBarIndex={editingTempoBarIndex}
