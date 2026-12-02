@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react';
-import { getEffectiveBpmAtBar, type TabBar } from '../../domain/tabModel';
+import { getEffectiveBpmAtBar, type BendStyle, type HarmonicKind, type TabBar } from '../../domain/tabModel';
 import { validateTabBars } from '../../domain/tabValidation';
 import { DEFAULT_GUITAR_TUNING_CONFIG, type GuitarTuningConfig } from '../../domain/tuning';
 import {
@@ -9,6 +9,7 @@ import {
   deleteMeasure,
   duplicateMeasure,
   DURATION_OPTIONS,
+  durationIdToSteps,
   insertMeasureAfter,
   moveCursor,
   normalizeSelectionRange,
@@ -32,6 +33,21 @@ import {
   type TabTechniqueId,
 } from '../../domain/tabBuilder';
 import {
+  advanceCursorSteps,
+  copyStepsToClipboard,
+  findBestTabPositionForMidi,
+  pasteClipboardAtCursor,
+  setBendStyleAtCursor,
+  shiftNoteStringKeepPitch,
+  toggleBarRepeat,
+  toggleDeadNoteAtCursor,
+  toggleDottedNotes,
+  toggleHarmonic,
+  toggleTripletNotes,
+  transposeNotes,
+  type TabNoteClipboard,
+} from '../../domain/tabAuthoringOps';
+import {
   DEFAULT_TAB_METRONOME,
   isPosInLoopRange,
   resolvePlayStartPos,
@@ -39,16 +55,19 @@ import {
   type TabLoopRange,
   type TabMetronomeConfig,
 } from '../../audio/guitarSynth';
+import { useLivePitch } from '../../state/useLivePitch';
 import { usePractice } from '../../state/store';
 import { showAppToast } from '../ui/AppToast';
 import { PedalboardModal } from '../tabs/PedalboardModal';
 import { BarContextMenu, type BarContextMenuState } from './BarContextMenu';
-import { TabBuilderToolbar } from './TabBuilderToolbar';
+import { TabBuilderToolbar, type TabSectionAnchor } from './TabBuilderToolbar';
 import { TabBuilderCanvas } from './TabBuilderCanvas';
 import styles from './TabBuilder.module.css';
 
 export interface TabBuilderEditorProps {
   bars: TabBar[];
+  backingTracks?: Array<{ bars: TabBar[]; volume: number }>;
+  activeTrackMuted?: boolean;
   bpm: number;
   tuning?: GuitarTuningConfig;
   compact?: boolean;
@@ -66,6 +85,8 @@ const DIGIT_BUFFER_MS = 480;
  */
 export function TabBuilderEditor({
   bars,
+  backingTracks,
+  activeTrackMuted = false,
   bpm,
   tuning = DEFAULT_GUITAR_TUNING_CONFIG,
   onChangeBars,
@@ -80,9 +101,14 @@ export function TabBuilderEditor({
   const [editingLabelBarIndex, setEditingLabelBarIndex] = useState<number | null>(null);
   const [editingTempoBarIndex, setEditingTempoBarIndex] = useState<number | null>(null);
   const shiftAnchorRef = useRef<TabStepPos | null>(null);
+  const autoAdvanceTimerRef = useRef<number | null>(null);
 
   const [activeDuration, setActiveDuration] = useState<NoteDurationId>('1/8');
+  const [speedRatio, setSpeedRatio] = useState<number>(1.0);
   const [volume, setVolume] = useState<number>(0.82);
+  const [autoAdvance, setAutoAdvance] = useState<boolean>(false);
+  const [guitarInputEnabled, setGuitarInputEnabled] = useState<boolean>(false);
+  const [noteClipboard, setNoteClipboard] = useState<TabNoteClipboard | null>(null);
   const [isPlaying, setIsPlaying] = useState(false);
   const [loopEnabled, setLoopEnabled] = useState(true);
   const [copiedBar, setCopiedBar] = useState<TabBar | null>(null);
@@ -169,6 +195,25 @@ export function TabBuilderEditor({
 
   const barValidation = useMemo(() => validateTabBars(bars), [bars]);
 
+  const sections = useMemo<TabSectionAnchor[]>(() => {
+    const out: TabSectionAnchor[] = [];
+    for (let i = 0; i < bars.length; i += 1) {
+      const b = bars[i]!;
+      if (b.section && b.section.trim().length > 0) {
+        out.push({ barIndex: b.index, barNumber: b.barNumber ?? i + 1, label: b.section.trim() });
+      }
+    }
+    return out;
+  }, [bars]);
+
+  useEffect(() => {
+    return () => {
+      if (autoAdvanceTimerRef.current !== null) {
+        window.clearTimeout(autoAdvanceTimerRef.current);
+      }
+    };
+  }, []);
+
   useEffect(() => {
     const engine = new TabPlaybackEngine();
     engine.onCursor = (bar, step) => setPlayCursor({ bar, step });
@@ -191,15 +236,28 @@ export function TabBuilderEditor({
   useEffect(() => {
     engineRef.current?.configure({
       bars,
+      backingTracks,
+      activeTrackMuted,
       baseBpm: bpm,
-      speedRatio: 1.0,
+      speedRatio,
       pedalboard: data.pedalboard,
       volume,
       metronome,
       loopEnabled,
       loopRange: activeLoopRange,
     });
-  }, [activeLoopRange, bars, bpm, data.pedalboard, loopEnabled, metronome, volume]);
+  }, [
+    activeLoopRange,
+    activeTrackMuted,
+    backingTracks,
+    bars,
+    bpm,
+    data.pedalboard,
+    loopEnabled,
+    metronome,
+    speedRatio,
+    volume,
+  ]);
 
   // When a loop region is updated while playing, jump cleanly into the loop if playhead is outside it
   useEffect(() => {
@@ -393,18 +451,72 @@ export function TabBuilderEditor({
   );
 
   const applyFret = useCallback(
-    (fret: number) => {
+    (fret: number, waitForSecondDigit = false) => {
       setSelection(null);
       shiftAnchorRef.current = null;
+      if (autoAdvanceTimerRef.current !== null) {
+        window.clearTimeout(autoAdvanceTimerRef.current);
+        autoAdvanceTimerRef.current = null;
+      }
       const next = setFretAtCursor(bars, safeCursor, fret, activeDuration, tuning);
       commitBars(next);
       const placed = next[safeCursor.barIndex]?.columns[safeCursor.stepInBar]?.notes.find(
         (n) => n.stringIndex === safeCursor.stringIndex,
       );
       if (placed) engineRef.current?.previewNote(placed);
+
+      if (autoAdvance) {
+        const curBar = next[safeCursor.barIndex];
+        const stepDelta = curBar ? durationIdToSteps(activeDuration, curBar) : 2;
+        const doAdvance = () => {
+          setCursor((c) => advanceCursorSteps(next, c, stepDelta));
+        };
+        if (waitForSecondDigit) {
+          autoAdvanceTimerRef.current = window.setTimeout(() => {
+            autoAdvanceTimerRef.current = null;
+            doAdvance();
+          }, DIGIT_BUFFER_MS + 20);
+        } else {
+          doAdvance();
+        }
+      }
     },
-    [activeDuration, bars, commitBars, safeCursor, tuning],
+    [activeDuration, autoAdvance, bars, commitBars, safeCursor, tuning],
   );
+
+  // Live guitar-to-tab step entry via real-time pitch & pick-onset detection
+  const lastPitchRef = useRef<{ midi: number; atMs: number } | null>(null);
+  const lastStampedAtRef = useRef(0);
+  const latestEditorRef = useRef({ bars, safeCursor, activeDuration, tuning, commitBars });
+  useEffect(() => {
+    latestEditorRef.current = { bars, safeCursor, activeDuration, tuning, commitBars };
+  });
+
+  const livePitch = useLivePitch(guitarInputEnabled, {
+    onPitchSample: (midiNote, compensatedAtMs) => {
+      lastPitchRef.current = { midi: midiNote, atMs: compensatedAtMs };
+    },
+    onPickOnset: (compensatedAtMs) => {
+      if (compensatedAtMs - lastStampedAtRef.current < 240) return;
+      const sample = lastPitchRef.current;
+      if (!sample || compensatedAtMs - sample.atMs > 280) return;
+      const { bars: curBars, safeCursor: curPos, activeDuration: dur, tuning: tun, commitBars: commit } =
+        latestEditorRef.current;
+      const mapped = findBestTabPositionForMidi(sample.midi, curPos.stringIndex, tun);
+      if (!mapped) return;
+      lastStampedAtRef.current = compensatedAtMs;
+      const targetCursor: TabCursor = {
+        barIndex: curPos.barIndex,
+        stepInBar: curPos.stepInBar,
+        stringIndex: mapped.stringIndex,
+      };
+      const nextBars = setFretAtCursor(curBars, targetCursor, mapped.fret, dur, tun);
+      commit(nextBars, `Stamped fret ${mapped.fret} from guitar input`);
+      const curBar = nextBars[targetCursor.barIndex];
+      const delta = curBar ? durationIdToSteps(dur, curBar) : 2;
+      setCursor(advanceCursorSteps(nextBars, targetCursor, delta));
+    },
+  });
 
   const handleSelectDuration = useCallback(
     (dur: NoteDurationId) => {
@@ -452,6 +564,57 @@ export function TabBuilderEditor({
     },
     [bars, commitBars, safeCursor],
   );
+
+  const handleSetBendStyle = useCallback(
+    (style: BendStyle) => {
+      commitBars(setBendStyleAtCursor(bars, safeCursor, style), `Set bend style ${style}`);
+    },
+    [bars, commitBars, safeCursor],
+  );
+
+  const handleToggleDotted = useCallback(() => {
+    commitBars(toggleDottedNotes(bars, safeCursor, safeSelection), 'Toggled dotted duration');
+  }, [bars, commitBars, safeCursor, safeSelection]);
+
+  const handleToggleTriplet = useCallback(() => {
+    commitBars(toggleTripletNotes(bars, safeCursor, safeSelection), 'Toggled triplet feel');
+  }, [bars, commitBars, safeCursor, safeSelection]);
+
+  const handleToggleDeadNote = useCallback(() => {
+    commitBars(
+      toggleDeadNoteAtCursor(bars, safeCursor, activeDuration, tuning),
+      'Toggled dead note (X)',
+    );
+  }, [activeDuration, bars, commitBars, safeCursor, tuning]);
+
+  const handleToggleHarmonic = useCallback(
+    (kind: HarmonicKind) => {
+      commitBars(
+        toggleHarmonic(bars, safeCursor, safeSelection, kind),
+        `Toggled ${kind} harmonic`,
+      );
+    },
+    [bars, commitBars, safeCursor, safeSelection],
+  );
+
+  const handleToggleRepeatStart = useCallback(
+    (barIndex: number) => {
+      commitBars(toggleBarRepeat(bars, barIndex, 'start'), `Toggled repeat start on Bar ${barIndex + 1}`);
+    },
+    [bars, commitBars],
+  );
+
+  const handleToggleRepeatEnd = useCallback(
+    (barIndex: number) => {
+      commitBars(toggleBarRepeat(bars, barIndex, 'end'), `Updated repeat end on Bar ${barIndex + 1}`);
+    },
+    [bars, commitBars],
+  );
+
+  const handleJumpToSection = useCallback((barIndex: number) => {
+    setSelection(null);
+    setCursor((c) => ({ ...c, barIndex, stepInBar: 0 }));
+  }, []);
 
   const handleToggleTie = useCallback(() => {
     if (safeSelection) {
@@ -581,6 +744,23 @@ export function TabBuilderEditor({
         return;
       }
 
+      if (mod && key.toLowerCase() === 'c') {
+        const copied = copyStepsToClipboard(bars, safeCursor, safeSelection);
+        if (copied) {
+          e.preventDefault();
+          setNoteClipboard(copied);
+          setStatusMessage(`Copied ${copied.steps.length} step(s)`);
+          showAppToast({ tone: 'info', message: `Copied ${copied.steps.length} note step(s)` });
+        }
+        return;
+      }
+
+      if (mod && key.toLowerCase() === 'v' && noteClipboard) {
+        e.preventDefault();
+        commitBars(pasteClipboardAtCursor(bars, safeCursor, noteClipboard), 'Pasted note steps');
+        return;
+      }
+
       if (key === 'Escape' && safeSelection) {
         e.preventDefault();
         setSelection(null);
@@ -622,6 +802,29 @@ export function TabBuilderEditor({
       if (key === 'ArrowUp' || key === 'ArrowDown') {
         e.preventDefault();
         digitBufRef.current = null;
+        // Alt+Shift+Up/Down: transpose selection or note by ±1 semitone
+        if (e.altKey && e.shiftKey) {
+          const deltaSemi = key === 'ArrowUp' ? 1 : -1;
+          commitBars(
+            transposeNotes(bars, safeCursor, safeSelection, deltaSemi, tuning),
+            `Transposed ${deltaSemi > 0 ? '+1' : '-1'} semitone`,
+          );
+          return;
+        }
+        // Alt+Up/Down: Guitar-Pro string shift preserving exact MIDI pitch
+        if (e.altKey && !safeSelection) {
+          const shifted = shiftNoteStringKeepPitch(
+            bars,
+            safeCursor,
+            key === 'ArrowUp' ? -1 : 1,
+            tuning,
+          );
+          if (shifted.moved) {
+            commitBars(shifted.bars, 'Shifted note string keeping pitch');
+            setCursor(shifted.cursor);
+          }
+          return;
+        }
         setSelection(null);
         shiftAnchorRef.current = null;
         setCursor((c) => moveCursor(bars, c, 0, key === 'ArrowUp' ? -1 : 1, tuning.stringCount));
@@ -649,6 +852,7 @@ export function TabBuilderEditor({
         const posKey = `${safeCursor.barIndex}:${safeCursor.stepInBar}:${safeCursor.stringIndex}`;
         const prev = digitBufRef.current;
         let finalFret = digit;
+        let mightBeTwoDigit = false;
         if (prev && prev.key === posKey && now - prev.atMs <= DIGIT_BUFFER_MS) {
           const combined = prev.digit * 10 + digit;
           if (combined <= 24) {
@@ -656,11 +860,19 @@ export function TabBuilderEditor({
             digitBufRef.current = null;
           } else {
             digitBufRef.current = { digit, atMs: now, key: posKey };
+            mightBeTwoDigit = digit === 1 || digit === 2;
           }
         } else {
           digitBufRef.current = { digit, atMs: now, key: posKey };
+          mightBeTwoDigit = digit === 1 || digit === 2;
         }
-        applyFret(finalFret);
+        applyFret(finalFret, mightBeTwoDigit);
+        return;
+      }
+
+      if (key === '.') {
+        e.preventDefault();
+        handleToggleDotted();
         return;
       }
 
@@ -671,6 +883,30 @@ export function TabBuilderEditor({
       }
 
       const lower = key.toLowerCase();
+      if (lower === 'x') {
+        e.preventDefault();
+        handleToggleDeadNote();
+        return;
+      }
+      if (lower === 'n') {
+        e.preventDefault();
+        handleToggleHarmonic('natural');
+        return;
+      }
+      if (lower === 'k') {
+        e.preventDefault();
+        handleToggleHarmonic('pinch');
+        return;
+      }
+      if (lower === 'r') {
+        e.preventDefault();
+        handleClearSelectionOrNote();
+        if (safeBar) {
+          const stepDelta = durationIdToSteps(activeDuration, safeBar);
+          setCursor((c) => advanceCursorSteps(bars, c, stepDelta));
+        }
+        return;
+      }
       const techMap: Record<string, TabTechniqueId> = {
         h: 'h',
         p: 'p',
@@ -703,16 +939,22 @@ export function TabBuilderEditor({
       activeDuration,
       applyFret,
       bars,
+      commitBars,
       handleClearSelectionOrNote,
       handleRedo,
       handleSelectDuration,
+      handleToggleDeadNote,
+      handleToggleDotted,
+      handleToggleHarmonic,
       handleTogglePlay,
       handleToggleTechnique,
       handleToggleTie,
       handleUndo,
+      noteClipboard,
+      safeBar,
       safeCursor,
       safeSelection,
-      tuning.stringCount,
+      tuning,
     ],
   );
 
@@ -725,15 +967,20 @@ export function TabBuilderEditor({
         metronome={metronome}
         countInStatus={countInStatus}
         bpm={effectiveBpm}
+        speedRatio={speedRatio}
         isBarTempoOverride={hasAnyBarTempo}
         volume={volume}
         invalidBarCount={barValidation.invalidBars.length}
+        sections={sections}
         activeDuration={displayedDuration}
         activeNote={activeNote}
         activeColumnPm={Boolean(activeCol?.isPalmMuted)}
         activeBar={safeBar}
         selection={safeSelection}
         selectionSummary={selectionSummary}
+        autoAdvance={autoAdvance}
+        guitarInputEnabled={guitarInputEnabled}
+        guitarInputNoteLabel={livePitch.noteName}
         canUndo={undoStack.length > 0}
         canRedo={redoStack.length > 0}
         canvasId={canvasId}
@@ -742,17 +989,26 @@ export function TabBuilderEditor({
         onToggleLoop={() => setLoopEnabled((v) => !v)}
         onChangeMetronome={handleMetronomeChange}
         onChangeBpm={handleChangeToolbarBpm}
+        onChangeSpeedRatio={setSpeedRatio}
         onChangeVolume={setVolume}
+        onJumpToSection={handleJumpToSection}
         onJumpToInvalidBar={handleJumpToInvalidBar}
         onChangeTimeSig={(beats) =>
           commitBars(updateMeasureMeta(bars, safeCursor.barIndex, { beats }), `Set time signature ${beats}/4`)
         }
         onOpenPedalboard={() => setPedalboardOpen(true)}
         onSelectDuration={handleSelectDuration}
+        onToggleDotted={handleToggleDotted}
+        onToggleTriplet={handleToggleTriplet}
         onToggleTechnique={handleToggleTechnique}
         onSetBendSemitones={handleSetBendSemitones}
+        onSetBendStyle={handleSetBendStyle}
+        onToggleDeadNote={handleToggleDeadNote}
+        onToggleHarmonic={handleToggleHarmonic}
         onToggleTie={handleToggleTie}
         onClearSelectionOrNote={handleClearSelectionOrNote}
+        onToggleAutoAdvance={() => setAutoAdvance((v) => !v)}
+        onToggleGuitarInput={() => setGuitarInputEnabled((v) => !v)}
         onDismissSelection={() => {
           setSelection(null);
           shiftAnchorRef.current = null;
@@ -795,6 +1051,8 @@ export function TabBuilderEditor({
         onPasteAfter={handlePasteBarAfter}
         onReplaceWithCopy={handleReplaceBarWithCopy}
         onLoopBar={handleLoopBarAt}
+        onToggleRepeatStart={handleToggleRepeatStart}
+        onToggleRepeatEnd={handleToggleRepeatEnd}
         onEditLabel={handleEditBarLabel}
         onEditTempo={handleEditBarTempo}
         onDelete={handleDeleteBarAt}
@@ -802,25 +1060,25 @@ export function TabBuilderEditor({
 
       <div className={styles.shortcutStrip}>
         <span>
-          <kbd>Right-Click Bar</kbd> Insert / Duplicate / Copy / Delete
+          <kbd>Right-Click Bar</kbd> Insert / Duplicate / Repeats / Tempo
         </span>
         <span>
-          <kbd>↑↓←→</kbd> Move
+          <kbd>⌘C</kbd>/<kbd>⌘V</kbd> Copy/Paste Notes
         </span>
         <span>
-          <kbd>0</kbd>–<kbd>24</kbd> Fret
+          <kbd>⌥↑↓</kbd> Shift String
         </span>
         <span>
-          <kbd>H</kbd>/<kbd>P</kbd>/<kbd>B</kbd>/<kbd>S</kbd>/<kbd>V</kbd>/<kbd>M</kbd> Techniques
+          <kbd>⇧⌥↑↓</kbd> Transpose
         </span>
         <span>
-          <kbd>T</kbd> Tie
+          <kbd>.</kbd> Dotted
         </span>
         <span>
-          <kbd>Space</kbd> Play
+          <kbd>X</kbd> Dead · <kbd>N</kbd>/<kbd>K</kbd> Harmonics · <kbd>R</kbd> Rest
         </span>
         <span>
-          <kbd>⌘Z</kbd> Undo
+          <kbd>⌘S</kbd> Save
         </span>
       </div>
 

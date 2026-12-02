@@ -1,0 +1,244 @@
+import type { CustomTabDocument } from './tabBuilder';
+import { getDocumentTracks } from './tabTracks';
+import { barsToAsciiTab, type TabBar, type TabNote } from './tabModel';
+import { getStringOpenMidi, normalizeGuitarTuning, type GuitarTuningConfig } from './tuning';
+
+const PITCH_NAMES = ['C', 'C', 'D', 'D', 'E', 'F', 'F', 'G', 'G', 'A', 'A', 'B'] as const;
+const PITCH_ALTER = [0, 1, 0, 1, 0, 0, 1, 0, 1, 0, 1, 0] as const;
+
+function escapeXml(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
+function midiToXmlPitch(midi: number): { step: string; alter: number; octave: number } {
+  const clamped = Math.max(12, Math.min(127, Math.round(midi)));
+  const pc = clamped % 12;
+  return {
+    step: PITCH_NAMES[pc]!,
+    alter: PITCH_ALTER[pc]!,
+    octave: Math.floor(clamped / 12) - 1,
+  };
+}
+
+function sixteenthsToXmlType(sixteenths: number): string {
+  if (sixteenths >= 14) return 'whole';
+  if (sixteenths >= 7) return 'half';
+  if (sixteenths >= 3.5) return 'quarter';
+  if (sixteenths >= 1.75) return 'eighth';
+  return '16th';
+}
+
+function buildStaffTuningXml(tuning: GuitarTuningConfig): string {
+  const lines: string[] = [`          <staff-lines>${tuning.stringCount}</staff-lines>`];
+  // MusicXML staff-tuning line="1" is lowest-pitched string (bottom line) up to stringCount (top line)
+  for (let i = 0; i < tuning.stringCount; i += 1) {
+    const stringIdx = tuning.stringCount - 1 - i;
+    const openMidi = getStringOpenMidi(stringIdx, tuning);
+    const p = midiToXmlPitch(openMidi);
+    lines.push(
+      `          <staff-tuning line="${i + 1}"><tuning-step>${p.step}</tuning-step>${p.alter ? `<tuning-alter>${p.alter}</tuning-alter>` : ''}<tuning-octave>${p.octave}</tuning-octave></staff-tuning>`,
+    );
+  }
+  return lines.join('\n');
+}
+
+function buildNoteXml(
+  note: TabNote,
+  durationDivs: number,
+  sixteenths: number,
+  isChordTone: boolean,
+): string {
+  const p = midiToXmlPitch(note.midiNote);
+  const type = sixteenthsToXmlType(sixteenths);
+  const technical: string[] = [
+    `<string>${note.stringIndex + 1}</string>`,
+    `<fret>${note.dead ? 0 : note.fret}</fret>`,
+  ];
+  if (note.technique === 'h') technical.push('<hammer-on type="start">H</hammer-on>');
+  if (note.technique === 'p') technical.push('<pull-off type="start">P</pull-off>');
+  if (note.technique === 'b') {
+    const alter = note.bendSemitones && note.bendSemitones > 0 ? note.bendSemitones : 2;
+    const release =
+      note.bendStyle === 'bend-release'
+        ? '<release/>'
+        : note.bendStyle === 'pre-bend'
+          ? '<pre-bend/><release/>'
+          : '';
+    technical.push(`<bend><bend-alter>${alter}</bend-alter>${release}</bend>`);
+  }
+  if (note.harmonic === 'natural') technical.push('<harmonic><natural/></harmonic>');
+  if (note.harmonic === 'pinch') technical.push('<harmonic><artificial/></harmonic>');
+
+  const notations: string[] = [];
+  if (note.tied) notations.push('<tied type="stop"/>');
+  if (note.technique === 's') notations.push('<slide type="start"/>');
+  if (note.technique === 'v') notations.push('<ornaments><wavy-line type="start"/></ornaments>');
+  notations.push(`<technical>${technical.join('')}</technical>`);
+
+  const lines = ['      <note>'];
+  if (isChordTone) lines.push('        <chord/>');
+  lines.push(
+    `        <pitch><step>${p.step}</step>${p.alter ? `<alter>${p.alter}</alter>` : ''}<octave>${p.octave}</octave></pitch>`,
+  );
+  lines.push(`        <duration>${durationDivs}</duration>`);
+  if (note.tied) lines.push('        <tie type="stop"/>');
+  lines.push(`        <type>${type}</type>`);
+  if (note.dotted) lines.push('        <dot/>');
+  if (note.dead) lines.push('        <notehead>x</notehead>');
+  lines.push(`        <notations>${notations.join('')}</notations>`);
+  lines.push('      </note>');
+  return lines.join('\n');
+}
+
+function buildMeasureXml(
+  bar: TabBar,
+  barIdx: number,
+  tuning: GuitarTuningConfig,
+  baseBpm: number,
+): string {
+  const beats = bar.beats ?? 4;
+  const steps = Math.max(1, bar.stepsPerBar || bar.columns.length || 16);
+  const divisions = Math.max(1, Math.round(steps / beats));
+  const sixteenthsPerStep = (beats * 4) / steps;
+
+  const out: string[] = [`    <measure number="${bar.barNumber ?? barIdx + 1}">`];
+
+  if (bar.repeatStart) {
+    out.push('      <barline location="left"><bar-style>heavy-light</bar-style><repeat direction="forward"/></barline>');
+  }
+
+  if (barIdx === 0) {
+    out.push('      <attributes>');
+    out.push(`        <divisions>${divisions}</divisions>`);
+    out.push(`        <time><beats>${beats}</beats><beat-type>4</beat-type></time>`);
+    out.push('        <clef><sign>TAB</sign><line>5</line></clef>');
+    out.push('        <staff-details>');
+    out.push(buildStaffTuningXml(tuning));
+    out.push('        </staff-details>');
+    out.push('      </attributes>');
+  }
+
+  const measureBpm = bar.bpm ?? (barIdx === 0 ? baseBpm : undefined);
+  if (bar.section || measureBpm) {
+    out.push('      <direction placement="above">');
+    out.push('        <direction-type>');
+    if (bar.section) out.push(`          <rehearsal>${escapeXml(bar.section)}</rehearsal>`);
+    if (measureBpm) {
+      out.push(`          <metronome><beat-unit>quarter</beat-unit><per-minute>${measureBpm}</per-minute></metronome>`);
+    }
+    out.push('        </direction-type>');
+    if (measureBpm) out.push(`        <sound tempo="${measureBpm}"/>`);
+    out.push('      </direction>');
+  }
+
+  let cursor = 0;
+  for (let s = 0; s < bar.columns.length; s += 1) {
+    const col = bar.columns[s]!;
+    if (col.notes.length === 0) continue;
+
+    if (s > cursor) {
+      const restDivs = s - cursor;
+      out.push(`      <note><rest/><duration>${restDivs}</duration><type>${sixteenthsToXmlType(restDivs * sixteenthsPerStep)}</type></note>`);
+    }
+
+    const minDur = Math.max(
+      1,
+      Math.min(
+        steps - s,
+        col.notes.reduce((acc, n) => Math.min(acc, n.durationSteps ?? 1), Infinity),
+      ),
+    );
+    const sixteenths = minDur * sixteenthsPerStep;
+    col.notes.forEach((note, idx) => {
+      out.push(buildNoteXml(note, minDur, sixteenths, idx > 0));
+    });
+    cursor = s + minDur;
+  }
+
+  if (cursor < steps) {
+    const restDivs = steps - cursor;
+    out.push(`      <note><rest/><duration>${restDivs}</duration><type>${sixteenthsToXmlType(restDivs * sixteenthsPerStep)}</type></note>`);
+  }
+
+  if (bar.repeatEnd) {
+    out.push(
+      `      <barline location="right"><bar-style>light-heavy</bar-style><repeat direction="backward" times="${bar.repeatEnd}"/></barline>`,
+    );
+  }
+
+  out.push('    </measure>');
+  return out.join('\n');
+}
+
+/**
+ * Exports a single- or multi-track CustomTabDocument to standard MusicXML 4.0
+ * (natively importable by Guitar Pro 6/7/8, TuxGuitar, MuseScore, and Songsterr).
+ */
+export function exportTabDocumentToMusicXml(doc: CustomTabDocument): string {
+  const tracks = getDocumentTracks(doc);
+  const partList = tracks
+    .map(
+      (t, idx) =>
+        `    <score-part id="P${idx + 1}"><part-name>${escapeXml(t.name)}</part-name></score-part>`,
+    )
+    .join('\n');
+
+  const parts = tracks
+    .map((t, idx) => {
+      const tuning = normalizeGuitarTuning(t.tuning ?? doc.tuning);
+      const measures = t.bars.map((b, bIdx) => buildMeasureXml(b, bIdx, tuning, doc.bpm)).join('\n');
+      return `  <part id="P${idx + 1}">\n${measures}\n  </part>`;
+    })
+    .join('\n');
+
+  return [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<!DOCTYPE score-partwise PUBLIC "-//Recordare//DTD MusicXML 4.0 Partwise//EN" "http://www.musicxml.org/dtds/partwise.dtd">',
+    '<score-partwise version="4.0">',
+    '  <work>',
+    `    <work-title>${escapeXml(doc.title || 'Untitled Tab')}</work-title>`,
+    '  </work>',
+    '  <identification>',
+    `    <creator type="composer">${escapeXml(doc.artist || 'guitarist.tools')}</creator>`,
+    '  </identification>',
+    '  <part-list>',
+    partList,
+    '  </part-list>',
+    parts,
+    '</score-partwise>',
+  ].join('\n');
+}
+
+/** Formats a tab document (all tracks) as clean monospaced ASCII tablature. */
+export function exportTabDocumentToAscii(doc: CustomTabDocument): string {
+  const tracks = getDocumentTracks(doc);
+  const header = [
+    `${doc.title || 'Untitled Tab'}${doc.artist ? ` — ${doc.artist}` : ''}`,
+    `Tempo: ${doc.bpm} BPM`,
+    '',
+  ];
+  const sections = tracks.map((t) => {
+    const tuning = normalizeGuitarTuning(t.tuning ?? doc.tuning);
+    const ascii = barsToAsciiTab(t.bars, tuning);
+    return tracks.length > 1 ? `[${t.name}]\n${ascii}` : ascii;
+  });
+  return [...header, ...sections].join('\n\n');
+}
+
+/** Triggers a clean browser file download for generated text/XML tab exports. */
+export function downloadTextFile(filename: string, content: string, mimeType: string): void {
+  const blob = new Blob([content], { type: mimeType });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}

@@ -21,10 +21,18 @@ export interface RhythmFlag {
   readonly path: string;
 }
 
+export interface RhythmTripletBracket {
+  readonly key: string;
+  readonly x1: number;
+  readonly x2: number;
+  readonly midX: number;
+}
+
 export interface BarRhythmGeometry {
   readonly stems: readonly RhythmStem[];
   readonly beams: readonly RhythmBeamLine[];
   readonly flags: readonly RhythmFlag[];
+  readonly triplets: readonly RhythmTripletBracket[];
 }
 
 interface RhythmEvent {
@@ -32,6 +40,8 @@ interface RhythmEvent {
   readonly x: number;
   readonly durSteps: number;
   readonly sixteenths: number;
+  readonly dotted: boolean;
+  readonly tuplet?: 3;
 }
 
 function isDottedSixteenths(sixteenths: number): boolean {
@@ -82,6 +92,8 @@ export function computeBarRhythmGeometry(
       x: (i + 0.5) * stepW,
       durSteps,
       sixteenths: durSteps * sixteenthsPerStep,
+      dotted: col.notes.some((note) => Boolean(note.dotted)),
+      tuplet: col.notes.some((note) => note.tuplet === 3) ? 3 : undefined,
     });
   }
 
@@ -93,7 +105,7 @@ export function computeBarRhythmGeometry(
       x: ev.x,
       yTop: ev.sixteenths >= 7 ? yHalfTop : yFullTop,
       yBottom,
-      isDotted: isDottedSixteenths(ev.sixteenths),
+      isDotted: ev.dotted || isDottedSixteenths(ev.sixteenths),
     });
   }
 
@@ -197,5 +209,30 @@ export function computeBarRhythmGeometry(
     }
   }
 
-  return { stems, beams, flags };
+  // Build triplet brackets (`└─ 3 ─┘`) across consecutive `tuplet: 3` events (up to 3 per bracket)
+  const triplets: RhythmTripletBracket[] = [];
+  let tripRun: RhythmEvent[] = [];
+  const flushTriplet = () => {
+    if (tripRun.length === 0) return;
+    const x1 = tripRun[0]!.x - 2 * safeZoom;
+    const x2 = tripRun[tripRun.length - 1]!.x + 2 * safeZoom;
+    triplets.push({
+      key: `trip-${tripRun[0]!.step}`,
+      x1,
+      x2: Math.max(x1 + 8 * safeZoom, x2),
+      midX: (x1 + Math.max(x1 + 8 * safeZoom, x2)) / 2,
+    });
+    tripRun = [];
+  };
+  for (const ev of events) {
+    if (ev.tuplet === 3) {
+      tripRun.push(ev);
+      if (tripRun.length === 3) flushTriplet();
+    } else {
+      flushTriplet();
+    }
+  }
+  flushTriplet();
+
+  return { stems, beams, flags, triplets };
 }

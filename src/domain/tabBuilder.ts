@@ -24,6 +24,17 @@ export interface TabFolder {
   updatedAt: string;
 }
 
+export interface TabEditorTrack {
+  id: string;
+  name: string;
+  role: TabTrackRole;
+  tuning?: GuitarTuningConfig;
+  bars: TabBar[];
+  muted?: boolean;
+  solo?: boolean;
+  volume?: number;
+}
+
 export interface CustomTabDocument {
   id: string;
   title: string;
@@ -35,6 +46,9 @@ export interface CustomTabDocument {
   trackName?: string;
   sourceFileName?: string;
   bars: TabBar[];
+  /** Optional multi-track score (Rhythm / Lead / Solo / Bass). Top-level `bars` & `tuning` stay synced with activeTrackId. */
+  tracks?: TabEditorTrack[];
+  activeTrackId?: string;
   starred?: boolean;
   createdAt: string;
   updatedAt: string;

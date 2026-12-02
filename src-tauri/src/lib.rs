@@ -1,7 +1,11 @@
 mod audio;
 mod audio_decode;
+mod local_llm;
+mod models_manager;
 mod ollama;
 mod recording;
+mod runtime_pack;
+mod sidecars;
 mod storage;
 mod tracks;
 mod uv_bootstrap;
@@ -14,6 +18,8 @@ use audio::engine::{
     AudioDeviceList, CoreAudioEngine, EngineParamPatch, EngineStartConfig, EngineStatusSnapshot,
 };
 use audio::loopback::LoopbackTestResult;
+use local_llm::{LocalLlmManager, LocalLlmStatus};
+use models_manager::{LocalModelStatus, StandaloneEnvironmentSummary};
 use recording::{RecordingSaveResult, RecordingSessionStart, VideoRecordingManager};
 use storage::{DesktopStorage, DesktopStorageInfo};
 use tauri::{AppHandle, Manager, RunEvent, State};
@@ -495,11 +501,119 @@ async fn ollama_chat_json(
     .map_err(|e| format!("Failed to run local Ollama chat: {e}"))?
 }
 
+// ---------------------------------------------------------------------------
+// Standalone Local Models & Bundled llama-server (Zero Ollama Prerequisite)
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+async fn list_local_models(
+    app: AppHandle,
+    storage: State<'_, Arc<DesktopStorage>>,
+) -> Result<StandaloneEnvironmentSummary, String> {
+    let storage = Arc::clone(storage.inner());
+    tauri::async_runtime::spawn_blocking(move || models_manager::list_local_models(&app, &storage))
+        .await
+        .map_err(|e| format!("Failed to list local models: {e}"))
+}
+
+#[tauri::command]
+async fn download_local_model(
+    app: AppHandle,
+    storage: State<'_, Arc<DesktopStorage>>,
+    model_id: String,
+) -> Result<LocalModelStatus, String> {
+    let storage = Arc::clone(storage.inner());
+    tauri::async_runtime::spawn_blocking(move || {
+        models_manager::download_local_model(&app, &storage, &model_id)
+    })
+    .await
+    .map_err(|e| format!("Failed to download local model: {e}"))?
+}
+
+#[tauri::command]
+async fn delete_local_model(
+    storage: State<'_, Arc<DesktopStorage>>,
+    model_id: String,
+) -> Result<LocalModelStatus, String> {
+    let storage = Arc::clone(storage.inner());
+    tauri::async_runtime::spawn_blocking(move || {
+        models_manager::delete_local_model(&storage, &model_id)
+    })
+    .await
+    .map_err(|e| format!("Failed to delete local model: {e}"))?
+}
+
+#[tauri::command]
+async fn get_local_llm_status(
+    app: AppHandle,
+    llm: State<'_, Arc<LocalLlmManager>>,
+    storage: State<'_, Arc<DesktopStorage>>,
+) -> Result<LocalLlmStatus, String> {
+    let llm = Arc::clone(llm.inner());
+    let storage = Arc::clone(storage.inner());
+    tauri::async_runtime::spawn_blocking(move || llm.status(&app, &storage))
+        .await
+        .map_err(|e| format!("Failed to inspect local LLM status: {e}"))
+}
+
+#[tauri::command]
+async fn start_local_llm(
+    app: AppHandle,
+    llm: State<'_, Arc<LocalLlmManager>>,
+    storage: State<'_, Arc<DesktopStorage>>,
+    model_id: String,
+) -> Result<LocalLlmStatus, String> {
+    let llm = Arc::clone(llm.inner());
+    let storage = Arc::clone(storage.inner());
+    tauri::async_runtime::spawn_blocking(move || {
+        llm.ensure_started(&app, &storage, &model_id)?;
+        Ok(llm.status(&app, &storage))
+    })
+    .await
+    .map_err(|e| format!("Failed to start local llama-server: {e}"))?
+}
+
+#[tauri::command]
+async fn stop_local_llm(llm: State<'_, Arc<LocalLlmManager>>) -> Result<(), String> {
+    let llm = Arc::clone(llm.inner());
+    tauri::async_runtime::spawn_blocking(move || llm.stop())
+        .await
+        .map_err(|e| format!("Failed to stop local llama-server: {e}"))
+}
+
+#[tauri::command]
+async fn local_llm_chat_json(
+    app: AppHandle,
+    llm: State<'_, Arc<LocalLlmManager>>,
+    storage: State<'_, Arc<DesktopStorage>>,
+    model_id: String,
+    system_prompt: String,
+    user_prompt: String,
+    format_schema: serde_json::Value,
+) -> Result<String, String> {
+    let llm = Arc::clone(llm.inner());
+    let storage = Arc::clone(storage.inner());
+    tauri::async_runtime::spawn_blocking(move || {
+        llm.chat_structured_json(
+            &app,
+            &storage,
+            &model_id,
+            &system_prompt,
+            &user_prompt,
+            format_schema,
+        )
+    })
+    .await
+    .map_err(|e| format!("Failed to run bundled llama-server chat: {e}"))?
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let tracks_manager = Arc::new(TracksEngineManager::new());
     let tracks_manager_for_boot = Arc::clone(&tracks_manager);
     let tracks_manager_for_exit = Arc::clone(&tracks_manager);
+    let llm_manager = Arc::new(LocalLlmManager::new());
+    let llm_manager_for_exit = Arc::clone(&llm_manager);
     let recording_manager = Arc::new(VideoRecordingManager::new());
     let recording_manager_for_exit = Arc::clone(&recording_manager);
 
@@ -528,6 +642,7 @@ pub fn run() {
         .manage(Arc::new(CoreAudioEngine::new()))
         .manage(recording_manager)
         .manage(tracks_manager)
+        .manage(llm_manager)
         .invoke_handler(tauri::generate_handler![
             list_audio_devices,
             start_audio_engine,
@@ -560,6 +675,13 @@ pub fn run() {
             start_ollama_service,
             pull_ollama_model,
             ollama_chat_json,
+            list_local_models,
+            download_local_model,
+            delete_local_model,
+            get_local_llm_status,
+            start_local_llm,
+            stop_local_llm,
+            local_llm_chat_json,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Guitarist Tools desktop application");
@@ -568,6 +690,7 @@ pub fn run() {
         if matches!(event, RunEvent::Exit) {
             recording_manager_for_exit.cancel_all();
             tracks_manager_for_exit.stop();
+            llm_manager_for_exit.stop();
         }
     });
 }

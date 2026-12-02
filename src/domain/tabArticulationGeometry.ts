@@ -6,8 +6,17 @@ export interface BendGraphic {
   readonly tipX: number;
   readonly tipY: number;
   readonly arrowPath: string;
+  readonly releaseCurve?: string;
+  readonly releaseArrowPath?: string;
   readonly label: string;
   readonly labelY: number;
+}
+
+export interface HarmonicTagGraphic {
+  readonly key: string;
+  readonly label: string;
+  readonly x: number;
+  readonly y: number;
 }
 
 export interface LegatoGraphic {
@@ -43,6 +52,15 @@ export interface BarArticulationGeometry {
   readonly vibratos: readonly VibratoGraphic[];
   readonly slides: readonly SlideGraphic[];
   readonly ties: readonly TieArcGraphic[];
+  readonly harmonics: readonly HarmonicTagGraphic[];
+}
+
+/** Formats a fret numeral with dead-note (`X`), natural harmonic (`<12>`), or tie (`(12)`) notation. */
+export function formatNoteFretGlyph(note: TabNote): string {
+  if (note.dead) return 'X';
+  if (note.harmonic === 'natural') return `<${note.fret}>`;
+  if (note.tied) return `(${note.fret})`;
+  return String(note.fret);
 }
 
 /** Formats bend semitones into concise engraved guitar notation (`½`, `1`, `1½`, `2`). */
@@ -189,6 +207,7 @@ export function computeBarArticulationGeometry(
   const vibratos: VibratoGraphic[] = [];
   const slides: SlideGraphic[] = [];
   const ties: TieArcGraphic[] = [];
+  const harmonics: HarmonicTagGraphic[] = [];
 
   for (let step = 0; step < bar.columns.length; step += 1) {
     const col = bar.columns[step]!;
@@ -217,22 +236,55 @@ export function computeBarArticulationGeometry(
       const arrowBaseY = tipY + 6.5 * safeZoom;
       const arrowHalfW = 3.5 * safeZoom;
 
+      const style = bendNotes[0]!.bendStyle ?? 'bend';
       const curves = bendNotes.map((n) => {
         const y0 = stringCenterY(n.stringIndex);
+        if (style === 'pre-bend') {
+          const preX = Math.max(3, colCenterX(step) - widestHalf - 2.5 * safeZoom);
+          return `M ${preX.toFixed(1)} ${y0.toFixed(1)} L ${preX.toFixed(1)} ${(arrowBaseY - 1).toFixed(1)}`;
+        }
         const ctrlY = y0 - (y0 - arrowBaseY) * 0.48;
         return `M ${startX.toFixed(1)} ${y0.toFixed(1)} C ${tipX.toFixed(1)} ${y0.toFixed(1)}, ${tipX.toFixed(1)} ${ctrlY.toFixed(1)}, ${tipX.toFixed(1)} ${(arrowBaseY - 1).toFixed(1)}`;
       });
 
-      const arrowPath = `M ${tipX.toFixed(1)} ${tipY.toFixed(1)} L ${(tipX - arrowHalfW).toFixed(1)} ${arrowBaseY.toFixed(1)} L ${(tipX + arrowHalfW).toFixed(1)} ${arrowBaseY.toFixed(1)} Z`;
+      const effectiveTipX =
+        style === 'pre-bend'
+          ? Math.max(3, colCenterX(step) - widestHalf - 2.5 * safeZoom)
+          : tipX;
+
+      const arrowPath = `M ${effectiveTipX.toFixed(1)} ${tipY.toFixed(1)} L ${(effectiveTipX - arrowHalfW).toFixed(1)} ${arrowBaseY.toFixed(1)} L ${(effectiveTipX + arrowHalfW).toFixed(1)} ${arrowBaseY.toFixed(1)} Z`;
+
+      let releaseCurve: string | undefined;
+      let releaseArrowPath: string | undefined;
+      if (style === 'bend-release' || style === 'pre-bend') {
+        const relStartX = style === 'pre-bend' ? startX : effectiveTipX + 1.5 * safeZoom;
+        const relStartY = style === 'pre-bend' ? tipY + 2 * safeZoom : tipY + 1.5 * safeZoom;
+        const relEndX = Math.min(staffInnerWidthPx - 3.5 * safeZoom, relStartX + Math.max(10 * safeZoom, stepW * 0.72));
+        const relEndY = stringCenterY(bendNotes[0]!.stringIndex) - 2 * safeZoom;
+        releaseCurve = `M ${relStartX.toFixed(1)} ${relStartY.toFixed(1)} C ${relEndX.toFixed(1)} ${relStartY.toFixed(1)}, ${relEndX.toFixed(1)} ${(relStartY + (relEndY - relStartY) * 0.5).toFixed(1)}, ${relEndX.toFixed(1)} ${(relEndY - 3 * safeZoom).toFixed(1)}`;
+        releaseArrowPath = `M ${relEndX.toFixed(1)} ${(relEndY + 2.5 * safeZoom).toFixed(1)} L ${(relEndX - 3 * safeZoom).toFixed(1)} ${(relEndY - 3.2 * safeZoom).toFixed(1)} L ${(relEndX + 3 * safeZoom).toFixed(1)} ${(relEndY - 3.2 * safeZoom).toFixed(1)} Z`;
+      }
 
       bends.push({
         key: `bend-${col.id}`,
         curves,
-        tipX,
+        tipX: effectiveTipX,
         tipY,
         arrowPath,
+        releaseCurve,
+        releaseArrowPath,
         label: formatBendPitchLabel(bendNotes[0]!.bendSemitones),
         labelY: tipY - 3 * safeZoom,
+      });
+    }
+
+    // Pinch harmonic tag (`P.H.`) in headroom above note
+    if (col.notes.some((n) => n.harmonic === 'pinch')) {
+      harmonics.push({
+        key: `ph-${col.id}`,
+        label: 'P.H.',
+        x: Math.max(10 * safeZoom, Math.min(staffInnerWidthPx - 10 * safeZoom, colCenterX(step))),
+        y: -8.5 * safeZoom,
       });
     }
 
@@ -386,5 +438,5 @@ export function computeBarArticulationGeometry(
     }
   }
 
-  return { bends, legatos, vibratos, slides, ties };
+  return { bends, legatos, vibratos, slides, ties, harmonics };
 }

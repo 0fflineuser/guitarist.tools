@@ -86,6 +86,28 @@ export const TabRhythmSvg = memo(function TabRhythmSvg({
           strokeLinecap="round"
         />
       ))}
+
+      {geom.triplets.map((trip) => (
+        <g key={trip.key}>
+          <path
+            d={`M ${trip.x1.toFixed(1)} ${(19 * safeZoom).toFixed(1)} L ${trip.x1.toFixed(1)} ${(22 * safeZoom).toFixed(1)} L ${(trip.midX - 4 * safeZoom).toFixed(1)} ${(22 * safeZoom).toFixed(1)} M ${(trip.midX + 4 * safeZoom).toFixed(1)} ${(22 * safeZoom).toFixed(1)} L ${trip.x2.toFixed(1)} ${(22 * safeZoom).toFixed(1)} L ${trip.x2.toFixed(1)} ${(19 * safeZoom).toFixed(1)}`}
+            fill="none"
+            stroke="currentColor"
+            strokeWidth={0.95 * safeZoom}
+          />
+          <text
+            x={trip.midX}
+            y={24.5 * safeZoom}
+            textAnchor="middle"
+            fontSize={7.5 * safeZoom}
+            fontStyle="italic"
+            fontWeight={700}
+            fill="currentColor"
+          >
+            3
+          </text>
+        </g>
+      ))}
     </svg>
   );
 });

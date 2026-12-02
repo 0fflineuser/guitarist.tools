@@ -16,6 +16,7 @@ import {
   type TabLoopRange,
   type TabPos,
 } from '../../audio/guitarSynth';
+import { formatNoteFretGlyph } from '../../domain/tabArticulationGeometry';
 import { TabArticulationOverlay } from './TabArticulationOverlay';
 import { TabRhythmSvg } from './TabRhythmSvg';
 import styles from './TabPlayer.module.css';
@@ -300,7 +301,7 @@ const TabMeasureView = memo(function TabMeasureView({
                           .filter(Boolean)
                           .join(' ')}
                       >
-                        {note.tied ? `(${note.fret})` : note.fret}
+                        {formatNoteFretGlyph(note)}
                       </span>
                     )}
                   </div>

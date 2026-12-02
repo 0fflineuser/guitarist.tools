@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useId, useState } from 'react';
+import { subscribeModelDownloadProgress } from '../../audio/localModelsApi';
 import {
   fetchLocalSttStatus,
   installLocalWhisperRuntime,
@@ -109,19 +110,33 @@ export function LocalAiSettingsCard() {
     };
   }, [data.localAi.ollamaBaseUrl]);
 
-  // Listen to live NDJSON pull progress events streamed from Rust Ollama client
+  // Listen to live pull progress from both bundled GGUF downloader and external Ollama
   useEffect(() => {
     let disposed = false;
-    let unlisten: (() => void) | null = null;
+    const unlisteners: (() => void)[] = [];
     void subscribeOllamaPullProgress((prog) => {
       if (!disposed) setPullProgress(prog);
     }).then((fn) => {
       if (disposed) fn();
-      else unlisten = fn;
+      else unlisteners.push(fn);
+    });
+    void subscribeModelDownloadProgress((prog) => {
+      if (!disposed && prog.id !== 'studio-runtime-pack') {
+        setPullProgress({
+          model: prog.id,
+          status: prog.status,
+          completed: prog.completed,
+          total: prog.total,
+          percent: prog.percent,
+        });
+      }
+    }).then((fn) => {
+      if (disposed) fn();
+      else unlisteners.push(fn);
     });
     return () => {
       disposed = true;
-      unlisten?.();
+      for (const fn of unlisteners) fn();
     };
   }, []);
 
@@ -365,7 +380,8 @@ export function LocalAiSettingsCard() {
                 </Badge>
               )}
               <Badge tone={ollamaBadgeTone}>
-                Ollama ({selectedModel} · {selectedModelSize}): {ollamaBadgeText}
+                {ollamaStatus?.engine === 'llama-server' ? 'Built-In Local AI' : 'Ollama'} ({selectedModel} ·{' '}
+                {selectedModelSize}): {ollamaBadgeText}
               </Badge>
             </div>
           </div>

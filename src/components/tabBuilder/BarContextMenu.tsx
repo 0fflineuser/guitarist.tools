@@ -20,6 +20,8 @@ interface BarContextMenuProps {
   onPasteAfter: (barIndex: number) => void;
   onReplaceWithCopy: (barIndex: number) => void;
   onLoopBar: (barIndex: number) => void;
+  onToggleRepeatStart: (barIndex: number) => void;
+  onToggleRepeatEnd: (barIndex: number) => void;
   onEditLabel: (barIndex: number) => void;
   onEditTempo: (barIndex: number) => void;
   onDelete: (barIndex: number) => void;
@@ -40,6 +42,8 @@ export function BarContextMenu({
   onPasteAfter,
   onReplaceWithCopy,
   onLoopBar,
+  onToggleRepeatStart,
+  onToggleRepeatEnd,
   onEditLabel,
   onEditTempo,
   onDelete,
@@ -254,6 +258,30 @@ export function BarContextMenu({
               repeat
             </span>
             <span>Loop Bar {barNumber}</span>
+          </button>
+
+          <button
+            type="button"
+            className={styles.barContextItem}
+            onPointerMove={(e) => e.currentTarget.focus({ preventScroll: true })}
+            onClick={() => runAction(onToggleRepeatStart)}
+          >
+            <span className="material-symbols-outlined" aria-hidden="true">
+              first_page
+            </span>
+            <span>Toggle Repeat Start (|:)</span>
+          </button>
+
+          <button
+            type="button"
+            className={styles.barContextItem}
+            onPointerMove={(e) => e.currentTarget.focus({ preventScroll: true })}
+            onClick={() => runAction(onToggleRepeatEnd)}
+          >
+            <span className="material-symbols-outlined" aria-hidden="true">
+              last_page
+            </span>
+            <span>Repeat End (:| 2×/4×)</span>
           </button>
 
           <button

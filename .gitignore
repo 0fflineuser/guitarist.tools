@@ -11,6 +11,8 @@ node_modules
 dist
 dist-ssr
 src-tauri/target
+src-tauri/sidecars/*
+!src-tauri/sidecars/.gitkeep
 src-tauri/tracks-engine/.venv
 src-tauri/tracks-engine/models_cache
 __pycache__/

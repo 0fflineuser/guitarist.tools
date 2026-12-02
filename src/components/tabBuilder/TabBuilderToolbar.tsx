@@ -7,11 +7,17 @@ import {
   type TabSelectionRange,
   type TabTechniqueId,
 } from '../../domain/tabBuilder';
-import type { TabBar, TabNote } from '../../domain/tabModel';
+import type { BendStyle, HarmonicKind, TabBar, TabNote } from '../../domain/tabModel';
 import { useStickyStuckState } from '../../utils/useStickyStuckState';
 import { RigPresetPicker } from '../rig/RigPresetPicker';
 import { MetronomePopoverControl } from '../tabs/MetronomePopoverControl';
 import styles from './TabBuilder.module.css';
+
+export interface TabSectionAnchor {
+  readonly barIndex: number;
+  readonly barNumber: number;
+  readonly label: string;
+}
 
 export interface TabBuilderToolbarProps {
   isPlaying: boolean;
@@ -20,15 +26,20 @@ export interface TabBuilderToolbarProps {
   metronome: TabMetronomeConfig;
   countInStatus: { beat: number; total: number } | null;
   bpm: number;
+  speedRatio: number;
   isBarTempoOverride?: boolean;
   volume: number;
   invalidBarCount: number;
+  sections: readonly TabSectionAnchor[];
   activeDuration: NoteDurationId;
   activeNote: TabNote | null;
   activeColumnPm: boolean;
   activeBar: TabBar | null;
   selection: TabSelectionRange | null;
   selectionSummary: SelectionSummary | null;
+  autoAdvance: boolean;
+  guitarInputEnabled: boolean;
+  guitarInputNoteLabel: string | null;
   canUndo: boolean;
   canRedo: boolean;
   canvasId: string;
@@ -37,24 +48,41 @@ export interface TabBuilderToolbarProps {
   onToggleLoop: () => void;
   onChangeMetronome: (next: TabMetronomeConfig) => void;
   onChangeBpm: (bpm: number) => void;
+  onChangeSpeedRatio: (ratio: number) => void;
   onChangeVolume: (volume: number) => void;
+  onJumpToSection: (barIndex: number) => void;
   onJumpToInvalidBar: () => void;
   onChangeTimeSig: (beats: number) => void;
   onOpenPedalboard: () => void;
   onSelectDuration: (dur: NoteDurationId) => void;
+  onToggleDotted: () => void;
+  onToggleTriplet: () => void;
   onToggleTechnique: (tech: TabTechniqueId) => void;
   onSetBendSemitones: (semitones: number) => void;
+  onSetBendStyle: (style: BendStyle) => void;
+  onToggleDeadNote: () => void;
+  onToggleHarmonic: (kind: HarmonicKind) => void;
   onToggleTie: () => void;
   onClearSelectionOrNote: () => void;
+  onToggleAutoAdvance: () => void;
+  onToggleGuitarInput: () => void;
   onDismissSelection: () => void;
   onUndo: () => void;
   onRedo: () => void;
 }
 
+const SPEED_OPTIONS = [0.5, 0.75, 0.9, 1.0, 1.15] as const;
+
 const BEND_PITCH_OPTIONS: readonly { semitones: number; label: string; title: string }[] = [
   { semitones: 1, label: '½', title: 'Half-step bend (½)' },
   { semitones: 2, label: '1', title: 'Full-step bend (1)' },
   { semitones: 3, label: '1½', title: '1½-step bend' },
+];
+
+const BEND_STYLE_OPTIONS: readonly { style: BendStyle; label: string; title: string }[] = [
+  { style: 'bend', label: '↗', title: 'Bend up' },
+  { style: 'bend-release', label: '↗↘', title: 'Bend & release' },
+  { style: 'pre-bend', label: '↑↘', title: 'Pre-bend & release' },
 ];
 
 const TECHNIQUES: readonly { id: TabTechniqueId; label: string; title: string }[] = [
@@ -67,9 +95,8 @@ const TECHNIQUES: readonly { id: TabTechniqueId; label: string; title: string }[
 ];
 
 /**
- * Compact sticky notation & transport toolbar adhering to WAI-ARIA `role="toolbar"`
- * with native `focusgroup="toolbar wrap"`, progressive roving-tabindex fallback,
- * and state-aware flush-top sticky styling.
+ * Compact sticky Guitar-Pro-parity notation & transport toolbar adhering to WAI-ARIA `role="toolbar"`
+ * with native `focusgroup="toolbar wrap"`, progressive roving-tabindex fallback, and flush-top sticky state.
  */
 export function TabBuilderToolbar({
   isPlaying,
@@ -78,15 +105,20 @@ export function TabBuilderToolbar({
   metronome,
   countInStatus,
   bpm,
+  speedRatio,
   isBarTempoOverride = false,
   volume,
   invalidBarCount,
+  sections,
   activeDuration,
   activeNote,
   activeColumnPm,
   activeBar,
   selection,
   selectionSummary,
+  autoAdvance,
+  guitarInputEnabled,
+  guitarInputNoteLabel,
   canUndo,
   canRedo,
   canvasId,
@@ -95,15 +127,24 @@ export function TabBuilderToolbar({
   onToggleLoop,
   onChangeMetronome,
   onChangeBpm,
+  onChangeSpeedRatio,
   onChangeVolume,
+  onJumpToSection,
   onJumpToInvalidBar,
   onChangeTimeSig,
   onOpenPedalboard,
   onSelectDuration,
+  onToggleDotted,
+  onToggleTriplet,
   onToggleTechnique,
   onSetBendSemitones,
+  onSetBendStyle,
+  onToggleDeadNote,
+  onToggleHarmonic,
   onToggleTie,
   onClearSelectionOrNote,
+  onToggleAutoAdvance,
+  onToggleGuitarInput,
   onDismissSelection,
   onUndo,
   onRedo,
@@ -175,6 +216,7 @@ export function TabBuilderToolbar({
   }, []);
 
   const currentBeats = activeBar?.beats ?? 4;
+  const activeSectionBar = activeBar?.index ?? 0;
 
   return (
     <div
@@ -265,6 +307,20 @@ export function TabBuilderToolbar({
               />
             </div>
 
+            <label className={styles.inlineSelect} title="Playback practice speed (non-destructive)">
+              <select
+                value={speedRatio}
+                onChange={(e) => onChangeSpeedRatio(Number(e.target.value))}
+                aria-label="Playback speed"
+              >
+                {SPEED_OPTIONS.map((sp) => (
+                  <option key={sp} value={sp}>
+                    {Math.round(sp * 100)}%
+                  </option>
+                ))}
+              </select>
+            </label>
+
             <label
               className={`${styles.inlineField} ${isBarTempoOverride ? styles.inlineFieldTempoActive : ''}`}
               title={
@@ -299,6 +355,25 @@ export function TabBuilderToolbar({
               </select>
             </label>
 
+            {sections.length > 0 && (
+              <label className={styles.inlineSelect} title="Jump to song section">
+                <select
+                  value={
+                    [...sections].reverse().find((s) => s.barIndex <= activeSectionBar)?.barIndex ??
+                    sections[0]!.barIndex
+                  }
+                  onChange={(e) => onJumpToSection(Number(e.target.value))}
+                  aria-label="Jump to section"
+                >
+                  {sections.map((sec) => (
+                    <option key={`${sec.barIndex}-${sec.label}`} value={sec.barIndex}>
+                      {sec.label} (Bar {sec.barNumber})
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+
             <RigPresetPicker
               onOpenEditor={onOpenPedalboard}
               editorButtonLabel="Rig"
@@ -308,7 +383,7 @@ export function TabBuilderToolbar({
 
           <span role="separator" aria-orientation="vertical" className={styles.tbSep} />
 
-          {/* Note Duration Group */}
+          {/* Note Duration, Dotted & Triplet Group */}
           <div role="group" aria-label="Note duration" className={styles.toolGroup}>
             {DURATION_OPTIONS.map((opt) => (
               <button
@@ -326,11 +401,31 @@ export function TabBuilderToolbar({
                 {opt.shortLabel}
               </button>
             ))}
+
+            <button
+              type="button"
+              className={`${styles.tbBtn} ${styles.tbMono}`}
+              aria-pressed={Boolean(activeNote?.dotted)}
+              onClick={onToggleDotted}
+              title="Dotted note duration (.)"
+            >
+              ·
+            </button>
+
+            <button
+              type="button"
+              className={`${styles.tbBtn} ${styles.tbMono}`}
+              aria-pressed={activeNote?.tuplet === 3}
+              onClick={onToggleTriplet}
+              title="Triplet feel (3)"
+            >
+              3
+            </button>
           </div>
 
           <span role="separator" aria-orientation="vertical" className={styles.tbSep} />
 
-          {/* Technique & Articulation Group */}
+          {/* Technique, Dead Note, Harmonics & Articulation Group */}
           <div role="group" aria-label="Guitar techniques" className={styles.toolGroup}>
             {TECHNIQUES.map((tech) => {
               const pressed = selection
@@ -365,11 +460,54 @@ export function TabBuilderToolbar({
                           {opt.label}
                         </button>
                       ))}
+                      <span className={styles.bendGroupDivider} aria-hidden="true" />
+                      {BEND_STYLE_OPTIONS.map((opt) => (
+                        <button
+                          key={opt.style}
+                          type="button"
+                          className={`${styles.bendPitchBtn} ${styles.tbMono}`}
+                          aria-pressed={(activeNote.bendStyle ?? 'bend') === opt.style}
+                          onClick={() => onSetBendStyle(opt.style)}
+                          title={opt.title}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
                     </div>
                   )}
                 </span>
               );
             })}
+
+            <button
+              type="button"
+              className={`${styles.tbBtn} ${styles.tbMono}`}
+              aria-pressed={Boolean(activeNote?.dead)}
+              onClick={onToggleDeadNote}
+              title="Dead / muted note (X)"
+            >
+              X
+            </button>
+
+            <button
+              type="button"
+              className={`${styles.tbBtn} ${styles.tbMono}`}
+              aria-pressed={activeNote?.harmonic === 'natural'}
+              onClick={() => onToggleHarmonic('natural')}
+              title="Natural harmonic <12> (N)"
+            >
+              N.H.
+            </button>
+
+            <button
+              type="button"
+              className={`${styles.tbBtn} ${styles.tbMono}`}
+              aria-pressed={activeNote?.harmonic === 'pinch'}
+              onClick={() => onToggleHarmonic('pinch')}
+              title="Pinch harmonic P.H. (K)"
+            >
+              P.H.
+            </button>
 
             <button
               type="button"
@@ -398,8 +536,31 @@ export function TabBuilderToolbar({
 
           <span role="separator" aria-orientation="vertical" className={styles.tbSep} />
 
-          {/* Undo / Redo Group */}
-          <div role="group" aria-label="History" className={styles.toolGroup}>
+          {/* Authoring Ergonomics: Auto-Advance, Guitar Step Input & Undo/Redo */}
+          <div role="group" aria-label="Entry tools and history" className={styles.toolGroup}>
+            <button
+              type="button"
+              className={styles.tbBtn}
+              aria-pressed={autoAdvance}
+              onClick={onToggleAutoAdvance}
+              title="Auto-advance cursor by note duration after entering a fret"
+            >
+              <span>Auto →</span>
+            </button>
+
+            <button
+              type="button"
+              className={`${styles.tbBtn} ${guitarInputEnabled ? styles.tbBtnListening : ''}`}
+              aria-pressed={guitarInputEnabled}
+              onClick={onToggleGuitarInput}
+              title="Step-enter tabs by playing notes on your guitar (live pitch detection)"
+            >
+              <span className="material-symbols-outlined" aria-hidden="true">
+                {guitarInputEnabled ? 'mic' : 'mic_none'}
+              </span>
+              <span>{guitarInputEnabled ? (guitarInputNoteLabel ?? 'Listening…') : 'Guitar In'}</span>
+            </button>
+
             <button
               type="button"
               className={styles.tbBtn}

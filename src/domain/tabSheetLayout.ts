@@ -93,8 +93,15 @@ function systemHasArticulations(bars: readonly TabBar[]): boolean {
     for (let j = 0; j < cols.length; j += 1) {
       const notes = cols[j]!.notes;
       for (let k = 0; k < notes.length; k += 1) {
-        const tech = notes[k]!.technique;
-        if (tech === 'b' || tech === 'v' || tech === 'h' || tech === 'p') {
+        const note = notes[k]!;
+        const tech = note.technique;
+        if (
+          tech === 'b' ||
+          tech === 'v' ||
+          tech === 'h' ||
+          tech === 'p' ||
+          note.harmonic === 'pinch'
+        ) {
           return true;
         }
       }

@@ -1,0 +1,2 @@
+# Placeholder so Tauri resource glob `sidecars/**/*` always resolves even in dev builds
+# before `node scripts/fetch-sidecars.mjs` stages platform binaries.

@@ -8,6 +8,8 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 
+use crate::runtime_pack;
+use crate::sidecars;
 use crate::storage::DesktopStorage;
 use crate::uv_bootstrap;
 
@@ -105,8 +107,9 @@ impl TracksEngineManager {
             }
         }
 
-        let ffmpeg_ready = has_ffmpeg();
-        let path_env = augmented_path_env();
+        let sidecar_dirs = sidecars::sidecar_search_dirs(app, storage);
+        let path_env = sidecars::prepend_sidecar_dirs_to_path(&augmented_path_env(), &sidecar_dirs);
+        let ffmpeg_ready = has_ffmpeg_in_path(&path_env);
         let uv_ready = uv_bootstrap::find_existing_uv(storage, &path_env).is_some();
         let detected_tracks = find_ready_python(storage, engine_dir.as_deref());
         let detected_stt = detected_tracks
@@ -168,8 +171,9 @@ impl TracksEngineManager {
             })?;
 
         let caps = probe_python_capabilities(&python_path);
-        let ffmpeg_ready = has_ffmpeg();
-        let path_env = augmented_path_env();
+        let sidecar_dirs = sidecars::sidecar_search_dirs(app, storage);
+        let path_env = sidecars::prepend_sidecar_dirs_to_path(&augmented_path_env(), &sidecar_dirs);
+        let ffmpeg_ready = has_ffmpeg_in_path(&path_env);
         let uv_ready = uv_bootstrap::find_existing_uv(storage, &path_env).is_some();
 
         let port = pick_ephemeral_port()?;
@@ -180,6 +184,7 @@ impl TracksEngineManager {
             &storage_dir,
             &models_dir,
             &log_path,
+            &path_env,
             port,
         )?;
 
@@ -362,6 +367,10 @@ fn candidate_pythons(storage: &DesktopStorage, engine_dir: Option<&Path>) -> Vec
         }
     }
 
+    // 1. Pre-built SHA-256 verified CI Runtime Pack (highest priority)
+    candidates.push(runtime_pack::runtime_pack_python_path(storage));
+
+    // 2. App-managed uv virtualenv
     candidates.push(venv_python_path(&storage.tracks_venv_dir()));
 
     if let Some(dir) = engine_dir {
@@ -571,12 +580,11 @@ fn find_base_python() -> Option<PathBuf> {
     })
 }
 
-fn has_ffmpeg() -> bool {
-    let path_env = augmented_path_env();
+fn has_ffmpeg_in_path(path_env: &str) -> bool {
     let check = |bin: &str| {
         let mut cmd = Command::new(bin);
         cmd.arg("-version")
-            .env("PATH", &path_env)
+            .env("PATH", path_env)
             .stdout(Stdio::null())
             .stderr(Stdio::null());
         apply_no_window(&mut cmd);
@@ -672,6 +680,7 @@ fn spawn_uvicorn(
     storage_dir: &Path,
     models_dir: &Path,
     log_path: &Path,
+    path_env: &str,
     port: u16,
 ) -> Result<Child, String> {
     let db_path = storage_dir.join("jobs.sqlite3");
@@ -696,7 +705,7 @@ fn spawn_uvicorn(
         "warning",
     ])
     .current_dir(engine_dir)
-    .env("PATH", augmented_path_env())
+    .env("PATH", path_env)
     .env("TRACKS_STORAGE_DIR", storage_dir)
     .env("TRACKS_DB_PATH", db_path)
     .env("TRACKS_MODELS_DIR", models_dir)
@@ -796,6 +805,31 @@ fn run_venv_setup(
     storage: &DesktopStorage,
     engine_dir: &Path,
 ) -> Result<(), String> {
+    // 1. Prefer the CI-built, SHA-256-verified standalone Studio Runtime Pack (zero pip resolution on user device)
+    match runtime_pack::install_verified_runtime_pack(app, storage) {
+        Ok(pack_python) if is_python_with_tracks_deps(&pack_python) => {
+            let _ = app.emit(
+                "tracks:setup-log",
+                "Verified Studio AI Runtime Pack installed — starting service...",
+            );
+            return Ok(());
+        }
+        Ok(_) => {
+            let _ = app.emit(
+                "tracks:setup-log",
+                "Runtime pack incomplete; falling back to local uv provisioning...",
+            );
+        }
+        Err(pack_err) => {
+            let _ = app.emit(
+                "tracks:setup-log",
+                format!(
+                    "Pre-built runtime pack unavailable ({pack_err}); provisioning via self-contained uv..."
+                ),
+            );
+        }
+    }
+
     let venv_dir = storage.tracks_venv_dir();
     let venv_python = ensure_venv_created(app, storage)?;
     let path_env = augmented_path_env();

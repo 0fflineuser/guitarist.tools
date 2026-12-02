@@ -21,6 +21,21 @@ import {
 } from '../domain/tabBuilder';
 import { findSongsFolder } from '../domain/tabLibraryMigration';
 import { recomputeBarsMidiForTuning } from '../domain/tabModel';
+import {
+  addTrackToDocument,
+  getActiveDocumentTrack,
+  getDocumentTracks,
+  removeTrackFromDocument,
+  selectActiveTrack,
+  updateActiveTrackBars,
+  updateActiveTrackTuning,
+  updateTrackProps,
+} from '../domain/tabTracks';
+import {
+  downloadTextFile,
+  exportTabDocumentToAscii,
+  exportTabDocumentToMusicXml,
+} from '../domain/tabExporters';
 import { formatTuningShortName, normalizeGuitarTuning, type GuitarTuningConfig } from '../domain/tuning';
 import { exportTabDocumentToPdf } from '../domain/pdf/exportTabPdf';
 import { customTabToPdfDocument } from '../domain/pdf/types';
@@ -46,6 +61,7 @@ import {
 } from '../components/tabBuilder/DriveContextMenu';
 import { DriveModals, type DriveNameModalState } from '../components/tabBuilder/DriveModals';
 import { TabBuilderEditor } from '../components/tabBuilder/TabBuilderEditor';
+import { TrackStrip } from '../components/tabBuilder/TrackStrip';
 import styles from './TabBuilderPage.module.css';
 
 function formatFolderPath(folders: readonly TabFolder[], folderId: string | null): string {
@@ -307,13 +323,46 @@ export default function TabBuilderPage() {
 
   // Full-width Guitar-Pro-style Tab Editor view
   if (workingTab) {
-    const activeTabTuning = normalizeGuitarTuning(workingTab.tuning);
+    const docTracks = getDocumentTracks(workingTab);
+    const activeTrack = getActiveDocumentTrack(workingTab);
+    const activeTabTuning = normalizeGuitarTuning(activeTrack.tuning ?? workingTab.tuning);
+    const anySolo = docTracks.some((t) => Boolean(t.solo));
+    const isTrackAudible = (t: (typeof docTracks)[number]) =>
+      anySolo ? Boolean(t.solo) && !t.muted : !t.muted;
+
+    const backingTracks = docTracks
+      .filter((t) => t.id !== activeTrack.id && isTrackAudible(t))
+      .map((t) => ({ bars: t.bars, volume: t.volume ?? 0.85 }));
+    const activeTrackMuted = !isTrackAudible(activeTrack);
+
     const handleChangeActiveTabTuning = (nextTuning: GuitarTuningConfig) => {
-      updateDraftTab((cur) => ({
-        ...cur,
-        tuning: nextTuning,
-        bars: recomputeBarsMidiForTuning(cur.bars, nextTuning),
-      }));
+      updateDraftTab((cur) => {
+        const curActive = getActiveDocumentTrack(cur);
+        return updateActiveTrackTuning(
+          cur,
+          nextTuning,
+          recomputeBarsMidiForTuning(curActive.bars, nextTuning),
+        );
+      });
+    };
+
+    const handleExportMusicXml = () => {
+      const xml = exportTabDocumentToMusicXml(workingTab);
+      const slug = (workingTab.title || 'guitar-tab').replace(/[^a-z0-9_-]+/gi, '-');
+      downloadTextFile(`${slug}.musicxml`, xml, 'application/vnd.recordare.musicxml+xml');
+      showAppToast({ tone: 'info', message: `Exported ${slug}.musicxml (Guitar Pro compatible)` });
+    };
+
+    const handleCopyAscii = async () => {
+      const ascii = exportTabDocumentToAscii(workingTab);
+      try {
+        await navigator.clipboard.writeText(ascii);
+        showAppToast({ tone: 'info', message: 'Copied ASCII tablature to clipboard' });
+      } catch {
+        const slug = (workingTab.title || 'guitar-tab').replace(/[^a-z0-9_-]+/gi, '-');
+        downloadTextFile(`${slug}.txt`, ascii, 'text/plain;charset=utf-8');
+        showAppToast({ tone: 'info', message: `Downloaded ${slug}.txt` });
+      }
     };
 
     return (
@@ -369,8 +418,29 @@ export default function TabBuilderPage() {
               size="sm"
               icon="picture_as_pdf"
               onClick={() => void exportTabDocumentToPdf(customTabToPdfDocument(workingTab))}
+              title="Export engraved PDF"
             >
-              Export PDF
+              PDF
+            </Button>
+
+            <Button
+              variant="secondary"
+              size="sm"
+              icon="code"
+              onClick={handleExportMusicXml}
+              title="Export MusicXML (.musicxml) for Guitar Pro 6/7/8, TuxGuitar, or MuseScore"
+            >
+              GP / XML
+            </Button>
+
+            <Button
+              variant="secondary"
+              size="sm"
+              icon="content_copy"
+              onClick={() => void handleCopyAscii()}
+              title="Copy monospaced ASCII tab to clipboard"
+            >
+              ASCII
             </Button>
 
             <Button
@@ -403,11 +473,43 @@ export default function TabBuilderPage() {
           </div>
         </header>
 
+        <TrackStrip
+          tracks={docTracks}
+          activeTrackId={activeTrack.id}
+          onSelectTrack={(trackId) => updateDraftTab((cur) => selectActiveTrack(cur, trackId))}
+          onAddTrack={() =>
+            updateDraftTab((cur) =>
+              addTrackToDocument(cur, `Guitar ${getDocumentTracks(cur).length + 1}`, 'lead'),
+            )
+          }
+          onRenameTrack={(trackId, name) =>
+            updateDraftTab((cur) => updateTrackProps(cur, trackId, { name }))
+          }
+          onToggleMute={(trackId) =>
+            updateDraftTab((cur) => {
+              const t = getDocumentTracks(cur).find((x) => x.id === trackId);
+              return updateTrackProps(cur, trackId, { muted: !t?.muted });
+            })
+          }
+          onToggleSolo={(trackId) =>
+            updateDraftTab((cur) => {
+              const t = getDocumentTracks(cur).find((x) => x.id === trackId);
+              return updateTrackProps(cur, trackId, { solo: !t?.solo });
+            })
+          }
+          onDeleteTrack={(trackId) =>
+            updateDraftTab((cur) => removeTrackFromDocument(cur, trackId))
+          }
+        />
+
         <TabBuilderEditor
-          bars={workingTab.bars}
+          key={activeTrack.id}
+          bars={activeTrack.bars}
+          backingTracks={backingTracks}
+          activeTrackMuted={activeTrackMuted}
           bpm={workingTab.bpm}
           tuning={activeTabTuning}
-          onChangeBars={(bars) => updateDraftTab((cur) => ({ ...cur, bars }))}
+          onChangeBars={(bars) => updateDraftTab((cur) => updateActiveTrackBars(cur, bars))}
           onChangeBpm={(bpm) => updateDraftTab((cur) => ({ ...cur, bpm }))}
         />
       </div>

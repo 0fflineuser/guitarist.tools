@@ -44,19 +44,21 @@ const BUNDLE_DIR = resolve(ROOT_DIR, 'src-tauri/target/release/bundle');
 
 function parseArgs(argv) {
   let skipBuild = false;
+  let skipSidecars = false;
   let openAfter = false;
   let dryRun = false;
   let help = false;
 
   for (const arg of argv) {
     if (arg === '--skip-build') skipBuild = true;
+    else if (arg === '--skip-sidecars') skipSidecars = true;
     else if (arg === '--open' || arg === '--launch') openAfter = true;
     else if (arg === '--dry-run' || arg === '-n') dryRun = true;
     else if (arg === '--help' || arg === '-h') help = true;
     else throw new Error(`Unknown flag: ${arg}. Run with --help for usage.`);
   }
 
-  return { skipBuild, openAfter, dryRun, help };
+  return { skipBuild, skipSidecars, openAfter, dryRun, help };
 }
 
 function printHelp() {
@@ -71,10 +73,11 @@ Usage:
   npm run install:app [-- [options]]
 
 Options:
-  --skip-build    Install an already-built release bundle without running tauri build
-  --open          Launch the installed app after installation completes
-  --dry-run, -n   Preview every step without building or modifying installed files
-  --help, -h      Show this help message
+  --skip-build     Install an already-built release bundle without running tauri build
+  --skip-sidecars  Skip staging bundled ffmpeg/ffprobe/llama-server sidecars
+  --open           Launch the installed app after installation completes
+  --dry-run, -n    Preview every step without building or modifying installed files
+  --help, -h       Show this help message
 `.trim(),
   );
 }
@@ -127,7 +130,11 @@ function readTauriConfig() {
   return JSON.parse(raw);
 }
 
-function runTauriBuild(bundles, dryRun) {
+function runTauriBuild(bundles, dryRun, skipSidecars = false) {
+  if (!skipSidecars) {
+    console.log('\n0. Staging bundled standalone sidecars (FFmpeg, FFprobe, llama-server)...');
+    runCmd('node', ['scripts/fetch-sidecars.mjs'], { dryRun });
+  }
   console.log(`\n1. Building native Tauri release bundle (${bundles}) for ${process.platform}...`);
   const npxBin = process.platform === 'win32' ? 'npx.cmd' : 'npx';
   runCmd(npxBin, ['tauri', 'build', '--bundles', bundles], { dryRun });
@@ -139,7 +146,7 @@ function installMacOS(tauriConf, opts) {
   const sourceApp = resolve(BUNDLE_DIR, 'macos', appName);
 
   if (!opts.skipBuild) {
-    runTauriBuild('app', opts.dryRun);
+    runTauriBuild('app', opts.dryRun, opts.skipSidecars);
   }
 
   if (!opts.dryRun && !existsSync(sourceApp)) {
@@ -198,7 +205,7 @@ function installMacOS(tauriConf, opts) {
 function installWindows(tauriConf, opts) {
   const productName = tauriConf.productName || 'Guitarist Tools';
   if (!opts.skipBuild) {
-    runTauriBuild('nsis', opts.dryRun);
+    runTauriBuild('nsis', opts.dryRun, opts.skipSidecars);
   }
 
   const nsisInstaller = findNewestByExtension(resolve(BUNDLE_DIR, 'nsis'), '.exe');
@@ -228,7 +235,7 @@ function installWindows(tauriConf, opts) {
 function installLinux(tauriConf, opts) {
   const productName = tauriConf.productName || 'Guitarist Tools';
   if (!opts.skipBuild) {
-    runTauriBuild('appimage', opts.dryRun);
+    runTauriBuild('appimage', opts.dryRun, opts.skipSidecars);
   }
 
   const appImage = findNewestByExtension(resolve(BUNDLE_DIR, 'appimage'), '.AppImage');

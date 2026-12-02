@@ -8,6 +8,12 @@ import {
   type PlannedRoutineResult,
   type RoutineChatTurn,
 } from './geminiRoutinePlanner';
+import {
+  downloadLocalModel,
+  getLocalLlmStatus,
+  localLlmChatJson,
+  startLocalLlm,
+} from './localModelsApi';
 import { isTauriRuntime } from './nativeRhythmBridge';
 
 export const RECOMMENDED_OLLAMA_MODEL = 'qwen3:4b';
@@ -20,6 +26,7 @@ export interface OllamaStatus {
   readonly models: readonly string[];
   readonly recommendedModel: string;
   readonly error: string | null;
+  readonly engine?: 'llama-server' | 'ollama';
 }
 
 export interface OllamaPullProgress {
@@ -148,11 +155,50 @@ function normalizeModelMatches(installedModels: readonly string[], preferredMode
 }
 
 /** Checks local Ollama status & installed models (CORS-free via Tauri IPC on Desktop). */
+const BUNDLED_GGUF_ALIAS: Readonly<Record<string, string>> = {
+  'qwen3:4b': 'qwen3-4b',
+  'qwen3-4b': 'qwen3-4b',
+  'qwen2.5:3b': 'qwen2.5-3b',
+  'qwen2.5-3b': 'qwen2.5-3b',
+};
+
+function toBundledGgufId(modelName: string): string | null {
+  return BUNDLED_GGUF_ALIAS[modelName.trim().toLowerCase()] ?? null;
+}
+
+/**
+ * Inspects local routine LLM availability: prefers bundled `llama-server` (zero Ollama required)
+ * on Desktop, while remaining fully compatible with an existing Ollama daemon.
+ */
 export async function getOllamaStatus(baseUrl = DEFAULT_OLLAMA_BASE_URL): Promise<OllamaStatus> {
   const cleanUrl = baseUrl.trim().replace(/\/+$/, '') || DEFAULT_OLLAMA_BASE_URL;
   if (isTauriRuntime()) {
-    const { invoke } = await import('@tauri-apps/api/core');
-    return invoke<OllamaStatus>('get_ollama_status', { baseUrl: cleanUrl });
+    const [bundled, ollama] = await Promise.all([
+      getLocalLlmStatus().catch(() => null),
+      import('@tauri-apps/api/core')
+        .then(({ invoke }) => invoke<OllamaStatus>('get_ollama_status', { baseUrl: cleanUrl }))
+        .catch(() => null),
+    ]);
+
+    if (bundled?.binaryAvailable) {
+      const ggufAliases = bundled.installedModels.flatMap((id) => [id, id.replace('-', ':')]);
+      const combinedModels = Array.from(new Set([...ggufAliases, ...(ollama?.models ?? [])]));
+      if (bundled.installedModels.length > 0 || !ollama?.running) {
+        return {
+          installed: true,
+          running: bundled.running || bundled.installedModels.length > 0 || Boolean(ollama?.running),
+          baseUrl: cleanUrl,
+          models: combinedModels,
+          recommendedModel: RECOMMENDED_OLLAMA_MODEL,
+          error: bundled.error,
+          engine: 'llama-server',
+        };
+      }
+    }
+
+    if (ollama) {
+      return { ...ollama, engine: 'ollama' };
+    }
   }
 
   try {
@@ -189,22 +235,33 @@ export async function getOllamaStatus(baseUrl = DEFAULT_OLLAMA_BASE_URL): Promis
   }
 }
 
-/** Starts `ollama serve` on Desktop and waits until ready. */
+/** Starts bundled `llama-server` (if a GGUF is installed) or falls back to `ollama serve`. */
 export async function startOllamaService(baseUrl = DEFAULT_OLLAMA_BASE_URL): Promise<OllamaStatus> {
   if (!isTauriRuntime()) {
+    return getOllamaStatus(baseUrl);
+  }
+  const bundled = await getLocalLlmStatus().catch(() => null);
+  if (bundled?.binaryAvailable && bundled.installedModels.length > 0) {
+    await startLocalLlm(bundled.installedModels[0]!);
     return getOllamaStatus(baseUrl);
   }
   const { invoke } = await import('@tauri-apps/api/core');
   return invoke<OllamaStatus>('start_ollama_service', { baseUrl });
 }
 
-/** Pulls an Ollama model (default `qwen3:4b`) via native Tauri command on Desktop. */
+/** Downloads a bundled GGUF model directly (no Ollama needed) or falls back to `ollama pull`. */
 export async function pullOllamaModel(
   model = RECOMMENDED_OLLAMA_MODEL,
   baseUrl = DEFAULT_OLLAMA_BASE_URL,
 ): Promise<OllamaStatus> {
   if (!isTauriRuntime()) {
     throw new Error(`Run "ollama pull ${model}" in your terminal to install this model.`);
+  }
+  const bundled = await getLocalLlmStatus().catch(() => null);
+  const ggufId = toBundledGgufId(model);
+  if (bundled?.binaryAvailable && ggufId) {
+    await downloadLocalModel(ggufId);
+    return getOllamaStatus(baseUrl);
   }
   const { invoke } = await import('@tauri-apps/api/core');
   return invoke<OllamaStatus>('pull_ollama_model', { model, baseUrl });
@@ -252,14 +309,36 @@ export async function planRoutineWithOllama(options: {
   let rawJson: string;
 
   if (isTauriRuntime()) {
-    const { invoke } = await import('@tauri-apps/api/core');
-    rawJson = await invoke<string>('ollama_chat_json', {
-      baseUrl: cleanUrl,
-      model: options.model,
-      systemPrompt: OLLAMA_SYSTEM_PROMPT,
-      userPrompt,
-      formatSchema: OLLAMA_ROUTINE_JSON_SCHEMA,
-    });
+    const bundled = await getLocalLlmStatus().catch(() => null);
+    const preferredGguf = toBundledGgufId(options.model);
+    const activeGguf =
+      bundled?.binaryAvailable && bundled.installedModels.length > 0
+        ? (preferredGguf && bundled.installedModels.includes(preferredGguf)
+            ? preferredGguf
+            : bundled.installedModels[0]!)
+        : null;
+
+    if (activeGguf) {
+      rawJson = (
+        await localLlmChatJson({
+          modelId: activeGguf,
+          systemPrompt: OLLAMA_SYSTEM_PROMPT,
+          userPrompt,
+          formatSchema: OLLAMA_ROUTINE_JSON_SCHEMA,
+        })
+      )
+        .replace(/<think>[\s\S]*?<\/think>/g, '')
+        .trim();
+    } else {
+      const { invoke } = await import('@tauri-apps/api/core');
+      rawJson = await invoke<string>('ollama_chat_json', {
+        baseUrl: cleanUrl,
+        model: options.model,
+        systemPrompt: OLLAMA_SYSTEM_PROMPT,
+        userPrompt,
+        formatSchema: OLLAMA_ROUTINE_JSON_SCHEMA,
+      });
+    }
   } else {
     const response = await fetch(`${cleanUrl}/api/chat`, {
       method: 'POST',

@@ -118,6 +118,9 @@ jobs:
         if: matrix.target != 'x86_64-apple-darwin'
         run: cargo test --manifest-path src-tauri/Cargo.toml
 
+      - name: Stage bundled standalone sidecars (FFmpeg, FFprobe, llama-server)
+        run: node scripts/fetch-sidecars.mjs --target ${{ matrix.target }}
+
       - name: Build Tauri bundle & publish GitHub Release
         uses: tauri-apps/tauri-action@v0
         env:
@@ -168,3 +171,50 @@ jobs:
           test -d "$APP_PATH"
           codesign --verify --deep --strict --verbose=2 "$APP_PATH"
           codesign -dv --verbose=2 "$APP_PATH" 2>&1
+
+  build-runtime-packs:
+    name: Build Verified AI Runtime Pack (${{ matrix.label }})
+    needs: [verify, build-desktop]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: macOS Apple Silicon (ARM64)
+            platform: macos-latest
+            os: macos
+            arch: aarch64
+          - label: Windows (x64)
+            platform: windows-latest
+            os: windows
+            arch: x86_64
+          - label: Linux (x64)
+            platform: ubuntu-22.04
+            os: linux
+            arch: x86_64
+
+    runs-on: ${{ matrix.platform }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install Astral uv
+        uses: astral-sh/setup-uv@v5
+
+      - name: Build & smoke-test standalone Python/AI runtime pack
+        run: node scripts/build-runtime-pack.mjs --out-dir dist-runtime --os ${{ matrix.os }} --arch ${{ matrix.arch }}
+
+      - name: Upload verified runtime pack & SHA-256 manifest to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          TAG="${{ needs.verify.outputs.tag }}"
+          gh release upload "$TAG" \
+            "dist-runtime/tracks-runtime-${{ matrix.os }}-${{ matrix.arch }}.tar.gz" \
+            "dist-runtime/tracks-runtime-${{ matrix.os }}-${{ matrix.arch }}.tar.gz.sha256" \
+            --clobber

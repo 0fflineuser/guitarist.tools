@@ -42,7 +42,8 @@ export const TabArticulationOverlay = memo(function TabArticulationOverlay({
     geom.legatos.length === 0 &&
     geom.vibratos.length === 0 &&
     geom.slides.length === 0 &&
-    geom.ties.length === 0
+    geom.ties.length === 0 &&
+    geom.harmonics.length === 0
   ) {
     return null;
   }
@@ -85,6 +86,16 @@ export const TabArticulationOverlay = memo(function TabArticulationOverlay({
             />
           ))}
           <path d={bend.arrowPath} fill="currentColor" />
+          {bend.releaseCurve && (
+            <path
+              d={bend.releaseCurve}
+              fill="none"
+              stroke="currentColor"
+              strokeWidth={strokeW}
+              strokeLinecap="round"
+            />
+          )}
+          {bend.releaseArrowPath && <path d={bend.releaseArrowPath} fill="currentColor" />}
           <text
             x={bend.tipX}
             y={bend.labelY}
@@ -96,6 +107,21 @@ export const TabArticulationOverlay = memo(function TabArticulationOverlay({
             {bend.label}
           </text>
         </g>
+      ))}
+
+      {/* Pinch harmonic markers (`P.H.`) */}
+      {geom.harmonics.map((h) => (
+        <text
+          key={h.key}
+          x={h.x}
+          y={h.y}
+          textAnchor="middle"
+          fontSize={labelFontSize * 0.86}
+          fontWeight={700}
+          fill="currentColor"
+        >
+          {h.label}
+        </text>
       ))}
 
       {/* Prominent sawtooth vibrato waves */}

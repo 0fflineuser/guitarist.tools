@@ -174,6 +174,14 @@ export function formatMidiPitchClass(midi: number): string {
   return NOTES[pc] ?? 'C';
 }
 
+/** Returns the open-string MIDI pitch for a given string index (0 = highest string). */
+export function getStringOpenMidi(
+  stringIndex: number,
+  tuning: GuitarTuningConfig = DEFAULT_GUITAR_TUNING_CONFIG,
+): number {
+  return tuning.midiNotes[stringIndex] ?? DEFAULT_GUITAR_TUNING_CONFIG.midiNotes[stringIndex] ?? 40;
+}
+
 /** Returns tab/fretboard string labels ordered high-to-low (index 0 = 1st/highest string). */
 export function getTuningStringLabels(tuning: GuitarTuningConfig): string[] {
   const lowestPitchClass = formatMidiPitchClass(tuning.midiNotes[tuning.midiNotes.length - 1] ?? 40);

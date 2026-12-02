@@ -27,6 +27,7 @@ import {
   type TabSelectionRange,
   type TabStepPos,
 } from '../../domain/tabBuilder';
+import { formatNoteFretGlyph } from '../../domain/tabArticulationGeometry';
 import { TabArticulationOverlay } from '../tabs/TabArticulationOverlay';
 import { TabRhythmSvg } from '../tabs/TabRhythmSvg';
 import styles from './TabBuilder.module.css';
@@ -439,6 +440,29 @@ export function TabBuilderCanvas({
     [bars, containerWidthPx],
   );
 
+  // Gently auto-scroll active system row into view during playback on long multi-system tabs
+  const activePlaySystemIdx = useMemo(() => {
+    if (!playCursor) return -1;
+    return systems.findIndex((sys) => sys.bars.some((b) => b.index === playCursor.bar));
+  }, [playCursor, systems]);
+  const lastScrolledSysRef = useRef(-1);
+  const systemRefs = useRef<Map<number, HTMLDivElement>>(new Map());
+
+  useEffect(() => {
+    if (activePlaySystemIdx < 0) {
+      lastScrolledSysRef.current = -1;
+      return;
+    }
+    if (activePlaySystemIdx === lastScrolledSysRef.current) return;
+    lastScrolledSysRef.current = activePlaySystemIdx;
+    const node = systemRefs.current.get(activePlaySystemIdx);
+    if (!node) return;
+    const rect = node.getBoundingClientRect();
+    if (rect.top < 110 || rect.bottom > window.innerHeight - 40) {
+      node.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+  }, [activePlaySystemIdx]);
+
   return (
     <div
       ref={surfaceRef}
@@ -456,7 +480,14 @@ export function TabBuilderCanvas({
         const firstBeats = firstBar?.beats ?? 4;
 
         return (
-          <div key={firstBar?.index ?? sysIdx} className={styles.tabSystem}>
+          <div
+            key={firstBar?.index ?? sysIdx}
+            ref={(el) => {
+              if (el) systemRefs.current.set(sysIdx, el);
+              else systemRefs.current.delete(sysIdx);
+            }}
+            className={styles.tabSystem}
+          >
             {/* Left Clef */}
             <div
               className={`${styles.systemClef} ${sysIdx === 0 ? styles.systemClefFirst : ''}`}
@@ -527,6 +558,8 @@ export function TabBuilderCanvas({
                       isLastBar ? styles.measureFinal : '',
                       isSelectedBar ? styles.measureSelected : '',
                       isInvalidBar ? styles.measureInvalid : '',
+                      bar.repeatStart ? styles.measureRepeatStart : '',
+                      bar.repeatEnd ? styles.measureRepeatEnd : '',
                     ]
                       .filter(Boolean)
                       .join(' ')}
@@ -611,6 +644,15 @@ export function TabBuilderCanvas({
 
                       {bar.index > 0 && (bar.beats ?? 4) !== (bars[bar.index - 1]?.beats ?? 4) && (
                         <span className={`${styles.measureTimeBadge} mono-tabular`}>{bar.beats ?? 4}/4</span>
+                      )}
+
+                      {bar.repeatEnd && (
+                        <span
+                          className={`${styles.measureRepeatBadge} mono-tabular`}
+                          title={`Repeat section ${bar.repeatEnd}×`}
+                        >
+                          {bar.repeatEnd}×
+                        </span>
                       )}
 
                       {isInvalidBar && validation?.badgeLabel && (
@@ -713,7 +755,7 @@ export function TabBuilderCanvas({
                                 >
                                   {note ? (
                                     <span className={styles.fretGlyph}>
-                                      {note.tied ? `(${note.fret})` : note.fret}
+                                      {formatNoteFretGlyph(note)}
                                     </span>
                                   ) : isCursor ? (
                                     <span className={styles.cursorDot}>·</span>

@@ -174,6 +174,8 @@ export class TabPlaybackEngine {
   private lastBoardSig = '';
 
   private bars: TabBar[] = [];
+  private backingTracks: Array<{ bars: TabBar[]; volume: number }> = [];
+  private activeTrackMuted = false;
   private baseBpm = 120;
   private speedRatio = 1.0;
   private pedalboard: PedalboardConfig = createDefaultPedalboard();
@@ -203,6 +205,8 @@ export class TabPlaybackEngine {
 
   public configure(opts: {
     bars: TabBar[];
+    backingTracks?: Array<{ bars: TabBar[]; volume: number }>;
+    activeTrackMuted?: boolean;
     baseBpm: number;
     speedRatio: number;
     pedalboard: PedalboardConfig;
@@ -213,6 +217,8 @@ export class TabPlaybackEngine {
     loopRange: TabLoopRange | null;
   }): void {
     this.bars = opts.bars;
+    this.backingTracks = opts.backingTracks ?? [];
+    this.activeTrackMuted = Boolean(opts.activeTrackMuted);
     this.baseBpm = Math.max(30, Math.min(280, opts.baseBpm));
     this.speedRatio = Math.max(0.25, Math.min(1.5, opts.speedRatio));
     this.pedalboard = opts.pedalboard;
@@ -615,7 +621,7 @@ export class TabPlaybackEngine {
 
     // Only pluck newly attacked notes (skip `tied: true` sustain continuations so they ring cleanly!)
     const attackNotes = col.notes.filter((n) => !n.tied);
-    if (attackNotes.length > 0) {
+    if (!this.activeTrackMuted && attackNotes.length > 0) {
       const strokeAccent = this.pickStrokeCount++ % 2 === 0 ? 1.0 : 0.91;
       attackNotes.forEach((note, idx) => {
         const effectiveTech = note.technique ?? (col.isPalmMuted ? 'pm' : undefined);
@@ -627,9 +633,47 @@ export class TabPlaybackEngine {
           effectiveTech,
           note.stringIndex,
           strokeAccent,
-          note.bendSemitones,
+          {
+            bendSemitones: note.bendSemitones,
+            bendStyle: note.bendStyle,
+            dead: note.dead,
+            harmonic: note.harmonic,
+          },
         );
       });
+    }
+
+    // Schedule synchronized multi-track backing tracks on the exact same Web Audio clock
+    if (this.backingTracks.length > 0) {
+      for (let tIdx = 0; tIdx < this.backingTracks.length; tIdx += 1) {
+        const bt = this.backingTracks[tIdx]!;
+        const btBar = bt.bars[bar.index];
+        if (!btBar || bt.volume <= 0.01) continue;
+        const btStepExact = (col.stepInBar * btBar.stepsPerBar) / Math.max(1, bar.stepsPerBar);
+        const btStep = Math.round(btStepExact);
+        if (Math.abs(btStepExact - btStep) > 0.01) continue;
+        const btCol = btBar.columns[btStep];
+        if (!btCol) continue;
+        const btAttacks = btCol.notes.filter((n) => !n.tied);
+        btAttacks.forEach((note, idx) => {
+          const effectiveTech = note.technique ?? (btCol.isPalmMuted ? 'pm' : undefined);
+          const durSec = Math.max(0.12, (note.durationSteps ?? 1) * stepSec);
+          this.pluckMidi(
+            note.midiNote,
+            time + idx * 0.004,
+            durSec,
+            effectiveTech,
+            100 + tIdx * 10 + note.stringIndex,
+            0.78 * bt.volume,
+            {
+              bendSemitones: note.bendSemitones,
+              bendStyle: note.bendStyle,
+              dead: note.dead,
+              harmonic: note.harmonic,
+            },
+          );
+        });
+      }
     }
 
     // Notify low-latency tab matcher only for newly attacked notes (never penalize holding a tie!)
@@ -664,7 +708,12 @@ export class TabPlaybackEngine {
     technique?: TabNote['technique'],
     stringIndex?: number,
     velocity = 1.0,
-    bendSemitones?: number,
+    extras?: {
+      bendSemitones?: number;
+      bendStyle?: TabNote['bendStyle'];
+      dead?: boolean;
+      harmonic?: TabNote['harmonic'];
+    },
   ): void {
     if (!this.ctx || !this.chain) return;
 
@@ -694,7 +743,7 @@ export class TabPlaybackEngine {
         preferNeighborShift: false,
         pan: -0.82,
         detuneCents: -2.5,
-      }, bendSemitones);
+      }, extras);
       const rightOffsetSec = 0.011 + ((strokeIdx % 4) * 0.0012);
       const right = this.scheduleVoiceTake(
         midiNote,
@@ -708,7 +757,7 @@ export class TabPlaybackEngine {
           pan: 0.82,
           detuneCents: 2.5,
         },
-        bendSemitones,
+        extras,
       );
       if (left) createdVoices.push(left);
       if (right) createdVoices.push(right);
@@ -718,7 +767,7 @@ export class TabPlaybackEngine {
         preferNeighborShift: strokeIdx % 4 >= 2,
         pan: 0,
         detuneCents: 0,
-      }, bendSemitones);
+      }, extras);
       if (single) createdVoices.push(single);
     }
 
@@ -740,16 +789,22 @@ export class TabPlaybackEngine {
     technique: TabNote['technique'],
     velocity: number,
     take: { strokeIndex: number; preferNeighborShift: boolean; pan: number; detuneCents: number },
-    bendSemitones?: number,
+    extras?: {
+      bendSemitones?: number;
+      bendStyle?: TabNote['bendStyle'];
+      dead?: boolean;
+      harmonic?: TabNote['harmonic'];
+    },
   ): ActiveVoiceHandle | null {
     if (!this.ctx || !this.chain) return null;
 
+    const effectiveMidi = extras?.harmonic === 'pinch' ? midiNote + 12 : midiNote;
     const realSample = this.sampleBank?.getNoteSample(
-      midiNote,
+      effectiveMidi,
       take.strokeIndex,
       take.preferNeighborShift,
     );
-    const buffer = realSample?.buffer ?? this.getPluckBuffer(midiNote, technique, durSec);
+    const buffer = realSample?.buffer ?? this.getPluckBuffer(effectiveMidi, extras?.dead ? 'pm' : technique, durSec);
     if (!buffer) return null;
 
     const isRealSample = realSample !== null && realSample !== undefined;
@@ -760,27 +815,40 @@ export class TabPlaybackEngine {
     src.buffer = buffer;
     src.playbackRate.setValueAtTime(detunedRate, time);
 
-    if (technique === 'b') {
-      const semitones = bendSemitones && bendSemitones > 0 ? bendSemitones : 2;
-      src.playbackRate.linearRampToValueAtTime(
-        detunedRate * Math.pow(2, semitones / 12),
-        time + Math.min(0.16, durSec * 0.55),
-      );
-    } else if (technique === 's') {
+    if (technique === 'b' && !extras?.dead) {
+      const semitones = extras?.bendSemitones && extras.bendSemitones > 0 ? extras.bendSemitones : 2;
+      const bentRate = detunedRate * Math.pow(2, semitones / 12);
+      const style = extras?.bendStyle ?? 'bend';
+      if (style === 'pre-bend') {
+        src.playbackRate.setValueAtTime(bentRate, time);
+        src.playbackRate.linearRampToValueAtTime(detunedRate, time + Math.min(0.28, durSec * 0.72));
+      } else if (style === 'bend-release') {
+        const upEnd = time + Math.min(0.14, durSec * 0.38);
+        const downEnd = time + Math.min(0.32, durSec * 0.82);
+        src.playbackRate.linearRampToValueAtTime(bentRate, upEnd);
+        src.playbackRate.linearRampToValueAtTime(detunedRate, downEnd);
+      } else {
+        src.playbackRate.linearRampToValueAtTime(bentRate, time + Math.min(0.16, durSec * 0.55));
+      }
+    } else if (technique === 's' && !extras?.dead) {
       src.playbackRate.setValueAtTime(detunedRate * Math.pow(2, -2 / 12), time);
       src.playbackRate.linearRampToValueAtTime(detunedRate, time + Math.min(0.09, durSec * 0.35));
     }
 
-    const isPm = technique === 'pm';
+    const isDead = Boolean(extras?.dead);
+    const isPm = technique === 'pm' || isDead;
     const isLegato = technique === 'h' || technique === 'p';
 
     // Real FreePats DI peaks at 0 dBFS; scale cleanly to authentic guitar DI level (-11.7 dBFS)
     const diCalib = isRealSample ? (isPm ? 0.31 : 0.26) : 1.0;
-    const gainLevel = Math.max(0.08, Math.min(1.05, velocity * diCalib * (isLegato ? 0.84 : 1.0)));
+    const gainLevel = Math.max(
+      0.06,
+      Math.min(1.05, velocity * diCalib * (isDead ? 0.45 : isLegato ? 0.84 : 1.0)),
+    );
 
-    const rawHold = isPm ? Math.min(0.135, durSec * 0.72) : durSec;
-    const holdDur = isPm ? Math.max(0.075, rawHold) : Math.min(3.8, Math.max(0.12, rawHold));
-    const releaseDur = isPm ? 0.024 : 0.055;
+    const rawHold = isDead ? 0.042 : isPm ? Math.min(0.135, durSec * 0.72) : durSec;
+    const holdDur = isDead ? 0.042 : isPm ? Math.max(0.075, rawHold) : Math.min(3.8, Math.max(0.12, rawHold));
+    const releaseDur = isDead ? 0.015 : isPm ? 0.024 : 0.055;
     const releaseStart = Math.max(time + 0.025, time + holdDur - releaseDur);
 
     const env = this.ctx.createGain();

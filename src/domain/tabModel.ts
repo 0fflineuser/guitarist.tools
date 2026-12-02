@@ -6,17 +6,32 @@ import {
 
 export type TabTrackRole = 'rhythm' | 'lead' | 'solo' | 'clean' | 'custom';
 
+export type BendStyle = 'bend' | 'bend-release' | 'pre-bend';
+export type HarmonicKind = 'natural' | 'pinch';
+
 export interface TabNote {
   stringIndex: number; // 0 = highest string (e) ... stringCount - 1 = lowest string
   fret: number;
   midiNote: number;
   /** Duration in grid steps of the containing bar (e.g. on 16-step bar: 1=16th, 2=8th, 4=quarter, 8=half, 16=whole). */
   durationSteps?: number;
+  /** True when note duration is dotted (1.5x base value). */
+  dotted?: boolean;
+  /** Tuplet subdivision marker (e.g. 3 for triplet). */
+  tuplet?: 3;
+  /** True when this note is a percussive muted/dead note (`X`). */
+  dead?: boolean;
+  /** Optional harmonic articulation (`natural` = `<12>`, `pinch` = `P.H.`). */
+  harmonic?: HarmonicKind;
+  /** True when note rings across subsequent notes (`let ring`). */
+  letRing?: boolean;
   /** True when this note is a tied sustain continuation (printed in parentheses like `(7)` — held, not re-plucked). */
   tied?: boolean;
   technique?: 'h' | 'p' | 'b' | 's' | 'v' | 'pm';
   /** Optional bend pitch amount in semitones (1 = ½ step, 2 = full/1 step [default], 3 = 1½, 4 = 2). */
   bendSemitones?: number;
+  /** Bend contour style (`bend` upward [default], `bend-release` up+down, `pre-bend`). */
+  bendStyle?: BendStyle;
 }
 
 export interface TabColumn {
@@ -38,6 +53,10 @@ export interface TabBar {
   bpm?: number;
   /** Optional printed section header (e.g. "Intro 1", "Verse 2", "Chorus", "Solo"). */
   section?: string;
+  /** True when a repeat-open barline (`|:`) begins at this measure. */
+  repeatStart?: boolean;
+  /** When set (>= 2), a repeat-close barline (`:|`) ends at this measure with this repeat count. */
+  repeatEnd?: number;
   columns: TabColumn[];
 }
 

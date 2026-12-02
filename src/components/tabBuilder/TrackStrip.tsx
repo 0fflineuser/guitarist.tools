@@ -1,0 +1,126 @@
+import { useState } from 'react';
+import type { TabEditorTrack } from '../../domain/tabBuilder';
+import styles from './TabBuilder.module.css';
+
+interface TrackStripProps {
+  tracks: readonly TabEditorTrack[];
+  activeTrackId: string;
+  onSelectTrack: (trackId: string) => void;
+  onAddTrack: () => void;
+  onRenameTrack: (trackId: string, name: string) => void;
+  onToggleMute: (trackId: string) => void;
+  onToggleSolo: (trackId: string) => void;
+  onDeleteTrack: (trackId: string) => void;
+}
+
+/** Compact Guitar-Pro-style multi-track switcher bar with Mute/Solo/Rename/Add controls. */
+export function TrackStrip({
+  tracks,
+  activeTrackId,
+  onSelectTrack,
+  onAddTrack,
+  onRenameTrack,
+  onToggleMute,
+  onToggleSolo,
+  onDeleteTrack,
+}: TrackStripProps) {
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [nameDraft, setNameDraft] = useState('');
+
+  const commitRename = (trackId: string) => {
+    const trimmed = nameDraft.trim();
+    if (trimmed) onRenameTrack(trackId, trimmed);
+    setEditingId(null);
+  };
+
+  return (
+    <div className={styles.trackStrip} role="region" aria-label="Song tracks">
+      <span className={styles.trackStripLabel}>Tracks</span>
+      <div className={styles.trackPills}>
+        {tracks.map((track) => {
+          const isActive = track.id === activeTrackId;
+          const isEditing = editingId === track.id;
+          return (
+            <div
+              key={track.id}
+              className={`${styles.trackPill} ${isActive ? styles.trackPillActive : ''}`}
+            >
+              {isEditing ? (
+                <input
+                  type="text"
+                  className={styles.trackRenameInput}
+                  value={nameDraft}
+                  autoFocus
+                  aria-label="Track name"
+                  onChange={(e) => setNameDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') commitRename(track.id);
+                    if (e.key === 'Escape') setEditingId(null);
+                  }}
+                  onBlur={() => commitRename(track.id)}
+                />
+              ) : (
+                <button
+                  type="button"
+                  className={styles.trackSelectBtn}
+                  onClick={() => onSelectTrack(track.id)}
+                  onDoubleClick={() => {
+                    setEditingId(track.id);
+                    setNameDraft(track.name);
+                  }}
+                  title="Click to edit track · Double-click to rename"
+                >
+                  {track.name}
+                </button>
+              )}
+
+              {tracks.length > 1 && (
+                <>
+                  <button
+                    type="button"
+                    className={`${styles.trackMsBtn} ${track.muted ? styles.trackMuteOn : ''}`}
+                    aria-pressed={Boolean(track.muted)}
+                    onClick={() => onToggleMute(track.id)}
+                    title={`Mute ${track.name}`}
+                  >
+                    M
+                  </button>
+                  <button
+                    type="button"
+                    className={`${styles.trackMsBtn} ${track.solo ? styles.trackSoloOn : ''}`}
+                    aria-pressed={Boolean(track.solo)}
+                    onClick={() => onToggleSolo(track.id)}
+                    title={`Solo ${track.name}`}
+                  >
+                    S
+                  </button>
+                  <button
+                    type="button"
+                    className={styles.trackDeleteBtn}
+                    onClick={() => onDeleteTrack(track.id)}
+                    aria-label={`Remove ${track.name}`}
+                    title={`Remove ${track.name}`}
+                  >
+                    ×
+                  </button>
+                </>
+              )}
+            </div>
+          );
+        })}
+
+        <button
+          type="button"
+          className={styles.addTrackBtn}
+          onClick={onAddTrack}
+          title="Add another synchronized instrument track (e.g. Lead Guitar, Harmony, Bass)"
+        >
+          <span className="material-symbols-outlined" aria-hidden="true">
+            add
+          </span>
+          <span>Add Track</span>
+        </button>
+      </div>
+    </div>
+  );
+}
