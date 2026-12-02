@@ -63,7 +63,7 @@ export interface TabBuilderToolbarProps {
   onChangeVolume: (volume: number) => void;
   onJumpToSection: (barIndex: number) => void;
   onJumpToInvalidBar: () => void;
-  onChangeTimeSig: (beats: number) => void;
+  onChangeTimeSig: (beats: number, beatType: 4 | 8) => void;
   onOpenPedalboard: () => void;
   onSelectDuration: (dur: NoteDurationId) => void;
   onToggleDotted: () => void;
@@ -72,15 +72,32 @@ export interface TabBuilderToolbarProps {
   onSetBendSemitones: (semitones: number) => void;
   onSetBendStyle: (style: BendStyle) => void;
   onToggleDeadNote: () => void;
+  onToggleGhostNote: () => void;
+  onToggleLetRing: () => void;
+  onToggleAccent: () => void;
   onToggleHarmonic: (kind: HarmonicKind) => void;
   onToggleTie: () => void;
   onClearSelectionOrNote: () => void;
   onToggleAutoAdvance: () => void;
   onToggleGuitarInput: () => void;
   onDismissSelection: () => void;
+  onOpenShortcuts: () => void;
   onUndo: () => void;
   onRedo: () => void;
 }
+
+const TIME_SIGNATURES: readonly { readonly value: string; readonly beats: number; readonly beatType: 4 | 8; readonly label: string }[] = [
+  { value: '4/4', beats: 4, beatType: 4, label: '4/4' },
+  { value: '3/4', beats: 3, beatType: 4, label: '3/4' },
+  { value: '2/4', beats: 2, beatType: 4, label: '2/4' },
+  { value: '5/4', beats: 5, beatType: 4, label: '5/4' },
+  { value: '6/4', beats: 6, beatType: 4, label: '6/4' },
+  { value: '7/4', beats: 7, beatType: 4, label: '7/4' },
+  { value: '6/8', beats: 6, beatType: 8, label: '6/8' },
+  { value: '7/8', beats: 7, beatType: 8, label: '7/8' },
+  { value: '9/8', beats: 9, beatType: 8, label: '9/8' },
+  { value: '12/8', beats: 12, beatType: 8, label: '12/8' },
+];
 
 const SPEED_OPTIONS = [0.5, 0.75, 0.9, 1.0, 1.15] as const;
 
@@ -161,12 +178,16 @@ export function TabBuilderToolbar({
   onSetBendSemitones,
   onSetBendStyle,
   onToggleDeadNote,
+  onToggleGhostNote,
+  onToggleLetRing,
+  onToggleAccent,
   onToggleHarmonic,
   onToggleTie,
   onClearSelectionOrNote,
   onToggleAutoAdvance,
   onToggleGuitarInput,
   onDismissSelection,
+  onOpenShortcuts,
   onUndo,
   onRedo,
 }: TabBuilderToolbarProps) {
@@ -237,6 +258,8 @@ export function TabBuilderToolbar({
   }, []);
 
   const currentBeats = activeBar?.beats ?? 4;
+  const currentBeatType = activeBar?.beatType ?? 4;
+  const currentTimeSigValue = `${currentBeats}/${currentBeatType}`;
   const activeSectionBar = activeBar?.index ?? 0;
 
   return (
@@ -376,15 +399,18 @@ export function TabBuilderToolbar({
             <label className={styles.inlineSelect} title="Measure time signature">
               <span>Time</span>
               <select
-                value={currentBeats}
-                onChange={(e) => onChangeTimeSig(Number(e.target.value))}
+                value={currentTimeSigValue}
+                onChange={(e) => {
+                  const chosen = TIME_SIGNATURES.find((t) => t.value === e.target.value);
+                  if (chosen) onChangeTimeSig(chosen.beats, chosen.beatType);
+                }}
                 aria-label="Measure time signature"
               >
-                <option value={4}>4/4</option>
-                <option value={3}>3/4</option>
-                <option value={5}>5/4</option>
-                <option value={2}>2/4</option>
-                <option value={6}>6/4</option>
+                {TIME_SIGNATURES.map((ts) => (
+                  <option key={ts.value} value={ts.value}>
+                    {ts.label}
+                  </option>
+                ))}
               </select>
             </label>
 
@@ -525,6 +551,36 @@ export function TabBuilderToolbar({
             <button
               type="button"
               className={`${styles.tbBtn} ${styles.tbMono}`}
+              aria-pressed={Boolean(activeNote?.ghost)}
+              onClick={onToggleGhostNote}
+              title="Ghost note — soft velocity (O)"
+            >
+              (n)
+            </button>
+
+            <button
+              type="button"
+              className={`${styles.tbBtn} ${styles.tbMono}`}
+              aria-pressed={Boolean(activeNote?.letRing)}
+              onClick={onToggleLetRing}
+              title="Let ring — extended sustain (I)"
+            >
+              L.R.
+            </button>
+
+            <button
+              type="button"
+              className={`${styles.tbBtn} ${styles.tbMono}`}
+              aria-pressed={Boolean(activeNote?.accent)}
+              onClick={onToggleAccent}
+              title="Accented note (A)"
+            >
+              &gt;
+            </button>
+
+            <button
+              type="button"
+              className={`${styles.tbBtn} ${styles.tbMono}`}
               aria-pressed={activeNote?.harmonic === 'natural'}
               onClick={() => onToggleHarmonic('natural')}
               title="Natural harmonic <12> (N)"
@@ -549,7 +605,7 @@ export function TabBuilderToolbar({
                 selection ? Boolean(selectionSummary?.allTied) : Boolean(activeNote?.tied)
               }
               onClick={onToggleTie}
-              title={selection ? 'Toggle tie across selection (T)' : 'Tie note sustain (T)'}
+              title={selection ? 'Toggle tie across selection (L / T)' : 'Tie note sustain (L / T)'}
             >
               ⌒ Tie
             </button>
@@ -612,10 +668,21 @@ export function TabBuilderToolbar({
               aria-label="Redo"
               aria-disabled={!canRedo}
               onClick={() => canRedo && onRedo()}
-              title="Redo (Cmd/Ctrl+Shift+Z)"
+              title="Redo (Cmd/Ctrl+Shift+Z or Cmd/Ctrl+Y)"
             >
               <span className="material-symbols-outlined" aria-hidden="true">
                 redo
+              </span>
+            </button>
+            <button
+              type="button"
+              className={styles.tbBtn}
+              aria-label="Guitar Pro keyboard shortcuts"
+              onClick={onOpenShortcuts}
+              title="Keyboard shortcuts (?)"
+            >
+              <span className="material-symbols-outlined" aria-hidden="true">
+                keyboard
               </span>
             </button>
           </div>

@@ -412,6 +412,151 @@ export function advanceCursorSteps(
   };
 }
 
+/** Toggles ghost note (`(n)` soft velocity) at cursor or across a selection range. */
+export function toggleGhostNote(
+  bars: readonly TabBar[],
+  cursor: TabCursor,
+  selection: TabSelectionRange | null,
+): TabBar[] {
+  let anyGhost = false;
+  for (let b = 0; b < bars.length; b += 1) {
+    for (let s = 0; s < bars[b]!.columns.length; s += 1) {
+      const inTarget = selection
+        ? isStepInSelection(b, s, selection)
+        : b === cursor.barIndex && s === cursor.stepInBar;
+      if (!inTarget) continue;
+      if (bars[b]!.columns[s]!.notes.some((n) => (selection || n.stringIndex === cursor.stringIndex) && n.ghost)) {
+        anyGhost = true;
+      }
+    }
+  }
+  const nextGhost = !anyGhost;
+  return mapTargetNotes(bars, cursor, selection, (note) => ({
+    ...note,
+    ghost: nextGhost || undefined,
+    accent: nextGhost ? undefined : note.accent,
+    dead: nextGhost ? undefined : note.dead,
+  }));
+}
+
+/** Toggles let ring (`let ring` extended sustain) at cursor or across a selection range. */
+export function toggleLetRing(
+  bars: readonly TabBar[],
+  cursor: TabCursor,
+  selection: TabSelectionRange | null,
+): TabBar[] {
+  let anyLetRing = false;
+  for (let b = 0; b < bars.length; b += 1) {
+    for (let s = 0; s < bars[b]!.columns.length; s += 1) {
+      const inTarget = selection
+        ? isStepInSelection(b, s, selection)
+        : b === cursor.barIndex && s === cursor.stepInBar;
+      if (!inTarget) continue;
+      if (bars[b]!.columns[s]!.notes.some((n) => (selection || n.stringIndex === cursor.stringIndex) && n.letRing)) {
+        anyLetRing = true;
+      }
+    }
+  }
+  const nextLetRing = !anyLetRing;
+  return mapTargetNotes(bars, cursor, selection, (note) => ({
+    ...note,
+    letRing: nextLetRing || undefined,
+  }));
+}
+
+/** Toggles accent (`>` emphasized attack) at cursor or across a selection range. */
+export function toggleAccent(
+  bars: readonly TabBar[],
+  cursor: TabCursor,
+  selection: TabSelectionRange | null,
+): TabBar[] {
+  let anyAccent = false;
+  for (let b = 0; b < bars.length; b += 1) {
+    for (let s = 0; s < bars[b]!.columns.length; s += 1) {
+      const inTarget = selection
+        ? isStepInSelection(b, s, selection)
+        : b === cursor.barIndex && s === cursor.stepInBar;
+      if (!inTarget) continue;
+      if (bars[b]!.columns[s]!.notes.some((n) => (selection || n.stringIndex === cursor.stringIndex) && n.accent)) {
+        anyAccent = true;
+      }
+    }
+  }
+  const nextAccent = !anyAccent;
+  return mapTargetNotes(bars, cursor, selection, (note) => ({
+    ...note,
+    accent: nextAccent || undefined,
+    ghost: nextAccent ? undefined : note.ghost,
+  }));
+}
+
+/** Cycles alternate ending (volta) bracket on a bar: none -> 1st ending -> 2nd ending -> none. */
+export function cycleBarVolta(bars: readonly TabBar[], barIndex: number): TabBar[] {
+  if (!bars[barIndex]) return [...bars];
+  return bars.map((bar, idx) => {
+    if (idx !== barIndex) return bar;
+    const nextVolta = !bar.volta ? 1 : bar.volta === 1 ? 2 : undefined;
+    return { ...bar, volta: nextVolta };
+  });
+}
+
+/**
+ * Expands a score's bars into the exact Guitar Pro playback sequence honoring repeat barlines
+ * (`repeatStart` `|:`, `repeatEnd` `:| Nx`) and alternate endings (`volta` `1.` / `2.`).
+ * Bounded safely so malformed repeat configurations can never infinite-loop.
+ */
+export function buildPlaybackBarOrder(bars: readonly TabBar[], maxBars = 4096): number[] {
+  if (bars.length === 0) return [];
+  const order: number[] = [];
+  const passCountByEndBar = new Map<number, number>();
+  let repeatAnchor = 0;
+  let i = 0;
+
+  while (i < bars.length && order.length < maxBars) {
+    const bar = bars[i]!;
+    if (bar.repeatStart) {
+      repeatAnchor = i;
+    }
+
+    // Determine current repeat pass for the enclosing repeat block (1-based)
+    let upcomingEndIdx = -1;
+    for (let k = i; k < bars.length; k += 1) {
+      if (k > i && bars[k]!.repeatStart) break;
+      if (bars[k]!.repeatEnd && bars[k]!.repeatEnd! >= 2) {
+        upcomingEndIdx = k;
+        break;
+      }
+    }
+    const currentPass = upcomingEndIdx >= 0 ? (passCountByEndBar.get(upcomingEndIdx) ?? 0) + 1 : 1;
+
+    // Skip 1st ending on repeat pass 2+ if a 2nd ending exists after the repeat end
+    if (bar.volta === 1 && currentPass > 1 && upcomingEndIdx >= i) {
+      const nextAfterRepeat = upcomingEndIdx + 1;
+      if (nextAfterRepeat < bars.length && bars[nextAfterRepeat]!.volta === 2) {
+        i = nextAfterRepeat;
+        continue;
+      }
+    }
+
+    order.push(i);
+
+    if (bar.repeatEnd && bar.repeatEnd >= 2) {
+      const completedPasses = (passCountByEndBar.get(i) ?? 0) + 1;
+      passCountByEndBar.set(i, completedPasses);
+      if (completedPasses < bar.repeatEnd) {
+        i = repeatAnchor;
+        continue;
+      }
+      // Repeat finished: advance anchor past this closed repeat block
+      repeatAnchor = i + 1;
+    }
+
+    i += 1;
+  }
+
+  return order;
+}
+
 /** Finds the closest playable (stringIndex, fret) to `preferredString` for a detected MIDI pitch. */
 export function findBestTabPositionForMidi(
   midiNote: number,

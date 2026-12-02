@@ -21,6 +21,10 @@ export interface TabNote {
   tuplet?: 3;
   /** True when this note is a percussive muted/dead note (`X`). */
   dead?: boolean;
+  /** True when this note is a soft ghost note (`(n)`) played quietly (~45% velocity). */
+  ghost?: boolean;
+  /** True when this note is accented (`>`) with extra pick attack (~125% velocity). */
+  accent?: boolean;
   /** Optional harmonic articulation (`natural` = `<12>`, `pinch` = `P.H.`). */
   harmonic?: HarmonicKind;
   /** True when note rings across subsequent notes (`let ring`). */
@@ -47,8 +51,10 @@ export interface TabBar {
   /** Printed measure number from the PDF (e.g. starts at 5 after a 4-bar intro rest). */
   barNumber?: number;
   stepsPerBar: number; // typically 8 or 16 (or 10/20 for 5/4, 4 for 2/4)
-  /** Beats per measure (defaults to 4 for 4/4 time; 5 for 5/4; 2 for 2/4). */
+  /** Beats per measure (defaults to 4 for 4/4 time; 5 for 5/4; 6 for 6/8; 12 for 12/8). */
   beats?: number;
+  /** Time signature denominator (4 for quarter-note beat [default], 8 for eighth-note compound meters like 6/8 or 12/8). */
+  beatType?: 4 | 8;
   /** Optional mid-song tempo change printed at this measure (e.g. 180 or 208 BPM). */
   bpm?: number;
   /** Optional printed section header (e.g. "Intro 1", "Verse 2", "Chorus", "Solo"). */
@@ -57,6 +63,8 @@ export interface TabBar {
   repeatStart?: boolean;
   /** When set (>= 2), a repeat-close barline (`:|`) ends at this measure with this repeat count. */
   repeatEnd?: number;
+  /** Optional alternate ending bracket (`1` = 1st ending, `2` = 2nd ending). */
+  volta?: number;
   columns: TabColumn[];
 }
 

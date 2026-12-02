@@ -174,6 +174,26 @@ const TabMeasureView = memo(function TabMeasureView({
     if (spanStart >= 0) spans.push({ start: spanStart, end: spanEnd });
     return spans;
   }, [bar.columns]);
+  const letRingSpans = useMemo(() => {
+    const spans: Array<{ start: number; end: number }> = [];
+    let spanStart = -1;
+    let spanEnd = -1;
+    for (let i = 0; i < bar.columns.length; i++) {
+      const col = bar.columns[i]!;
+      if (col.notes.length === 0) continue;
+      const rings = col.notes.some((n) => n.letRing);
+      if (rings) {
+        if (spanStart < 0) spanStart = i;
+        spanEnd = i;
+      } else if (spanStart >= 0) {
+        spans.push({ start: spanStart, end: spanEnd });
+        spanStart = -1;
+        spanEnd = -1;
+      }
+    }
+    if (spanStart >= 0) spans.push({ start: spanStart, end: spanEnd });
+    return spans;
+  }, [bar.columns]);
   const colGridStyle = useMemo(
     () => ({
       gridTemplateColumns: computeBarColumnGeometry(bar.columns, Math.max(40, barWidthPx - SHEET_STAFF_PADDING_X_PX * 2))
@@ -184,7 +204,14 @@ const TabMeasureView = memo(function TabMeasureView({
 
   return (
     <div
-      className={[styles.measure, isLastBarOfSong ? styles.measureFinal : ''].filter(Boolean).join(' ')}
+      className={[
+        styles.measure,
+        isLastBarOfSong ? styles.measureFinal : '',
+        bar.repeatStart ? styles.measureRepeatStart : '',
+        bar.repeatEnd ? styles.measureRepeatEnd : '',
+      ]
+        .filter(Boolean)
+        .join(' ')}
     >
       <div className={styles.measureMetaRow}>
         <button
@@ -204,6 +231,16 @@ const TabMeasureView = memo(function TabMeasureView({
             {bar.section ?? ''}
             {bar.section && bar.bpm ? ' · ' : ''}
             {bar.bpm ? `♩=${bar.bpm}` : ''}
+          </span>
+        )}
+        {bar.volta && (
+          <span className={`${styles.measureVoltaBracket} mono-tabular`} title={`Alternate ending ${bar.volta}`}>
+            {bar.volta}.
+          </span>
+        )}
+        {bar.repeatEnd && (
+          <span className={`${styles.measureRepeatBadge} mono-tabular`} title={`Repeat ${bar.repeatEnd}×`}>
+            {bar.repeatEnd}×
           </span>
         )}
       </div>
@@ -314,6 +351,8 @@ const TabMeasureView = memo(function TabMeasureView({
                         styles.engravedFret,
                         'mono-tabular',
                         note.tied ? styles.fretTied : '',
+                        note.ghost ? styles.fretGhost : '',
+                        note.accent ? styles.fretAccent : '',
                         isActiveCol ? styles.fretActive : '',
                         matchChar === 'h' ? styles.fretHit : '',
                         matchChar === 'm' ? styles.fretMiss : '',
@@ -350,6 +389,20 @@ const TabMeasureView = memo(function TabMeasureView({
                 style={{ gridColumn: `${span.start + 1} / ${span.end + 2}` }}
               >
                 <span>P.M.</span>
+                {span.end > span.start && <span className={styles.pmDashLine} />}
+              </div>
+            ))}
+          </div>
+        )}
+        {letRingSpans.length > 0 && (
+          <div className={styles.pmGrid} style={colGridStyle} aria-label="Let ring spans">
+            {letRingSpans.map((span) => (
+              <div
+                key={`lr-${span.start}-${span.end}`}
+                className={`${styles.letRingRail} ${span.start === span.end ? styles.pmRailSingle : ''} mono-tabular`}
+                style={{ gridColumn: `${span.start + 1} / ${span.end + 2}` }}
+              >
+                <span>let ring</span>
                 {span.end > span.start && <span className={styles.pmDashLine} />}
               </div>
             ))}
@@ -435,7 +488,7 @@ const TabSystemRow = memo(function TabSystemRow({
               </div>
               <div className={styles.timeSigStack}>
                 <span>{sys.bars[0]?.beats ?? 4}</span>
-                <span>4</span>
+                <span>{sys.bars[0]?.beatType ?? 4}</span>
               </div>
             </div>
           ) : (

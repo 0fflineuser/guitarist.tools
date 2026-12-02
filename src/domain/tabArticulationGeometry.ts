@@ -56,11 +56,11 @@ export interface BarArticulationGeometry {
   readonly harmonics: readonly HarmonicTagGraphic[];
 }
 
-/** Formats a fret numeral with dead-note (`X`), natural harmonic (`<12>`), or tie (`(12)`) notation. */
+/** Formats a fret numeral with dead-note (`X`), natural harmonic (`<12>`), ghost (`(12)`), or tie (`(12)`) notation. */
 export function formatNoteFretGlyph(note: TabNote): string {
   if (note.dead) return 'X';
   if (note.harmonic === 'natural') return `<${note.fret}>`;
-  if (note.tied) return `(${note.fret})`;
+  if (note.tied || note.ghost) return `(${note.fret})`;
   return String(note.fret);
 }
 

@@ -1,4 +1,5 @@
 import type { TabBar, TabColumn, TabNote } from '../domain/tabModel';
+import { buildPlaybackBarOrder } from '../domain/tabAuthoringOps';
 import { createDefaultPedalboard, type PedalboardConfig } from '../domain/pedalboard';
 import { getSharedAudioContext } from './audioContext';
 import { getGuitarDiSampleBank, type GuitarDiSampleBank } from './guitarSampleBank';
@@ -187,6 +188,8 @@ export class TabPlaybackEngine {
   private isPlaying = false;
   private startSessionId = 0;
   private loopIteration = 0;
+  private playbackOrder: number[] = [];
+  private curOrderIdx = 0;
   private curBar = 0;
   private curStep = 0;
   private nextStepTime = 0;
@@ -217,6 +220,7 @@ export class TabPlaybackEngine {
     loopRange: TabLoopRange | null;
   }): void {
     this.bars = opts.bars;
+    this.playbackOrder = buildPlaybackBarOrder(opts.bars);
     this.backingTracks = opts.backingTracks ?? [];
     this.activeTrackMuted = Boolean(opts.activeTrackMuted);
     this.baseBpm = Math.max(30, Math.min(280, opts.baseBpm));
@@ -278,6 +282,9 @@ export class TabPlaybackEngine {
 
       const clampedBar = Math.max(0, Math.min(this.bars.length - 1, startPos.bar));
       const maxStep = Math.max(0, (this.bars[clampedBar]?.stepsPerBar ?? 8) - 1);
+      this.playbackOrder = buildPlaybackBarOrder(this.bars);
+      const foundOrderIdx = this.playbackOrder.indexOf(clampedBar);
+      this.curOrderIdx = foundOrderIdx >= 0 ? foundOrderIdx : 0;
       this.curBar = clampedBar;
       this.curStep = Math.max(0, Math.min(maxStep, startPos.step));
       this.loopIteration = 0;
@@ -498,7 +505,8 @@ export class TabPlaybackEngine {
       const col = bar.columns[this.curStep];
       const effectiveBpm = this.getEffectiveBpmAtBar(this.curBar);
       const beats = bar.beats ?? 4;
-      const barSec = (60 / effectiveBpm) * beats;
+      const beatType = bar.beatType ?? 4;
+      const barSec = (60 / effectiveBpm) * (beats * (4 / beatType));
       const stepSec = barSec / Math.max(1, bar.stepsPerBar);
 
       if (col) {
@@ -515,6 +523,8 @@ export class TabPlaybackEngine {
       ) {
         this.curBar = activeLoop.startBar;
         this.curStep = activeLoop.startStep;
+        const foundIdx = this.playbackOrder.indexOf(this.curBar);
+        if (foundIdx >= 0) this.curOrderIdx = foundIdx;
         this.loopIteration++;
         continue;
       }
@@ -522,10 +532,32 @@ export class TabPlaybackEngine {
       this.curStep++;
       if (this.curStep >= bar.stepsPerBar) {
         this.curStep = 0;
+        if (!activeLoop && this.playbackOrder.length > 0) {
+          this.curOrderIdx += 1;
+          if (this.curOrderIdx < this.playbackOrder.length) {
+            this.curBar = this.playbackOrder[this.curOrderIdx]!;
+            continue;
+          }
+          if (this.loopEnabled) {
+            this.curOrderIdx = 0;
+            this.curBar = this.playbackOrder[0] ?? 0;
+            this.loopIteration++;
+            continue;
+          }
+          const remainingMs = Math.max(20, (this.nextStepTime - this.ctx.currentTime) * 1000);
+          const id = window.setTimeout(() => {
+            this.uiTimers.delete(id);
+            this.stop();
+            this.onEnded?.();
+          }, remainingMs);
+          this.uiTimers.add(id);
+          return;
+        }
         this.curBar++;
         if (this.curBar >= this.bars.length) {
           if (this.loopEnabled) {
             this.curBar = 0;
+            this.curOrderIdx = 0;
             this.curStep = 0;
             this.loopIteration++;
             continue;
@@ -580,7 +612,10 @@ export class TabPlaybackEngine {
       if (!nextCol) break;
 
       const curBarBpm = this.getEffectiveBpmAtBar(curBar.index);
-      const curBarStepSec = ((60 / curBarBpm) * (curBar.beats ?? 4)) / Math.max(1, curBar.stepsPerBar);
+      const curBarBeatType = curBar.beatType ?? 4;
+      const curBarStepSec =
+        ((60 / curBarBpm) * ((curBar.beats ?? 4) * (4 / curBarBeatType))) /
+        Math.max(1, curBar.stepsPerBar);
 
       // Entire sustain-only empty bar (e.g. tied chord holding across bar 41 in Run To The Hills)
       if (curBar.columns.every((c) => c.notes.length === 0) && scanStep === 0) {
@@ -599,7 +634,8 @@ export class TabPlaybackEngine {
       scanStep += tiedSteps;
     }
 
-    return Math.min(4.1, Math.max(0.12, totalSec));
+    const letRingMultiplier = note.letRing ? 2.4 : 1.0;
+    return Math.min(4.1, Math.max(0.12, totalSec * letRingMultiplier));
   }
 
   private scheduleColumn(
@@ -626,13 +662,14 @@ export class TabPlaybackEngine {
       attackNotes.forEach((note, idx) => {
         const effectiveTech = note.technique ?? (col.isPalmMuted ? 'pm' : undefined);
         const sustainSec = this.computeNoteSustainSec(bar, col.stepInBar, note, stepSec);
+        const dynamicScale = note.ghost ? 0.45 : note.accent ? 1.25 : 1.0;
         this.pluckMidi(
           note.midiNote,
           time + idx * 0.004,
           sustainSec,
           effectiveTech,
           note.stringIndex,
-          strokeAccent,
+          strokeAccent * dynamicScale,
           {
             bendSemitones: note.bendSemitones,
             bendStyle: note.bendStyle,

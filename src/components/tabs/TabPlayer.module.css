@@ -765,12 +765,75 @@
     color: var(--status-danger);
   }
 
-  .fretTied {
+  .fretTied,
+  .fretGhost {
     color: var(--text-muted);
     font-weight: var(--weight-medium);
     font-size: calc(0.61rem * var(--tab-zoom, 1));
     letter-spacing: -0.05em;
     padding: 0 0.02rem;
+  }
+
+  .fretGhost {
+    opacity: 0.78;
+  }
+
+  .fretAccent {
+    color: var(--accent-primary);
+    text-decoration: underline;
+    text-underline-offset: 1px;
+  }
+
+  .measureRepeatStart .measureStaff::before {
+    content: '';
+    position: absolute;
+    inset-inline-start: 0;
+    inset-block: var(--staff-inset);
+    inline-size: 3px;
+    background: var(--text-primary);
+    box-shadow: 3px 0 0 var(--surface-panel), 4.5px 0 0 var(--border-strong);
+    pointer-events: none;
+    z-index: 3;
+  }
+
+  .measureRepeatEnd .measureStaff::after {
+    inline-size: 4px;
+    background: transparent;
+    border-inline-start: 1.25px solid var(--border-strong);
+    border-inline-end: 2.5px solid var(--text-primary);
+  }
+
+  .measureVoltaBracket {
+    display: inline-flex;
+    align-items: center;
+    padding: 0 0.25rem;
+    margin-inline-start: 0.2rem;
+    border-inline-start: 1.5px solid var(--accent-primary);
+    border-block-start: 1.5px solid var(--accent-primary);
+    color: var(--accent-primary);
+    font-size: calc(0.6rem * var(--tab-zoom, 1));
+    font-weight: var(--weight-bold);
+    line-height: 1.1;
+  }
+
+  .measureRepeatBadge {
+    margin-inline-start: auto;
+    font-size: calc(0.58rem * var(--tab-zoom, 1));
+    font-weight: var(--weight-semibold);
+    color: var(--accent-primary);
+  }
+
+  .letRingRail {
+    display: flex;
+    align-items: center;
+    gap: 0.14rem;
+    font-size: 0.5rem;
+    font-style: italic;
+    font-weight: var(--weight-semibold);
+    color: var(--accent-primary);
+    line-height: 1;
+    white-space: nowrap;
+    min-inline-size: 0;
   }
 
   .measureFooter {

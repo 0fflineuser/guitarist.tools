@@ -22,6 +22,7 @@ interface BarContextMenuProps {
   onLoopBar: (barIndex: number) => void;
   onToggleRepeatStart: (barIndex: number) => void;
   onToggleRepeatEnd: (barIndex: number) => void;
+  onCycleVolta: (barIndex: number) => void;
   onEditLabel: (barIndex: number) => void;
   onEditTempo: (barIndex: number) => void;
   onDelete: (barIndex: number) => void;
@@ -44,6 +45,7 @@ export function BarContextMenu({
   onLoopBar,
   onToggleRepeatStart,
   onToggleRepeatEnd,
+  onCycleVolta,
   onEditLabel,
   onEditTempo,
   onDelete,
@@ -282,6 +284,18 @@ export function BarContextMenu({
               last_page
             </span>
             <span>Repeat End (:| 2×/4×)</span>
+          </button>
+
+          <button
+            type="button"
+            className={styles.barContextItem}
+            onPointerMove={(e) => e.currentTarget.focus({ preventScroll: true })}
+            onClick={() => runAction(onCycleVolta)}
+          >
+            <span className="material-symbols-outlined" aria-hidden="true">
+              looks_one
+            </span>
+            <span>Alternate Ending (1. / 2.)</span>
           </button>
 
           <button

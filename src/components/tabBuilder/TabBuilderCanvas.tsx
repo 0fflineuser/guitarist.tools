@@ -499,6 +499,7 @@ export function TabBuilderCanvas({
         const sysBars = sys.bars;
         const firstBar = sysBars[0];
         const firstBeats = firstBar?.beats ?? 4;
+        const firstBeatType = firstBar?.beatType ?? 4;
 
         return (
           <div
@@ -531,7 +532,7 @@ export function TabBuilderCanvas({
                     </div>
                     <div className={styles.timeSigStack}>
                       <span>{firstBeats}</span>
-                      <span>4</span>
+                      <span>{firstBeatType}</span>
                     </div>
                   </div>
                 ) : (
@@ -566,13 +567,26 @@ export function TabBuilderCanvas({
                 const beatSteps = Math.max(1, Math.round(bar.stepsPerBar / (bar.beats ?? 4)));
 
                 const pmSpans: Array<{ start: number; end: number }> = [];
+                const letRingSpans: Array<{ start: number; end: number }> = [];
                 bar.columns.forEach((col, idx) => {
                   const isPm = col.isPalmMuted || col.notes.some((n) => n.technique === 'pm');
-                  if (!isPm) return;
-                  const last = pmSpans[pmSpans.length - 1];
-                  if (last && idx === last.end + 1) last.end = idx;
-                  else pmSpans.push({ start: idx, end: idx });
+                  if (isPm) {
+                    const last = pmSpans[pmSpans.length - 1];
+                    if (last && idx === last.end + 1) last.end = idx;
+                    else pmSpans.push({ start: idx, end: idx });
+                  }
+                  const isLetRing = col.notes.some((n) => n.letRing);
+                  if (isLetRing) {
+                    const last = letRingSpans[letRingSpans.length - 1];
+                    if (last && idx === last.end + 1) last.end = idx;
+                    else letRingSpans.push({ start: idx, end: idx });
+                  }
                 });
+                const prevBar = bar.index > 0 ? bars[bar.index - 1] : undefined;
+                const timeSigChanged =
+                  bar.index > 0 &&
+                  ((bar.beats ?? 4) !== (prevBar?.beats ?? 4) ||
+                    (bar.beatType ?? 4) !== (prevBar?.beatType ?? 4));
 
                 return (
                   <div
@@ -666,8 +680,19 @@ export function TabBuilderCanvas({
                         </button>
                       ) : null}
 
-                      {bar.index > 0 && (bar.beats ?? 4) !== (bars[bar.index - 1]?.beats ?? 4) && (
-                        <span className={`${styles.measureTimeBadge} mono-tabular`}>{bar.beats ?? 4}/4</span>
+                      {timeSigChanged && (
+                        <span className={`${styles.measureTimeBadge} mono-tabular`}>
+                          {bar.beats ?? 4}/{bar.beatType ?? 4}
+                        </span>
+                      )}
+
+                      {bar.volta && (
+                        <span
+                          className={`${styles.measureVoltaBracket} mono-tabular`}
+                          title={`Alternate ending ${bar.volta}`}
+                        >
+                          {bar.volta}.
+                        </span>
                       )}
 
                       {bar.repeatEnd && (
@@ -761,6 +786,8 @@ export function TabBuilderCanvas({
                                     isCursor ? styles.cellCursor : '',
                                     note ? styles.cellHasNote : '',
                                     note?.tied ? styles.cellTied : '',
+                                    note?.ghost ? styles.cellGhost : '',
+                                    note?.accent ? styles.cellAccent : '',
                                     isPlayingNote ? styles.cellPlaying : '',
                                     matchStatus === 'hit' ? styles.cellHit : '',
                                     matchStatus === 'miss' ? styles.cellMiss : '',
@@ -817,6 +844,20 @@ export function TabBuilderCanvas({
                               style={{ gridColumn: `${span.start + 1} / ${span.end + 2}` }}
                             >
                               <span>P.M.</span>
+                              {span.end > span.start && <span className={styles.pmDashLine} />}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                      {letRingSpans.length > 0 && (
+                        <div className={styles.pmGrid} style={colGrid} aria-hidden="true">
+                          {letRingSpans.map((span) => (
+                            <div
+                              key={`lr-${span.start}-${span.end}`}
+                              className={`${styles.letRingRail} mono-tabular`}
+                              style={{ gridColumn: `${span.start + 1} / ${span.end + 2}` }}
+                            >
+                              <span>let ring</span>
                               {span.end > span.start && <span className={styles.pmDashLine} />}
                             </div>
                           ))}

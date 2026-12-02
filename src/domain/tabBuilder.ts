@@ -95,10 +95,14 @@ export function createUid(prefix: string): string {
   return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
 }
 
-/** Converts a musical duration (e.g. `1/8`) into exact grid steps for a bar's beats/stepsPerBar. */
-export function durationIdToSteps(durationId: NoteDurationId, bar: Pick<TabBar, 'beats' | 'stepsPerBar'>): number {
+/** Converts a musical duration (e.g. `1/8`) into exact grid steps for a bar's beats/beatType/stepsPerBar. */
+export function durationIdToSteps(
+  durationId: NoteDurationId,
+  bar: Pick<TabBar, 'beats' | 'beatType' | 'stepsPerBar'>,
+): number {
   const beats = bar.beats ?? 4;
-  const sixteenthsPerBar = Math.max(4, beats * 4);
+  const beatType = bar.beatType ?? 4;
+  const sixteenthsPerBar = Math.max(4, Math.round(beats * (16 / beatType)));
   const stepsPerSixteenth = bar.stepsPerBar / sixteenthsPerBar;
   const opt = DURATION_OPTIONS.find((d) => d.id === durationId) ?? DURATION_OPTIONS[1]!;
   return Math.max(1, Math.min(bar.stepsPerBar, Math.round(opt.sixteenths * stepsPerSixteenth)));
@@ -107,10 +111,11 @@ export function durationIdToSteps(durationId: NoteDurationId, bar: Pick<TabBar, 
 /** Infers the closest standard duration button (`1/16`..`1/1`) for a note's `durationSteps`. */
 export function stepsToDurationId(
   durationSteps: number | undefined,
-  bar: Pick<TabBar, 'beats' | 'stepsPerBar'>,
+  bar: Pick<TabBar, 'beats' | 'beatType' | 'stepsPerBar'>,
 ): NoteDurationId {
   const beats = bar.beats ?? 4;
-  const sixteenthsPerBar = Math.max(4, beats * 4);
+  const beatType = bar.beatType ?? 4;
+  const sixteenthsPerBar = Math.max(4, Math.round(beats * (16 / beatType)));
   const sixteenths = (Math.max(1, durationSteps ?? 1) * sixteenthsPerBar) / Math.max(1, bar.stepsPerBar);
   let best = DURATION_OPTIONS[1]!;
   let bestDiff = Infinity;
@@ -196,7 +201,15 @@ export function setFretAtCursor(
     midiNote,
     durationSteps,
     ...(existing?.technique ? { technique: existing.technique } : col.isPalmMuted ? { technique: 'pm' } : {}),
+    ...(existing?.bendSemitones !== undefined ? { bendSemitones: existing.bendSemitones } : {}),
+    ...(existing?.bendStyle ? { bendStyle: existing.bendStyle } : {}),
     ...(existing?.tied ? { tied: existing.tied } : {}),
+    ...(existing?.ghost ? { ghost: existing.ghost } : {}),
+    ...(existing?.accent ? { accent: existing.accent } : {}),
+    ...(existing?.letRing ? { letRing: existing.letRing } : {}),
+    ...(existing?.harmonic ? { harmonic: existing.harmonic } : {}),
+    ...(existing?.dotted ? { dotted: existing.dotted } : {}),
+    ...(existing?.tuplet ? { tuplet: existing.tuplet } : {}),
   };
 
   const nextNotes = [
@@ -457,19 +470,30 @@ export function deleteMeasure(bars: readonly TabBar[], barIndex: number): TabBar
   return reindexBars(bars.filter((_, idx) => idx !== barIndex));
 }
 
-/** Updates a bar's time signature, grid subdivision (8th vs 16th), section label, or tempo mark. */
+/** Updates a bar's time signature, grid subdivision (8th vs 16th), section label, volta, or tempo mark. */
 export function updateMeasureMeta(
   bars: readonly TabBar[],
   barIndex: number,
-  patch: { beats?: number; stepsPerBeat?: 2 | 4; section?: string; bpm?: number | undefined },
+  patch: {
+    beats?: number;
+    beatType?: 4 | 8;
+    stepsPerBeat?: 2 | 4;
+    section?: string;
+    bpm?: number | undefined;
+    volta?: number | undefined;
+  },
 ): TabBar[] {
   const target = bars[barIndex];
   if (!target) return [...bars];
 
   const nextBeats = patch.beats ?? target.beats ?? 4;
+  const nextBeatType = patch.beatType ?? target.beatType ?? 4;
+  const defaultStepsPerBeat = nextBeatType === 8 ? 2 : 4;
   const curStepsPerBeat = Math.max(2, Math.round(target.stepsPerBar / (target.beats ?? 4)));
-  const nextStepsPerBeat = patch.stepsPerBeat ?? (curStepsPerBeat >= 4 ? 4 : 2);
-  const nextStepsPerBar = nextBeats * nextStepsPerBeat;
+  const nextStepsPerBeat =
+    patch.stepsPerBeat ??
+    (patch.beatType !== undefined ? defaultStepsPerBeat : curStepsPerBeat >= 4 ? 4 : 2);
+  const nextStepsPerBar = Math.max(4, Math.min(32, nextBeats * nextStepsPerBeat));
 
   let nextColumns = target.columns;
   if (nextStepsPerBar !== target.stepsPerBar) {
@@ -507,10 +531,12 @@ export function updateMeasureMeta(
         : {
             ...b,
             beats: nextBeats,
+            beatType: nextBeatType === 4 ? undefined : nextBeatType,
             stepsPerBar: nextStepsPerBar,
             columns: nextColumns,
             section: patch.section !== undefined ? (patch.section.trim() || undefined) : b.section,
             bpm: 'bpm' in patch ? patch.bpm : b.bpm,
+            volta: 'volta' in patch ? patch.volta : b.volta,
           },
     ),
   );

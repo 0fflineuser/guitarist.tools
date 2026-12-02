@@ -78,6 +78,7 @@ function buildNoteXml(
   if (note.tied) notations.push('<tied type="stop"/>');
   if (note.technique === 's') notations.push('<slide type="start"/>');
   if (note.technique === 'v') notations.push('<ornaments><wavy-line type="start"/></ornaments>');
+  if (note.accent) notations.push('<articulations><accent/></articulations>');
   notations.push(`<technical>${technical.join('')}</technical>`);
 
   const lines = ['      <note>'];
@@ -90,6 +91,7 @@ function buildNoteXml(
   lines.push(`        <type>${type}</type>`);
   if (note.dotted) lines.push('        <dot/>');
   if (note.dead) lines.push('        <notehead>x</notehead>');
+  else if (note.ghost) lines.push('        <notehead parentheses="yes">normal</notehead>');
   lines.push(`        <notations>${notations.join('')}</notations>`);
   lines.push('      </note>');
   return lines.join('\n');
@@ -98,28 +100,43 @@ function buildNoteXml(
 function buildMeasureXml(
   bar: TabBar,
   barIdx: number,
+  prevBar: TabBar | undefined,
   tuning: GuitarTuningConfig,
   baseBpm: number,
 ): string {
   const beats = bar.beats ?? 4;
+  const beatType = bar.beatType ?? 4;
   const steps = Math.max(1, bar.stepsPerBar || bar.columns.length || 16);
-  const divisions = Math.max(1, Math.round(steps / beats));
-  const sixteenthsPerStep = (beats * 4) / steps;
+  const quartersPerBar = beats * (4 / beatType);
+  const divisions = Math.max(1, Math.round(steps / Math.max(0.5, quartersPerBar)));
+  const sixteenthsPerStep = (quartersPerBar * 4) / steps;
 
   const out: string[] = [`    <measure number="${bar.barNumber ?? barIdx + 1}">`];
 
-  if (bar.repeatStart) {
-    out.push('      <barline location="left"><bar-style>heavy-light</bar-style><repeat direction="forward"/></barline>');
+  if (bar.repeatStart || bar.volta) {
+    const parts: string[] = [];
+    if (bar.repeatStart) parts.push('<bar-style>heavy-light</bar-style><repeat direction="forward"/>');
+    if (bar.volta) parts.push(`<ending number="${bar.volta}" type="start"/>`);
+    out.push(`      <barline location="left">${parts.join('')}</barline>`);
   }
+
+  const timeChanged =
+    barIdx > 0 &&
+    ((prevBar?.beats ?? 4) !== beats || (prevBar?.beatType ?? 4) !== beatType);
 
   if (barIdx === 0) {
     out.push('      <attributes>');
     out.push(`        <divisions>${divisions}</divisions>`);
-    out.push(`        <time><beats>${beats}</beats><beat-type>4</beat-type></time>`);
+    out.push(`        <time><beats>${beats}</beats><beat-type>${beatType}</beat-type></time>`);
     out.push('        <clef><sign>TAB</sign><line>5</line></clef>');
     out.push('        <staff-details>');
     out.push(buildStaffTuningXml(tuning));
     out.push('        </staff-details>');
+    out.push('      </attributes>');
+  } else if (timeChanged) {
+    out.push('      <attributes>');
+    out.push(`        <divisions>${divisions}</divisions>`);
+    out.push(`        <time><beats>${beats}</beats><beat-type>${beatType}</beat-type></time>`);
     out.push('      </attributes>');
   }
 
@@ -165,10 +182,15 @@ function buildMeasureXml(
     out.push(`      <note><rest/><duration>${restDivs}</duration><type>${sixteenthsToXmlType(restDivs * sixteenthsPerStep)}</type></note>`);
   }
 
-  if (bar.repeatEnd) {
-    out.push(
-      `      <barline location="right"><bar-style>light-heavy</bar-style><repeat direction="backward" times="${bar.repeatEnd}"/></barline>`,
-    );
+  if (bar.repeatEnd || bar.volta) {
+    const parts: string[] = [];
+    if (bar.repeatEnd) {
+      parts.push(`<bar-style>light-heavy</bar-style><repeat direction="backward" times="${bar.repeatEnd}"/>`);
+    }
+    if (bar.volta) {
+      parts.push(`<ending number="${bar.volta}" type="${bar.repeatEnd ? 'stop' : 'discontinue'}"/>`);
+    }
+    out.push(`      <barline location="right">${parts.join('')}</barline>`);
   }
 
   out.push('    </measure>');
@@ -191,7 +213,9 @@ export function exportTabDocumentToMusicXml(doc: CustomTabDocument): string {
   const parts = tracks
     .map((t, idx) => {
       const tuning = normalizeGuitarTuning(t.tuning ?? doc.tuning);
-      const measures = t.bars.map((b, bIdx) => buildMeasureXml(b, bIdx, tuning, doc.bpm)).join('\n');
+      const measures = t.bars
+        .map((b, bIdx) => buildMeasureXml(b, bIdx, t.bars[bIdx - 1], tuning, doc.bpm))
+        .join('\n');
       return `  <part id="P${idx + 1}">\n${measures}\n  </part>`;
     })
     .join('\n');

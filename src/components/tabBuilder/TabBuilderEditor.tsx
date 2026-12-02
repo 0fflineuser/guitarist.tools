@@ -36,14 +36,18 @@ import {
 import {
   advanceCursorSteps,
   copyStepsToClipboard,
+  cycleBarVolta,
   findBestTabPositionForMidi,
   pasteClipboardAtCursor,
   setBendStyleAtCursor,
   shiftNoteStringKeepPitch,
+  toggleAccent,
   toggleBarRepeat,
   toggleDeadNoteAtCursor,
   toggleDottedNotes,
+  toggleGhostNote,
   toggleHarmonic,
+  toggleLetRing,
   toggleTripletNotes,
   transposeNotes,
   type TabNoteClipboard,
@@ -64,6 +68,7 @@ import { PedalboardModal } from '../tabs/PedalboardModal';
 import { BarContextMenu, type BarContextMenuState } from './BarContextMenu';
 import { TabBuilderToolbar, type TabSectionAnchor } from './TabBuilderToolbar';
 import { TabBuilderCanvas } from './TabBuilderCanvas';
+import { TabShortcutsModal } from './TabShortcutsModal';
 import styles from './TabBuilder.module.css';
 
 export interface TabBuilderEditorProps {
@@ -149,6 +154,7 @@ export function TabBuilderEditor({
   const [countInStatus, setCountInStatus] = useState<{ beat: number; total: number } | null>(null);
   const [playCursor, setPlayCursor] = useState<{ bar: number; step: number } | null>(null);
   const [pedalboardOpen, setPedalboardOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [namStatus, setNamStatus] = useState<{
     state: 'idle' | 'loading' | 'ready' | 'error';
     message?: string;
@@ -816,6 +822,42 @@ export function TabBuilderEditor({
     setCursor((c) => ({ ...c, barIndex: first.barIndex, stepInBar: 0 }));
   }, [barValidation.invalidBars]);
 
+  const handleToggleGhostNote = useCallback(() => {
+    commitBars(toggleGhostNote(bars, safeCursor, safeSelection), 'Toggled ghost note');
+  }, [bars, commitBars, safeCursor, safeSelection]);
+
+  const handleToggleLetRing = useCallback(() => {
+    commitBars(toggleLetRing(bars, safeCursor, safeSelection), 'Toggled let ring');
+  }, [bars, commitBars, safeCursor, safeSelection]);
+
+  const handleToggleAccent = useCallback(() => {
+    commitBars(toggleAccent(bars, safeCursor, safeSelection), 'Toggled accent');
+  }, [bars, commitBars, safeCursor, safeSelection]);
+
+  const handleCycleVolta = useCallback(
+    (barIndex: number) => {
+      commitBars(cycleBarVolta(bars, barIndex), `Updated alternate ending on bar ${barIndex + 1}`);
+    },
+    [bars, commitBars],
+  );
+
+  const handleCutSelectionOrNote = useCallback(() => {
+    const copied = copyStepsToClipboard(bars, safeCursor, safeSelection);
+    if (!copied) return;
+    setNoteClipboard(copied);
+    const cleared = safeSelection ? clearRange(bars, safeSelection) : clearNoteAtCursor(bars, safeCursor);
+    commitBars(cleared, `Cut ${copied.steps.length} step(s)`);
+    showAppToast({ tone: 'info', message: `Cut ${copied.steps.length} note step(s)` });
+  }, [bars, commitBars, safeCursor, safeSelection]);
+
+  const handleSelectAllBars = useCallback(() => {
+    if (bars.length === 0) return;
+    const lastIdx = bars.length - 1;
+    const lastStep = Math.max(0, (bars[lastIdx]?.stepsPerBar ?? 16) - 1);
+    setSelection({ startBar: 0, startStep: 0, endBar: lastIdx, endStep: lastStep });
+    setStatusMessage(`Selected all ${bars.length} bars`);
+  }, [bars]);
+
   const handleCanvasKeyDown = useCallback(
     (e: KeyboardEvent<HTMLDivElement>) => {
       const key = e.key;
@@ -825,6 +867,43 @@ export function TabBuilderEditor({
         e.preventDefault();
         if (e.shiftKey) handleRedo();
         else handleUndo();
+        return;
+      }
+
+      if (mod && key.toLowerCase() === 'y') {
+        e.preventDefault();
+        handleRedo();
+        return;
+      }
+
+      if (mod && key.toLowerCase() === 'a') {
+        e.preventDefault();
+        handleSelectAllBars();
+        return;
+      }
+
+      if (mod && key.toLowerCase() === 'x') {
+        e.preventDefault();
+        handleCutSelectionOrNote();
+        return;
+      }
+
+      if (mod && key.toLowerCase() === 'd') {
+        e.preventDefault();
+        handleDuplicateBarAt(safeCursor.barIndex);
+        return;
+      }
+
+      if ((mod && key === 'Enter') || key === 'Insert') {
+        e.preventDefault();
+        const next = insertMeasureAfter(bars, safeCursor.barIndex);
+        commitBars(next, `Inserted bar after bar ${safeCursor.barIndex + 1}`);
+        setSelection(null);
+        setCursor({
+          barIndex: Math.min(next.length - 1, safeCursor.barIndex + 1),
+          stepInBar: 0,
+          stringIndex: safeCursor.stringIndex,
+        });
         return;
       }
 
@@ -842,6 +921,29 @@ export function TabBuilderEditor({
       if (mod && key.toLowerCase() === 'v' && noteClipboard) {
         e.preventDefault();
         commitBars(pasteClipboardAtCursor(bars, safeCursor, noteClipboard), 'Pasted note steps');
+        return;
+      }
+
+      if (key === 'Home' || key === 'End') {
+        e.preventDefault();
+        digitBufRef.current = null;
+        setSelection(null);
+        shiftAnchorRef.current = null;
+        if (mod) {
+          const targetBar = key === 'Home' ? 0 : Math.max(0, bars.length - 1);
+          const targetStep =
+            key === 'Home' ? 0 : Math.max(0, (bars[targetBar]?.stepsPerBar ?? 16) - 1);
+          setCursor((c) => ({ ...c, barIndex: targetBar, stepInBar: targetStep }));
+        } else {
+          const targetStep = key === 'Home' ? 0 : Math.max(0, (safeBar?.stepsPerBar ?? 16) - 1);
+          setCursor((c) => ({ ...c, stepInBar: targetStep }));
+        }
+        return;
+      }
+
+      if (key === '?') {
+        e.preventDefault();
+        setShortcutsOpen((v) => !v);
         return;
       }
 
@@ -960,6 +1062,24 @@ export function TabBuilderEditor({
         return;
       }
 
+      if (key === '/') {
+        e.preventDefault();
+        commitBars(toggleTripletNotes(bars, safeCursor, safeSelection), 'Toggled triplet subdivision');
+        return;
+      }
+
+      if (key === '[') {
+        e.preventDefault();
+        commitBars(toggleBarRepeat(bars, safeCursor.barIndex, 'start'), `Toggled repeat start on bar ${safeCursor.barIndex + 1}`);
+        return;
+      }
+
+      if (key === ']') {
+        e.preventDefault();
+        commitBars(toggleBarRepeat(bars, safeCursor.barIndex, 'end'), `Toggled repeat end on bar ${safeCursor.barIndex + 1}`);
+        return;
+      }
+
       if (key === 'Backspace' || key === 'Delete') {
         e.preventDefault();
         handleClearSelectionOrNote();
@@ -967,9 +1087,29 @@ export function TabBuilderEditor({
       }
 
       const lower = key.toLowerCase();
+      if (lower === 'm' && e.shiftKey) {
+        e.preventDefault();
+        handleEditBarLabel(safeCursor.barIndex);
+        return;
+      }
       if (lower === 'x') {
         e.preventDefault();
         handleToggleDeadNote();
+        return;
+      }
+      if (lower === 'o') {
+        e.preventDefault();
+        handleToggleGhostNote();
+        return;
+      }
+      if (lower === 'i') {
+        e.preventDefault();
+        handleToggleLetRing();
+        return;
+      }
+      if (lower === 'a' || key === '>') {
+        e.preventDefault();
+        handleToggleAccent();
         return;
       }
       if (lower === 'n') {
@@ -1004,7 +1144,7 @@ export function TabBuilderEditor({
         handleToggleTechnique(techMap[lower]!);
         return;
       }
-      if (lower === 't') {
+      if (lower === 't' || lower === 'l') {
         e.preventDefault();
         handleToggleTie();
         return;
@@ -1025,11 +1165,18 @@ export function TabBuilderEditor({
       bars,
       commitBars,
       handleClearSelectionOrNote,
+      handleCutSelectionOrNote,
+      handleDuplicateBarAt,
+      handleEditBarLabel,
       handleRedo,
+      handleSelectAllBars,
       handleSelectDuration,
+      handleToggleAccent,
       handleToggleDeadNote,
       handleToggleDotted,
+      handleToggleGhostNote,
       handleToggleHarmonic,
+      handleToggleLetRing,
       handleTogglePlay,
       handleToggleTechnique,
       handleToggleTie,
@@ -1093,8 +1240,11 @@ export function TabBuilderEditor({
         onChangeVolume={setVolume}
         onJumpToSection={handleJumpToSection}
         onJumpToInvalidBar={handleJumpToInvalidBar}
-        onChangeTimeSig={(beats) =>
-          commitBars(updateMeasureMeta(bars, safeCursor.barIndex, { beats }), `Set time signature ${beats}/4`)
+        onChangeTimeSig={(beats, beatType) =>
+          commitBars(
+            updateMeasureMeta(bars, safeCursor.barIndex, { beats, beatType }),
+            `Set time signature ${beats}/${beatType}`,
+          )
         }
         onOpenPedalboard={() => setPedalboardOpen(true)}
         onSelectDuration={handleSelectDuration}
@@ -1104,6 +1254,9 @@ export function TabBuilderEditor({
         onSetBendSemitones={handleSetBendSemitones}
         onSetBendStyle={handleSetBendStyle}
         onToggleDeadNote={handleToggleDeadNote}
+        onToggleGhostNote={handleToggleGhostNote}
+        onToggleLetRing={handleToggleLetRing}
+        onToggleAccent={handleToggleAccent}
         onToggleHarmonic={handleToggleHarmonic}
         onToggleTie={handleToggleTie}
         onClearSelectionOrNote={handleClearSelectionOrNote}
@@ -1113,6 +1266,7 @@ export function TabBuilderEditor({
           setSelection(null);
           shiftAnchorRef.current = null;
         }}
+        onOpenShortcuts={() => setShortcutsOpen(true)}
         onUndo={handleUndo}
         onRedo={handleRedo}
       />
@@ -1154,6 +1308,7 @@ export function TabBuilderEditor({
         onLoopBar={handleLoopBarAt}
         onToggleRepeatStart={handleToggleRepeatStart}
         onToggleRepeatEnd={handleToggleRepeatEnd}
+        onCycleVolta={handleCycleVolta}
         onEditLabel={handleEditBarLabel}
         onEditTempo={handleEditBarTempo}
         onDelete={handleDeleteBarAt}
@@ -1161,31 +1316,27 @@ export function TabBuilderEditor({
 
       <div className={styles.shortcutStrip}>
         <span>
-          <kbd>Right-Click Bar</kbd> Insert / Duplicate / Repeats / Tempo
+          <kbd>Right-Click Bar</kbd> Insert / Repeats / Voltas / Tempo
         </span>
         <span>
-          <kbd>⌘C</kbd>/<kbd>⌘V</kbd> Copy/Paste Notes
+          <kbd>⌘C</kbd>/<kbd>⌘X</kbd>/<kbd>⌘V</kbd> Copy/Cut/Paste
         </span>
         <span>
-          <kbd>⌥↑↓</kbd> Shift String
+          <kbd>⌥↑↓</kbd> Shift String · <kbd>⇧⌥↑↓</kbd> Transpose
         </span>
         <span>
-          <kbd>⇧⌥↑↓</kbd> Transpose
+          <kbd>L</kbd> Tie · <kbd>O</kbd> Ghost · <kbd>I</kbd> Let Ring · <kbd>A</kbd> Accent · <kbd>X</kbd> Dead
         </span>
         <span>
-          <kbd>.</kbd> Dotted
-        </span>
-        <span>
-          <kbd>X</kbd> Dead · <kbd>N</kbd>/<kbd>K</kbd> Harmonics · <kbd>R</kbd> Rest
-        </span>
-        <span>
-          <kbd>⌘S</kbd> Save
+          <kbd>[</kbd>/<kbd>]</kbd> Repeats · <kbd>?</kbd> All Shortcuts
         </span>
       </div>
 
       <p role="status" className="sr-only">
         {statusMessage}
       </p>
+
+      <TabShortcutsModal open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
 
       <PedalboardModal
         open={pedalboardOpen}
