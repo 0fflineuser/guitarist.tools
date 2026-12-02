@@ -29,6 +29,15 @@ export function triggerMetronomeClick(
     envelope.gain.setValueAtTime(gain * 0.65, time);
     envelope.gain.exponentialRampToValueAtTime(0.001, time + 0.055);
     osc.connect(envelope);
+    osc.onended = () => {
+      osc.onended = null;
+      try {
+        osc.disconnect();
+        envelope.disconnect();
+      } catch {
+        // Already disconnected during context teardown.
+      }
+    };
     osc.start(time);
     osc.stop(time + 0.06);
     return;
@@ -43,11 +52,29 @@ export function triggerMetronomeClick(
     filter.connect(envelope);
     envelope.gain.setValueAtTime(gain * 0.35, time);
     envelope.gain.exponentialRampToValueAtTime(0.001, time + 0.08);
+    let remaining = 2;
     for (const freq of [540, 800]) {
       const osc = ctx.createOscillator();
       osc.type = 'square';
       osc.frequency.value = freq * ratio;
       osc.connect(filter);
+      osc.onended = () => {
+        osc.onended = null;
+        try {
+          osc.disconnect();
+        } catch {
+          // Already disconnected.
+        }
+        remaining -= 1;
+        if (remaining === 0) {
+          try {
+            filter.disconnect();
+            envelope.disconnect();
+          } catch {
+            // Already disconnected.
+          }
+        }
+      };
       osc.start(time);
       osc.stop(time + 0.1);
     }
@@ -60,6 +87,15 @@ export function triggerMetronomeClick(
   envelope.gain.setValueAtTime(gain * 0.6, time);
   envelope.gain.exponentialRampToValueAtTime(0.001, time + 0.045);
   osc.connect(envelope);
+  osc.onended = () => {
+    osc.onended = null;
+    try {
+      osc.disconnect();
+      envelope.disconnect();
+    } catch {
+      // Already disconnected during context teardown.
+    }
+  };
   osc.start(time);
   osc.stop(time + 0.05);
 }

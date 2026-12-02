@@ -71,6 +71,37 @@ export interface PlayAlongRecorderOptions {
   readonly onGainsChange?: (gains: { readonly guitarGain: number; readonly backingGain: number }) => void;
 }
 
+export interface RecorderMeterSnapshot {
+  readonly guitarLevel: number;
+  readonly backingLevel: number;
+  readonly guitarDbfs: number;
+  readonly backingDbfs: number;
+}
+
+export type RecorderMeterListener = (snapshot: RecorderMeterSnapshot) => void;
+export type RecorderElapsedListener = (elapsedSec: number) => void;
+
+const IDLE_METER_SNAPSHOT: RecorderMeterSnapshot = {
+  guitarLevel: 0,
+  backingLevel: 0,
+  guitarDbfs: -60,
+  backingDbfs: -60,
+};
+
+function isSameBalanceSuggestion(
+  a: LoudnessBalanceRecommendation | null,
+  b: LoudnessBalanceRecommendation | null,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.status === b.status &&
+    Math.round(a.currentDiffDb * 2) === Math.round(b.currentDiffDb * 2) &&
+    a.recommendedGuitarGain === b.recommendedGuitarGain &&
+    a.recommendedBackingGain === b.recommendedBackingGain
+  );
+}
+
 export interface PlayAlongRecorderController {
   readonly status: RecorderStatus;
   readonly error: string | null;
@@ -90,11 +121,10 @@ export interface PlayAlongRecorderController {
   readonly calibration: SyncCalibrationState;
   readonly autoBalance: AutoBalanceState;
   readonly balanceSuggestion: LoudnessBalanceRecommendation | null;
-  readonly guitarLevel: number;
-  readonly backingLevel: number;
-  readonly guitarDbfs: number;
-  readonly backingDbfs: number;
-  readonly elapsedSec: number;
+  readonly getMeterSnapshot: () => RecorderMeterSnapshot;
+  readonly subscribeMeters: (listener: RecorderMeterListener) => () => void;
+  readonly getElapsedSec: () => number;
+  readonly subscribeElapsed: (listener: RecorderElapsedListener) => () => void;
   readonly moviesDir: string | null;
   readonly lastSaved: SavedVideoRecording | null;
   readonly setSelectedCameraId: (deviceId: string) => void;
@@ -118,8 +148,8 @@ export interface PlayAlongRecorderController {
   readonly resetPreview: () => void;
 }
 
-const CHUNK_TIMESLICE_MS = 1500;
-const METER_INTERVAL_MS = 50;
+const CHUNK_TIMESLICE_MS = 2000;
+const METER_INTERVAL_MS = 66;
 
 function stopStreamTracks(stream: MediaStream | null): void {
   if (!stream) return;
@@ -216,13 +246,53 @@ export function usePlayAlongRecorder(
   const [balanceSuggestion, setBalanceSuggestion] = useState<LoudnessBalanceRecommendation | null>(
     null,
   );
-  const [guitarLevel, setGuitarLevel] = useState(0);
-  const [backingLevel, setBackingLevel] = useState(0);
-  const [guitarDbfs, setGuitarDbfs] = useState(-60);
-  const [backingDbfs, setBackingDbfs] = useState(-60);
-  const [elapsedSec, setElapsedSec] = useState(0);
   const [moviesDir, setMoviesDir] = useState<string | null>(null);
   const [lastSaved, setLastSaved] = useState<SavedVideoRecording | null>(null);
+
+  const meterSnapshotRef = useRef<RecorderMeterSnapshot>(IDLE_METER_SNAPSHOT);
+  const meterListenersRef = useRef<Set<RecorderMeterListener>>(new Set());
+  const elapsedSecRef = useRef<number>(0);
+  const elapsedListenersRef = useRef<Set<RecorderElapsedListener>>(new Set());
+
+  const emitMeters = useCallback((next: RecorderMeterSnapshot) => {
+    const prev = meterSnapshotRef.current;
+    if (
+      prev.guitarLevel === next.guitarLevel &&
+      prev.backingLevel === next.backingLevel &&
+      prev.guitarDbfs === next.guitarDbfs &&
+      prev.backingDbfs === next.backingDbfs
+    ) {
+      return;
+    }
+    meterSnapshotRef.current = next;
+    for (const listener of meterListenersRef.current) {
+      listener(next);
+    }
+  }, []);
+
+  const emitElapsed = useCallback((nextSec: number) => {
+    if (elapsedSecRef.current === nextSec) return;
+    elapsedSecRef.current = nextSec;
+    for (const listener of elapsedListenersRef.current) {
+      listener(nextSec);
+    }
+  }, []);
+
+  const getMeterSnapshot = useCallback(() => meterSnapshotRef.current, []);
+  const subscribeMeters = useCallback((listener: RecorderMeterListener) => {
+    meterListenersRef.current.add(listener);
+    return () => {
+      meterListenersRef.current.delete(listener);
+    };
+  }, []);
+
+  const getElapsedSec = useCallback(() => elapsedSecRef.current, []);
+  const subscribeElapsed = useCallback((listener: RecorderElapsedListener) => {
+    elapsedListenersRef.current.add(listener);
+    return () => {
+      elapsedListenersRef.current.delete(listener);
+    };
+  }, []);
 
   const activeAudioLabelRef = useRef('');
   const syncCompensationMsRef = useRef(140);
@@ -328,8 +398,9 @@ export function usePlayAlongRecorder(
     setRecordingError(null);
     setPreviewStream(null);
     setRecordingPhase('idle');
-    setElapsedSec(0);
-  }, []);
+    emitMeters(IDLE_METER_SNAPSHOT);
+    emitElapsed(0);
+  }, [emitElapsed, emitMeters]);
 
   useEffect(() => {
     onGainsChangeRef.current = onGainsChange;
@@ -539,9 +610,10 @@ export function usePlayAlongRecorder(
     };
   }, []);
 
-  // Dual-channel live level metering + passive loudness observation while studio is open
+  // Dual-channel live level metering + passive loudness observation (ref-driven: 0 React re-renders)
   useEffect(() => {
     if (!isEnabled || (status !== 'ready' && status !== 'recording')) {
+      emitMeters(IDLE_METER_SNAPSHOT);
       return;
     }
     let tickCount = 0;
@@ -549,39 +621,41 @@ export function usePlayAlongRecorder(
       const snap = graphRef.current?.readLoudnessSnapshot();
       if (!snap) return;
 
-      const qGuitar = Math.round(snap.guitarPeak * 100) / 100;
-      const qBacking = Math.round(snap.backingPeak * 100) / 100;
-      const qGuitarDb = Math.round(rmsToDbfs(snap.guitarRms));
-      const qBackingDb = Math.round(rmsToDbfs(snap.backingRms));
-      setGuitarLevel((prev) => (prev === qGuitar ? prev : qGuitar));
-      setBackingLevel((prev) => (prev === qBacking ? prev : qBacking));
-      setGuitarDbfs((prev) => (prev === qGuitarDb ? prev : qGuitarDb));
-      setBackingDbfs((prev) => (prev === qBackingDb ? prev : qBackingDb));
+      emitMeters({
+        guitarLevel: Math.round(snap.guitarPeak * 100) / 100,
+        backingLevel: Math.round(snap.backingPeak * 100) / 100,
+        guitarDbfs: Math.round(rmsToDbfs(snap.guitarRms)),
+        backingDbfs: Math.round(rmsToDbfs(snap.backingRms)),
+      });
 
       passiveObserverRef.current.push(snap.rawGuitarRms, snap.rawBackingRms);
       tickCount += 1;
-      if (tickCount % 6 === 0) {
+      if (tickCount % 12 === 0) {
         const nextRec = passiveObserverRef.current.evaluate(
           guitarGainRef.current,
           backingGainRef.current,
         );
         if (nextRec) {
-          setBalanceSuggestion(nextRec);
+          setBalanceSuggestion((prev) => (isSameBalanceSuggestion(prev, nextRec) ? prev : nextRec));
         }
       }
     }, METER_INTERVAL_MS);
     return () => window.clearInterval(id);
-  }, [isEnabled, status]);
+  }, [isEnabled, status, emitMeters]);
 
-  // Live recording timer
+  // Live recording timer (ref-driven: 0 React re-renders on StemMixer or VideoRecorderPanel)
   useEffect(() => {
-    if (status !== 'recording') return;
+    if (status !== 'recording') {
+      emitElapsed(0);
+      return;
+    }
     const startedAt = Date.now();
+    emitElapsed(0);
     const id = window.setInterval(() => {
-      setElapsedSec(Math.floor((Date.now() - startedAt) / 1000));
-    }, 250);
+      emitElapsed(Math.floor((Date.now() - startedAt) / 1000));
+    }, 500);
     return () => window.clearInterval(id);
-  }, [status]);
+  }, [status, emitElapsed]);
 
   const runSyncCalibration = useCallback(async () => {
     if (statusRef.current !== 'ready') return;
@@ -900,8 +974,8 @@ export function usePlayAlongRecorder(
     ]);
 
     const recorderOptions: MediaRecorderOptions = {
-      videoBitsPerSecond: 6_000_000,
-      audioBitsPerSecond: 256_000,
+      videoBitsPerSecond: 4_500_000,
+      audioBitsPerSecond: 192_000,
       ...(mime.mimeType ? { mimeType: mime.mimeType } : {}),
     };
 
@@ -943,13 +1017,13 @@ export function usePlayAlongRecorder(
     };
 
     recorder.start(CHUNK_TIMESLICE_MS);
-    setElapsedSec(0);
+    emitElapsed(0);
     setRecordingPhase('recording');
 
     if (syncWithPlayback && !isTrackPlayingRef.current) {
       onStartTrackPlayback();
     }
-  }, [ensureAudioOutputBus, songTitle, syncWithPlayback, onStartTrackPlayback]);
+  }, [ensureAudioOutputBus, songTitle, syncWithPlayback, onStartTrackPlayback, emitElapsed]);
 
   const stopRecording = useCallback(async () => {
     const recorder = mediaRecorderRef.current;
@@ -984,9 +1058,13 @@ export function usePlayAlongRecorder(
       setRecordingError(formatRecordingError(err, 'Failed to save recorded video.'));
       setRecordingPhase('idle');
     } finally {
+      recorder.ondataavailable = null;
+      recorder.onstop = null;
+      recorder.onerror = null;
       mediaRecorderRef.current = null;
       sinkRef.current = null;
       stopResolverRef.current = null;
+      writeChainRef.current = Promise.resolve();
     }
   }, [syncWithPlayback, onStopTrackPlayback]);
 
@@ -994,13 +1072,6 @@ export function usePlayAlongRecorder(
     if (!lastSaved?.savedToMovies) return;
     await revealSavedVideo(lastSaved.path);
   }, [lastSaved]);
-
-  const isLiveMetering = isEnabled && (status === 'ready' || status === 'recording');
-  const effectiveGuitarLevel = isLiveMetering ? guitarLevel : 0;
-  const effectiveBackingLevel = isLiveMetering ? backingLevel : 0;
-  const effectiveGuitarDbfs = isLiveMetering ? guitarDbfs : -60;
-  const effectiveBackingDbfs = isLiveMetering ? backingDbfs : -60;
-  const effectiveElapsedSec = status === 'recording' ? elapsedSec : 0;
 
   return useMemo(
     () => ({
@@ -1022,11 +1093,10 @@ export function usePlayAlongRecorder(
       calibration,
       autoBalance,
       balanceSuggestion,
-      guitarLevel: effectiveGuitarLevel,
-      backingLevel: effectiveBackingLevel,
-      guitarDbfs: effectiveGuitarDbfs,
-      backingDbfs: effectiveBackingDbfs,
-      elapsedSec: effectiveElapsedSec,
+      getMeterSnapshot,
+      subscribeMeters,
+      getElapsedSec,
+      subscribeElapsed,
       moviesDir,
       lastSaved,
       setSelectedCameraId,
@@ -1068,11 +1138,10 @@ export function usePlayAlongRecorder(
       calibration,
       autoBalance,
       balanceSuggestion,
-      effectiveGuitarLevel,
-      effectiveBackingLevel,
-      effectiveGuitarDbfs,
-      effectiveBackingDbfs,
-      effectiveElapsedSec,
+      getMeterSnapshot,
+      subscribeMeters,
+      getElapsedSec,
+      subscribeElapsed,
       moviesDir,
       lastSaved,
       setSelectedCameraId,

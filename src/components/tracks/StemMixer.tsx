@@ -25,7 +25,6 @@ import { usePractice } from '../../state/store';
 import { useTabLibrary } from '../../state/tabLibraryDb';
 import { computeMasterWaveformPeaks, formatTrackTime } from '../../tracks/audioWaveforms';
 import { findNearestDownbeatTime } from '../../tracks/beatMapMath';
-import { formatRecordingDuration } from '../../tracks/recordingUtils';
 import {
   collectAvailableTabCandidates,
   findBestMatchingTabCandidate,
@@ -67,7 +66,7 @@ import { StemTrackRow } from './StemTrackRow';
 import { SyncedTabPreview } from './SyncedTabPreview';
 import { TrackArtwork } from './TrackArtwork';
 import { SongLoopBar, TrackLoopTimeline } from './TrackLoopTimeline';
-import { VideoRecorderPanel } from './VideoRecorderPanel';
+import { RecorderElapsedText, VideoRecorderPanel } from './VideoRecorderPanel';
 import styles from '../../pages/TrackExtractionPage.module.css';
 
 interface StemMixerProps {
@@ -937,9 +936,15 @@ export function StemMixer({
               title="Open the right-hand video recorder split panel"
               onClick={handleToggleRecorderOpen}
             >
-              {isRecorderRecording
-                ? `REC ${formatRecordingDuration(recorder.elapsedSec)}`
-                : 'Record Video'}
+              {isRecorderRecording ? (
+                <RecorderElapsedText
+                  getElapsedSec={recorder.getElapsedSec}
+                  subscribeElapsed={recorder.subscribeElapsed}
+                  prefix="REC "
+                />
+              ) : (
+                'Record Video'
+              )}
             </Button>
           </div>
         </div>

@@ -9,7 +9,12 @@ import {
   RECORDING_CHANNEL_OPTIONS,
   type RecordingChannelMode,
 } from '../../tracks/recordingUtils';
-import type { PlayAlongRecorderController } from '../../tracks/usePlayAlongRecorder';
+import type {
+  PlayAlongRecorderController,
+  RecorderElapsedListener,
+  RecorderMeterListener,
+  RecorderMeterSnapshot,
+} from '../../tracks/usePlayAlongRecorder';
 import { Badge, Button, Card } from '../ui/Primitives';
 import styles from './VideoRecorderPanel.module.css';
 
@@ -43,6 +48,124 @@ function canUseNativePip(videoEl: HTMLVideoElement | null): boolean {
 function formatDbfs(db: number): string {
   return db <= -58 ? '-- dB' : `${db} dB`;
 }
+
+/** Zero-re-render recording clock driven directly via DOM textContent from `subscribeElapsed`. */
+export const RecorderElapsedText = memo(function RecorderElapsedText({
+  getElapsedSec,
+  subscribeElapsed,
+  prefix = '',
+  suffix = '',
+}: {
+  readonly getElapsedSec: () => number;
+  readonly subscribeElapsed: (listener: RecorderElapsedListener) => () => void;
+  readonly prefix?: string;
+  readonly suffix?: string;
+}) {
+  const spanRef = useRef<HTMLSpanElement | null>(null);
+
+  useEffect(() => {
+    const sync = (sec: number) => {
+      if (spanRef.current) {
+        spanRef.current.textContent = `${prefix}${formatRecordingDuration(sec)}${suffix}`;
+      }
+    };
+    sync(getElapsedSec());
+    return subscribeElapsed(sync);
+  }, [getElapsedSec, subscribeElapsed, prefix, suffix]);
+
+  return (
+    <span ref={spanRef}>
+      {prefix}
+      {formatRecordingDuration(getElapsedSec())}
+      {suffix}
+    </span>
+  );
+});
+
+/** Zero-re-render compositor-only (`scaleX`) dual loudness meter driven via `subscribeMeters`. */
+const RecorderDualMeters = memo(function RecorderDualMeters({
+  getMeterSnapshot,
+  subscribeMeters,
+}: {
+  readonly getMeterSnapshot: () => RecorderMeterSnapshot;
+  readonly subscribeMeters: (listener: RecorderMeterListener) => () => void;
+}) {
+  const guitarFillRef = useRef<HTMLDivElement | null>(null);
+  const trackFillRef = useRef<HTMLDivElement | null>(null);
+  const guitarDbRef = useRef<HTMLSpanElement | null>(null);
+  const trackDbRef = useRef<HTMLSpanElement | null>(null);
+
+  useEffect(() => {
+    const sync = (snap: RecorderMeterSnapshot) => {
+      const gScale = Math.max(0, Math.min(1, snap.guitarLevel));
+      const bScale = Math.max(0, Math.min(1, snap.backingLevel));
+      if (guitarFillRef.current) {
+        guitarFillRef.current.style.transform = `scaleX(${gScale.toFixed(3)})`;
+      }
+      if (trackFillRef.current) {
+        trackFillRef.current.style.transform = `scaleX(${bScale.toFixed(3)})`;
+      }
+      if (guitarDbRef.current) {
+        guitarDbRef.current.textContent = formatDbfs(snap.guitarDbfs);
+      }
+      if (trackDbRef.current) {
+        trackDbRef.current.textContent = formatDbfs(snap.backingDbfs);
+      }
+    };
+    sync(getMeterSnapshot());
+    return subscribeMeters(sync);
+  }, [getMeterSnapshot, subscribeMeters]);
+
+  return (
+    <>
+      <div className={styles.meterRow}>
+        <span className={styles.meterLabel}>GUITAR</span>
+        <div className={styles.meterTrack}>
+          <div ref={guitarFillRef} className={styles.meterFill} />
+        </div>
+        <span ref={guitarDbRef} className={styles.meterPct}>
+          -- dB
+        </span>
+      </div>
+
+      <div className={styles.meterRow}>
+        <span className={styles.meterLabel}>TRACK</span>
+        <div className={styles.meterTrack}>
+          <div ref={trackFillRef} className={`${styles.meterFill} ${styles.meterFillTrack}`} />
+        </div>
+        <span ref={trackDbRef} className={styles.meterPct}>
+          -- dB
+        </span>
+      </div>
+    </>
+  );
+});
+
+const RecorderPipGuitarMeter = memo(function RecorderPipGuitarMeter({
+  getMeterSnapshot,
+  subscribeMeters,
+}: {
+  readonly getMeterSnapshot: () => RecorderMeterSnapshot;
+  readonly subscribeMeters: (listener: RecorderMeterListener) => () => void;
+}) {
+  const fillRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const sync = (snap: RecorderMeterSnapshot) => {
+      if (fillRef.current) {
+        fillRef.current.style.transform = `scaleX(${Math.max(0, Math.min(1, snap.guitarLevel)).toFixed(3)})`;
+      }
+    };
+    sync(getMeterSnapshot());
+    return subscribeMeters(sync);
+  }, [getMeterSnapshot, subscribeMeters]);
+
+  return (
+    <div className={styles.pipMeterCompact} aria-label="Guitar input level">
+      <div ref={fillRef} className={styles.meterFill} />
+    </div>
+  );
+});
 
 export const VideoRecorderPanel = memo(function VideoRecorderPanel({
   recorder,
@@ -108,8 +231,6 @@ export const VideoRecorderPanel = memo(function VideoRecorderPanel({
     }
   }, []);
 
-  const guitarMeterPct = Math.min(100, Math.round(recorder.guitarLevel * 100));
-  const trackMeterPct = Math.min(100, Math.round(recorder.backingLevel * 100));
   const suggestion = recorder.balanceSuggestion;
 
   const renderVideoBox = (compactFloating: boolean) => (
@@ -144,7 +265,11 @@ export const VideoRecorderPanel = memo(function VideoRecorderPanel({
         {isRecording ? (
           <span className={styles.recBadge} role="status" aria-live="polite">
             <span className={styles.recDot} aria-hidden="true" />
-            <span>REC {formatRecordingDuration(recorder.elapsedSec)}</span>
+            <RecorderElapsedText
+              getElapsedSec={recorder.getElapsedSec}
+              subscribeElapsed={recorder.subscribeElapsed}
+              prefix="REC "
+            />
           </span>
         ) : (
           <span className={styles.liveBadge}>LIVE PREVIEW</span>
@@ -209,15 +334,21 @@ export const VideoRecorderPanel = memo(function VideoRecorderPanel({
             <div className={styles.titleTextBlock}>
               <h2 className={styles.heading}>Record Video</h2>
               <Badge tone={isRecording ? 'danger' : isSaving ? 'info' : 'neutral'}>
-                {isRecording
-                  ? `REC ${formatRecordingDuration(recorder.elapsedSec)}`
-                  : isSaving
-                    ? 'Saving…'
-                    : recorder.status === 'initializing'
-                      ? 'Connecting…'
-                      : recorder.status === 'error'
-                        ? 'Camera Error'
-                        : 'Ready'}
+                {isRecording ? (
+                  <RecorderElapsedText
+                    getElapsedSec={recorder.getElapsedSec}
+                    subscribeElapsed={recorder.subscribeElapsed}
+                    prefix="REC "
+                  />
+                ) : isSaving ? (
+                  'Saving…'
+                ) : recorder.status === 'initializing' ? (
+                  'Connecting…'
+                ) : recorder.status === 'error' ? (
+                  'Camera Error'
+                ) : (
+                  'Ready'
+                )}
               </Badge>
             </div>
           </div>
@@ -303,27 +434,10 @@ export const VideoRecorderPanel = memo(function VideoRecorderPanel({
           )}
 
           <div className={styles.metersCard} aria-label="Live recorded guitar and track loudness meters">
-            <div className={styles.meterRow}>
-              <span className={styles.meterLabel}>GUITAR</span>
-              <div className={styles.meterTrack}>
-                <div
-                  className={styles.meterFill}
-                  style={{ inlineSize: `${guitarMeterPct}%` }}
-                />
-              </div>
-              <span className={styles.meterPct}>{formatDbfs(recorder.guitarDbfs)}</span>
-            </div>
-
-            <div className={styles.meterRow}>
-              <span className={styles.meterLabel}>TRACK</span>
-              <div className={styles.meterTrack}>
-                <div
-                  className={`${styles.meterFill} ${styles.meterFillTrack}`}
-                  style={{ inlineSize: `${trackMeterPct}%` }}
-                />
-              </div>
-              <span className={styles.meterPct}>{formatDbfs(recorder.backingDbfs)}</span>
-            </div>
+            <RecorderDualMeters
+              getMeterSnapshot={recorder.getMeterSnapshot}
+              subscribeMeters={recorder.subscribeMeters}
+            />
 
             <div
               className={[
@@ -387,11 +501,18 @@ export const VideoRecorderPanel = memo(function VideoRecorderPanel({
               }
             }}
           >
-            {isSaving
-              ? 'Saving Video…'
-              : isRecording
-                ? `Stop & Save (${formatRecordingDuration(recorder.elapsedSec)})`
-                : 'Start Recording'}
+            {isSaving ? (
+              'Saving Video…'
+            ) : isRecording ? (
+              <RecorderElapsedText
+                getElapsedSec={recorder.getElapsedSec}
+                subscribeElapsed={recorder.subscribeElapsed}
+                prefix="Stop & Save ("
+                suffix=")"
+              />
+            ) : (
+              'Start Recording'
+            )}
           </Button>
 
           <div className={styles.syncBox}>
@@ -681,9 +802,10 @@ export const VideoRecorderPanel = memo(function VideoRecorderPanel({
         >
           {renderVideoBox(true)}
           <div className={styles.pipFooter}>
-            <div className={styles.pipMeterCompact} aria-label="Guitar input level">
-              <div className={styles.meterFill} style={{ inlineSize: `${guitarMeterPct}%` }} />
-            </div>
+            <RecorderPipGuitarMeter
+              getMeterSnapshot={recorder.getMeterSnapshot}
+              subscribeMeters={recorder.subscribeMeters}
+            />
             <Button
               variant={isRecording ? 'danger' : 'primary'}
               size="sm"

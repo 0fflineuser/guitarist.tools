@@ -62,9 +62,8 @@ function formatOffsetMs(offsetSec: number): string {
 }
 
 /**
- * Strictly memoized fixed-size compact tab sheet renderer that subscribes directly to the
- * audio clock and ONLY re-renders when the musical `{ bar, step }` cursor actually advances.
- * Keeps SyncedTabPreview controls and outer StemMixer completely untouched during playback.
+ * Strictly memoized fixed-size compact tab sheet renderer that bridges the audio clock directly
+ * to TabSheetView's imperative cursor highlighter — ZERO React re-renders during playback!
  */
 const SyncedTabSheetContent = memo(function SyncedTabSheetContent({
   tab,
@@ -77,34 +76,36 @@ const SyncedTabSheetContent = memo(function SyncedTabSheetContent({
   tabZoom,
   onJumpToPos,
 }: SyncedTabSheetContentProps) {
-  const [cursor, setCursor] = useState<{ readonly bar: number; readonly step: number }>(() => {
-    const initial = activeSync
-      ? resolveSyncedTabCursor(getCurrentTime(), activeSync.bars, tab.bars, userOffsetSec)
-      : null;
-    return { bar: initial?.bar ?? -1, step: initial?.step ?? -1 };
-  });
-  const lastCursorRef = useRef<{ bar: number; step: number }>({ bar: cursor.bar, step: cursor.step });
+  const barCounterRef = useRef<HTMLSpanElement | null>(null);
 
-  useEffect(() => {
-    const syncCursor = (timeSec: number) => {
-      const next = activeSync
-        ? resolveSyncedTabCursor(timeSec, activeSync.bars, tab.bars, userOffsetSec)
-        : null;
-      const nextBar = next?.bar ?? -1;
-      const nextStep = next?.step ?? -1;
-      if (nextBar === lastCursorRef.current.bar && nextStep === lastCursorRef.current.step) {
-        return;
-      }
-      lastCursorRef.current = { bar: nextBar, step: nextStep };
-      setCursor({ bar: nextBar, step: nextStep });
-    };
-    syncCursor(getCurrentTime());
-    return subscribeTime(syncCursor);
-  }, [activeSync, tab.bars, userOffsetSec, getCurrentTime, subscribeTime]);
-
-  const activeCursor = useMemo(
-    () => (cursor.bar >= 0 && cursor.step >= 0 ? { bar: cursor.bar, step: cursor.step } : null),
-    [cursor.bar, cursor.step],
+  const subscribeCursor = useCallback(
+    (listener: (pos: TabPos | null) => void) => {
+      let lastBar = -1;
+      let lastStep = -1;
+      const syncCursor = (timeSec: number) => {
+        const next = activeSync
+          ? resolveSyncedTabCursor(timeSec, activeSync.bars, tab.bars, userOffsetSec)
+          : null;
+        const nextBar = next?.bar ?? -1;
+        const nextStep = next?.step ?? -1;
+        if (nextBar === lastBar && nextStep === lastStep) return;
+        const barChanged = nextBar !== lastBar;
+        lastBar = nextBar;
+        lastStep = nextStep;
+        listener(nextBar >= 0 && nextStep >= 0 ? { bar: nextBar, step: nextStep } : null);
+        if (barChanged && barCounterRef.current) {
+          if (nextBar >= 0) {
+            const barNum = tab.bars[nextBar]?.barNumber ?? nextBar + 1;
+            barCounterRef.current.textContent = `Bar ${barNum} / ${tab.bars.length}`;
+          } else {
+            barCounterRef.current.textContent = '';
+          }
+        }
+      };
+      syncCursor(getCurrentTime());
+      return subscribeTime(syncCursor);
+    },
+    [activeSync, tab.bars, userOffsetSec, getCurrentTime, subscribeTime],
   );
 
   const safeZoom = clampSyncedTabZoom(tabZoom);
@@ -131,7 +132,8 @@ const SyncedTabSheetContent = memo(function SyncedTabSheetContent({
           bars={tab.bars}
           bpm={tab.bpm}
           tuning={tab.tuning}
-          activeCursor={activeCursor}
+          activeCursor={null}
+          subscribeCursor={subscribeCursor}
           matchMap={EMPTY_MATCH_MAP}
           loopEnabled={false}
           loopRange={null}
@@ -147,12 +149,7 @@ const SyncedTabSheetContent = memo(function SyncedTabSheetContent({
         <span>
           Click any bar or note to seek the song · Fixed-size compact layout
         </span>
-        {activeCursor && (
-          <span>
-            Bar {tab.bars[activeCursor.bar]?.barNumber ?? activeCursor.bar + 1} /{' '}
-            {tab.bars.length}
-          </span>
-        )}
+        <span ref={barCounterRef} className="mono-tabular" />
       </div>
     </>
   );

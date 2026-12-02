@@ -501,6 +501,7 @@
     flex-direction: column;
     min-inline-size: 0;
     position: relative;
+    contain: layout style;
   }
 
   .measureMetaRow {

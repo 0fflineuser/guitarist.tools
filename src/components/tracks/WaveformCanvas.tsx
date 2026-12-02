@@ -22,15 +22,8 @@ interface WaveformCanvasProps {
   ) => void;
 }
 
-interface WaveformStaticCache {
-  readonly width: number;
-  readonly height: number;
-  readonly dpr: number;
-  readonly unplayed: HTMLCanvasElement;
-  readonly played: HTMLCanvasElement;
-}
-
-function buildStemStaticLayers(
+function paintStaticStemWaveform(
+  canvas: HTMLCanvasElement,
   width: number,
   height: number,
   dpr: number,
@@ -41,59 +34,51 @@ function buildStemStaticLayers(
   viewEndRatio: number,
   color: string,
   isInactive: boolean,
-): WaveformStaticCache | null {
+): void {
   const pxW = Math.max(1, Math.round(width * dpr));
   const pxH = Math.max(1, Math.round(height * dpr));
-  const unplayed = document.createElement('canvas');
-  const played = document.createElement('canvas');
-  unplayed.width = pxW;
-  unplayed.height = pxH;
-  played.width = pxW;
-  played.height = pxH;
+  if (canvas.width !== pxW || canvas.height !== pxH) {
+    canvas.width = pxW;
+    canvas.height = pxH;
+  }
 
-  const uCtx = unplayed.getContext('2d');
-  const pCtx = played.getContext('2d');
-  if (!uCtx || !pCtx) return null;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
 
   const viewSpan = Math.max(0.001, viewEndRatio - viewStartRatio);
   const ratioToX = (songRatio: number) => ((songRatio - viewStartRatio) / viewSpan) * width;
 
-  const paintBackdrop = (ctx: CanvasRenderingContext2D) => {
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.clearRect(0, 0, width, height);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, width, height);
 
-    if (loopRatios) {
-      const [startRatio, endRatio] = loopRatios;
-      const visibleStart = Math.max(startRatio, viewStartRatio);
-      const visibleEnd = Math.min(endRatio, viewEndRatio);
-      if (visibleEnd > visibleStart) {
-        const startX = ratioToX(visibleStart);
-        const spanW = Math.max(2, ratioToX(visibleEnd) - startX);
-        ctx.fillStyle = '#7a85ff';
-        ctx.globalAlpha = isInactive ? 0.08 : 0.16;
-        ctx.fillRect(startX, 0, spanW, height);
-        ctx.globalAlpha = isInactive ? 0.25 : 0.65;
-        if (startRatio >= viewStartRatio && startRatio <= viewEndRatio) {
-          ctx.fillRect(ratioToX(startRatio), 0, 1.5, height);
-        }
-        if (endRatio >= viewStartRatio && endRatio <= viewEndRatio) {
-          ctx.fillRect(ratioToX(endRatio) - 1.5, 0, 1.5, height);
-        }
+  if (loopRatios) {
+    const [startRatio, endRatio] = loopRatios;
+    const visibleStart = Math.max(startRatio, viewStartRatio);
+    const visibleEnd = Math.min(endRatio, viewEndRatio);
+    if (visibleEnd > visibleStart) {
+      const startX = ratioToX(visibleStart);
+      const spanW = Math.max(2, ratioToX(visibleEnd) - startX);
+      ctx.fillStyle = '#7a85ff';
+      ctx.globalAlpha = isInactive ? 0.08 : 0.16;
+      ctx.fillRect(startX, 0, spanW, height);
+      ctx.globalAlpha = isInactive ? 0.25 : 0.65;
+      if (startRatio >= viewStartRatio && startRatio <= viewEndRatio) {
+        ctx.fillRect(ratioToX(startRatio), 0, 1.5, height);
+      }
+      if (endRatio >= viewStartRatio && endRatio <= viewEndRatio) {
+        ctx.fillRect(ratioToX(endRatio) - 1.5, 0, 1.5, height);
       }
     }
+  }
 
-    if (downbeatRatios && downbeatRatios.length > 0) {
-      ctx.fillStyle = '#9ca3af';
-      ctx.globalAlpha = isInactive ? 0.08 : 0.18;
-      for (const ratio of downbeatRatios) {
-        if (ratio < viewStartRatio || ratio > viewEndRatio) continue;
-        ctx.fillRect(ratioToX(ratio), 0, 1, height);
-      }
+  if (downbeatRatios && downbeatRatios.length > 0) {
+    ctx.fillStyle = '#9ca3af';
+    ctx.globalAlpha = isInactive ? 0.08 : 0.18;
+    for (const ratio of downbeatRatios) {
+      if (ratio < viewStartRatio || ratio > viewEndRatio) continue;
+      ctx.fillRect(ratioToX(ratio), 0, 1, height);
     }
-  };
-
-  paintBackdrop(uCtx);
-  paintBackdrop(pCtx);
+  }
 
   const sourcePeaks = peaks ?? new Float32Array(120).fill(0.14);
   const totalLen = sourcePeaks.length;
@@ -103,10 +88,8 @@ function buildStemStaticLayers(
   const barWidth = Math.max(1.25, barSlot - 1.2);
   const midY = height / 2;
 
-  uCtx.fillStyle = color;
-  uCtx.globalAlpha = isInactive ? 0.16 : 0.34;
-  pCtx.fillStyle = color;
-  pCtx.globalAlpha = isInactive ? 0.16 : 0.92;
+  ctx.fillStyle = color;
+  ctx.globalAlpha = isInactive ? 0.2 : 0.68;
 
   for (let i = 0; i < drawBars; i++) {
     const r0 = viewStartRatio + (i / drawBars) * viewSpan;
@@ -123,61 +106,15 @@ function buildStemStaticLayers(
     const x = i * barSlot;
     const barHeight = Math.max(2, peak * (height - 4));
     const y = midY - barHeight / 2;
-    uCtx.fillRect(x, y, barWidth, barHeight);
-    pCtx.fillRect(x, y, barWidth, barHeight);
+    ctx.fillRect(x, y, barWidth, barHeight);
   }
-
-  return { width, height, dpr, unplayed, played };
-}
-
-function compositeStemFrame(
-  canvas: HTMLCanvasElement,
-  cache: WaveformStaticCache,
-  progressRatio: number,
-  viewStartRatio: number,
-  viewEndRatio: number,
-): void {
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return;
-
-  const { width, height, dpr, unplayed, played } = cache;
-  const targetW = unplayed.width;
-  const targetH = unplayed.height;
-  if (canvas.width !== targetW || canvas.height !== targetH) {
-    canvas.width = targetW;
-    canvas.height = targetH;
-  }
-
-  ctx.setTransform(1, 0, 0, 1, 0, 0);
-  ctx.clearRect(0, 0, targetW, targetH);
-  ctx.drawImage(unplayed, 0, 0);
-
-  const viewSpan = Math.max(0.001, viewEndRatio - viewStartRatio);
-  const localRatio = (progressRatio - viewStartRatio) / viewSpan;
-  const playedPx = Math.max(0, Math.min(targetW, Math.round(localRatio * targetW)));
-
-  if (playedPx > 0) {
-    ctx.drawImage(played, 0, 0, playedPx, targetH, 0, 0, playedPx, targetH);
-  }
-
-  if (
-    progressRatio >= viewStartRatio &&
-    progressRatio <= viewEndRatio &&
-    progressRatio > 0 &&
-    progressRatio < 1
-  ) {
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.globalAlpha = 0.95;
-    ctx.fillStyle = '#7a85ff';
-    ctx.fillRect(localRatio * width, 0, 1.5, height);
-    ctx.globalAlpha = 1;
-  }
+  ctx.globalAlpha = 1;
 }
 
 /**
- * High-DPI stem waveform canvas synchronized with the master timeline's [viewStartRatio, viewEndRatio]
- * zoom viewport. Pre-renders static peaks into cached offscreen layers and blits playhead progress
- * directly via `subscribeTime` without React re-renders or canvas backing-store reallocations.
+ * High-DPI stem waveform canvas synchronized with the master timeline's [viewStartRatio, viewEndRatio].
+ * Draws static peaks ONCE onto a single canvas (zero offscreen GPU buffers) and moves the playhead
+ * & played tint via compositor-only GPU transforms (`translate3d` / `scaleX`) at 60fps.
  */
 export const WaveformCanvas = memo(function WaveformCanvas({
   peaks,
@@ -194,18 +131,50 @@ export const WaveformCanvas = memo(function WaveformCanvas({
   onWheelNavigate,
 }: WaveformCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const cacheRef = useRef<WaveformStaticCache | null>(null);
-  const lastBlitPixelRef = useRef<number>(-2);
-  const [sizeTick, setSizeTick] = useState(0);
+  const playheadRef = useRef<HTMLSpanElement>(null);
+  const playedTintRef = useRef<HTMLSpanElement>(null);
+  const widthRef = useRef<number>(360);
+  const lastXHalfPxRef = useRef<number>(-1);
+  const lastTintMilliRef = useRef<number>(-1);
+  const lastVisibleRef = useRef<boolean>(false);
+  const [measuredWidth, setMeasuredWidth] = useState(0);
 
   useEffect(() => {
     const canvas = canvasRef.current;
-    if (!canvas || typeof ResizeObserver === 'undefined') return;
+    if (!canvas) return;
+    const sync = () => {
+      const nextW = Math.round(canvas.clientWidth);
+      if (nextW > 0 && Math.abs(nextW - widthRef.current) >= 2) {
+        widthRef.current = nextW;
+        setMeasuredWidth(nextW);
+      }
+    };
+    sync();
+    if (typeof ResizeObserver === 'undefined') return;
+    let rafId: number | null = null;
     const observer = new ResizeObserver(() => {
-      setSizeTick((t) => t + 1);
+      if (rafId !== null) return;
+      rafId = requestAnimationFrame(() => {
+        rafId = null;
+        sync();
+      });
     });
     observer.observe(canvas);
-    return () => observer.disconnect();
+    return () => {
+      observer.disconnect();
+      if (rafId !== null) cancelAnimationFrame(rafId);
+    };
+  }, []);
+
+  // Release canvas GPU backing store on unmount
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    return () => {
+      if (canvas) {
+        canvas.width = 0;
+        canvas.height = 0;
+      }
+    };
   }, []);
 
   useEffect(() => {
@@ -228,37 +197,56 @@ export const WaveformCanvas = memo(function WaveformCanvas({
     return () => canvas.removeEventListener('wheel', handleWheel);
   }, [onWheelNavigate]);
 
-  const drawAtTime = useCallback(
-    (timeSec: number, force = false) => {
-      const canvas = canvasRef.current;
-      const cache = cacheRef.current;
-      if (!canvas || !cache) return;
+  const updatePlayhead = useCallback(
+    (timeSec: number) => {
       const progressRatio = duration > 0 ? Math.max(0, Math.min(1, timeSec / duration)) : 0;
       const viewSpan = Math.max(0.001, viewEndRatio - viewStartRatio);
       const localRatio = (progressRatio - viewStartRatio) / viewSpan;
-      const quantizedPx =
-        progressRatio > 0 && progressRatio < 1
-          ? Math.max(-1, Math.min(cache.unplayed.width + 1, Math.round(localRatio * cache.unplayed.width)))
-          : progressRatio >= 1
-            ? cache.unplayed.width + 2
-            : -2;
+      const clampedLocal = Math.max(0, Math.min(1, localRatio));
 
-      if (!force && quantizedPx === lastBlitPixelRef.current) return;
-      lastBlitPixelRef.current = quantizedPx;
-      compositeStemFrame(canvas, cache, progressRatio, viewStartRatio, viewEndRatio);
+      const tintMilli = Math.round(clampedLocal * 500);
+      if (tintMilli !== lastTintMilliRef.current) {
+        lastTintMilliRef.current = tintMilli;
+        const tintEl = playedTintRef.current;
+        if (tintEl) {
+          tintEl.style.transform = `scaleX(${(tintMilli / 500).toFixed(4)})`;
+        }
+      }
+
+      const playheadEl = playheadRef.current;
+      if (playheadEl) {
+        const visible =
+          progressRatio >= viewStartRatio &&
+          progressRatio <= viewEndRatio &&
+          progressRatio > 0 &&
+          progressRatio < 1;
+        if (visible !== lastVisibleRef.current) {
+          lastVisibleRef.current = visible;
+          playheadEl.style.opacity = visible ? '0.95' : '0';
+        }
+        if (visible) {
+          const xHalfPx = Math.round(clampedLocal * widthRef.current * 2);
+          if (xHalfPx !== lastXHalfPxRef.current) {
+            lastXHalfPxRef.current = xHalfPx;
+            playheadEl.style.transform = `translate3d(${(xHalfPx / 2).toFixed(1)}px, 0, 0)`;
+          }
+        }
+      }
     },
     [duration, viewStartRatio, viewEndRatio],
   );
 
-  // Rebuild static offscreen layers ONLY when peaks, zoom window, styling, or canvas size change
+  // Paint static waveform ONLY when peaks, zoom window, styling, or canvas width change
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const width = canvas.clientWidth || 360;
+    const width = canvas.clientWidth || measuredWidth || 360;
     const height = canvas.clientHeight || 42;
+    widthRef.current = width;
 
-    cacheRef.current = buildStemStaticLayers(
+    paintStaticStemWaveform(
+      canvas,
       width,
       height,
       dpr,
@@ -270,7 +258,7 @@ export const WaveformCanvas = memo(function WaveformCanvas({
       color,
       isInactive,
     );
-    drawAtTime(getCurrentTime(), true);
+    updatePlayhead(getCurrentTime());
   }, [
     peaks,
     downbeatRatios,
@@ -279,15 +267,16 @@ export const WaveformCanvas = memo(function WaveformCanvas({
     viewEndRatio,
     color,
     isInactive,
-    sizeTick,
+    measuredWidth,
     getCurrentTime,
-    drawAtTime,
+    updatePlayhead,
   ]);
 
-  // Fast 60fps compositor-pixel blit on playback clock ticks (zero React re-renders)
+  // 60fps compositor-only playhead transform (zero React re-renders, zero 2D canvas blits)
   useEffect(() => {
-    return subscribeTime((timeSec) => drawAtTime(timeSec, false));
-  }, [subscribeTime, drawAtTime]);
+    updatePlayhead(getCurrentTime());
+    return subscribeTime(updatePlayhead);
+  }, [subscribeTime, getCurrentTime, updatePlayhead]);
 
   const handleClick = (event: React.MouseEvent<HTMLCanvasElement>) => {
     const rect = event.currentTarget.getBoundingClientRect();
@@ -298,11 +287,15 @@ export const WaveformCanvas = memo(function WaveformCanvas({
   };
 
   return (
-    <canvas
-      ref={canvasRef}
-      className={styles.waveformCanvas}
-      aria-hidden="true"
-      onClick={handleClick}
-    />
+    <div className={styles.waveformWrap}>
+      <canvas
+        ref={canvasRef}
+        className={styles.waveformCanvas}
+        aria-hidden="true"
+        onClick={handleClick}
+      />
+      <span ref={playedTintRef} className={styles.waveformPlayedTint} aria-hidden="true" />
+      <span ref={playheadRef} className={styles.waveformPlayhead} aria-hidden="true" />
+    </div>
   );
 });

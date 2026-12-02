@@ -92,6 +92,7 @@ export function compositeMinimapFrame(
   if (!ctx) return;
 
   const { width, height, dpr, base } = cache;
+  if (base.width <= 0 || base.height <= 0) return;
   if (canvas.width !== base.width || canvas.height !== base.height) {
     canvas.width = base.width;
     canvas.height = base.height;
@@ -294,6 +295,7 @@ export function compositeMasterWaveformFrame(
   const { unplayed, played } = cache;
   const targetW = unplayed.width;
   const targetH = unplayed.height;
+  if (targetW <= 0 || targetH <= 0 || played.width <= 0 || played.height <= 0) return;
   if (canvas.width !== targetW || canvas.height !== targetH) {
     canvas.width = targetW;
     canvas.height = targetH;

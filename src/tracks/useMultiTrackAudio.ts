@@ -350,9 +350,10 @@ export function useMultiTrackAudio(
     for (const listener of timeListenersRef.current) {
       listener(songTime);
     }
-    const wholeSec = Math.floor(songTime);
+    // During active playback, only trigger a React update when crossing the 0 -> >0.01s boundary
+    // (to enable Stop). Live timecode & playheads subscribe directly via `subscribeTime` with 0 React re-renders.
     const hasElapsed = songTime > 0.01 ? 1 : 0;
-    const secKey = `${wholeSec}:${hasElapsed}`;
+    const secKey = forceReactSync ? `${Math.floor(songTime)}:${hasElapsed}` : `play:${hasElapsed}`;
     if (forceReactSync || secKey !== lastReportedSecKeyRef.current) {
       lastReportedSecKeyRef.current = secKey;
       setCurrentTime(songTime);
@@ -573,6 +574,7 @@ export function useMultiTrackAudio(
       playSessionIdRef.current += 1;
       isPlayingRef.current = false;
       stopActiveSources();
+      buffersRef.current = {};
       const busToDisconnect = mixOutputBusRef.current;
       mixOutputBusRef.current = null;
       const stemBusToDisconnect = stemInputBusRef.current;

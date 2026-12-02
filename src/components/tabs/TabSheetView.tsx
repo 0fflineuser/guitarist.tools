@@ -32,6 +32,11 @@ interface TabSheetViewProps {
   bpm: number;
   tuning?: GuitarTuningConfig;
   activeCursor: { bar: number; step: number } | null;
+  /**
+   * Optional imperative playback cursor subscription for zero-React-render 60fps tracking
+   * (used by SyncedTabPreview while live video & stem waveforms are active).
+   */
+  subscribeCursor?: (listener: (pos: TabPos | null) => void) => () => void;
   matchMap: Record<string, 'hit' | 'miss'>;
   loopEnabled: boolean;
   loopRange: TabLoopRange | null;
@@ -231,6 +236,7 @@ const TabMeasureView = memo(function TabMeasureView({
             return (
               <div
                 key={col.id}
+                data-col-step={col.stepInBar}
                 className={[
                   styles.colLane,
                   loopEnabled ? styles.colLaneLoopMode : '',
@@ -293,26 +299,30 @@ const TabMeasureView = memo(function TabMeasureView({
             <div className={styles.stringCells} style={colGridStyle}>
               {bar.columns.map((col, idx) => {
                 const note = col.notes.find((n) => n.stringIndex === sIdx);
+                if (!note) return null;
                 const isActiveCol = activeStep === col.stepInBar;
                 const matchChar = barMatchStates[idx];
                 return (
-                  <div key={col.id} className={styles.noteSlot}>
-                    {note && (
-                      <span
-                        className={[
-                          styles.engravedFret,
-                          'mono-tabular',
-                          note.tied ? styles.fretTied : '',
-                          isActiveCol ? styles.fretActive : '',
-                          matchChar === 'h' ? styles.fretHit : '',
-                          matchChar === 'm' ? styles.fretMiss : '',
-                        ]
-                          .filter(Boolean)
-                          .join(' ')}
-                      >
-                        {formatNoteFretGlyph(note)}
-                      </span>
-                    )}
+                  <div
+                    key={col.id}
+                    className={styles.noteSlot}
+                    style={{ gridColumn: idx + 1 }}
+                  >
+                    <span
+                      data-fret-step={col.stepInBar}
+                      className={[
+                        styles.engravedFret,
+                        'mono-tabular',
+                        note.tied ? styles.fretTied : '',
+                        isActiveCol ? styles.fretActive : '',
+                        matchChar === 'h' ? styles.fretHit : '',
+                        matchChar === 'm' ? styles.fretMiss : '',
+                      ]
+                        .filter(Boolean)
+                        .join(' ')}
+                    >
+                      {formatNoteFretGlyph(note)}
+                    </span>
                   </div>
                 );
               })}
@@ -401,6 +411,7 @@ const TabSystemRow = memo(function TabSystemRow({
   return (
     <div
       ref={activeRef}
+      data-system-idx={sysIdx}
       className={`${styles.tabSystem} ${isDeferred ? styles.tabSystemDeferred : styles.tabSystemContained}`}
     >
       <div
@@ -492,6 +503,7 @@ export const TabSheetView = memo(function TabSheetView({
   bpm,
   tuning = DEFAULT_GUITAR_TUNING_CONFIG,
   activeCursor,
+  subscribeCursor,
   matchMap,
   loopEnabled,
   loopRange,
@@ -556,21 +568,124 @@ export const TabSheetView = memo(function TabSheetView({
     [bars, containerWidthPx, safeZoom],
   );
 
+  const barToSystemIdx = useMemo(() => {
+    const map = new Map<number, number>();
+    for (let s = 0; s < systems.length; s += 1) {
+      for (const b of systems[s]!.bars) {
+        map.set(b.index, s);
+      }
+    }
+    return map;
+  }, [systems]);
+
   const activeSystemIdx = useMemo(
-    () =>
-      activeBarIdx >= 0
-        ? systems.findIndex((sys) => sys.bars.some((b) => b.index === activeBarIdx))
-        : -1,
-    [systems, activeBarIdx],
+    () => (activeBarIdx >= 0 ? (barToSystemIdx.get(activeBarIdx) ?? -1) : -1),
+    [barToSystemIdx, activeBarIdx],
   );
 
+  // Imperative zero-React-render cursor highlighting when `subscribeCursor` is provided
   useEffect(() => {
-    if (autoScrollMode === 'none' || activeSystemIdx < 0 || !activeSystemRef.current) return;
+    if (!subscribeCursor) return;
+    const root = sheetRef.current;
+    if (!root) return;
+
+    const measureElByBar = new Map<number, HTMLElement>();
+    const measureNodes = root.querySelectorAll<HTMLElement>('[data-measure-bar]');
+    for (let i = 0; i < measureNodes.length; i += 1) {
+      const node = measureNodes[i]!;
+      measureElByBar.set(Number(node.dataset.measureBar), node);
+    }
+
+    const systemElByIdx = new Map<number, HTMLElement>();
+    const systemNodes = root.querySelectorAll<HTMLElement>('[data-system-idx]');
+    for (let i = 0; i < systemNodes.length; i += 1) {
+      const node = systemNodes[i]!;
+      systemElByIdx.set(Number(node.dataset.systemIdx), node);
+    }
+
+    const scroller = root.closest('[data-tab-scroll-viewport]') as HTMLElement | null;
+    let activeLanes: HTMLElement[] = [];
+    let activeFrets: HTMLElement[] = [];
+    let lastSysIdx = -1;
+
+    const laneActiveClass = styles.colLaneActive ?? '';
+    const fretActiveClass = styles.fretActive ?? '';
+
+    const clearHighlight = () => {
+      if (laneActiveClass) {
+        for (const el of activeLanes) el.classList.remove(laneActiveClass);
+      }
+      if (fretActiveClass) {
+        for (const el of activeFrets) el.classList.remove(fretActiveClass);
+      }
+      activeLanes = [];
+      activeFrets = [];
+    };
+
+    const unsub = subscribeCursor((pos) => {
+      clearHighlight();
+      if (!pos) {
+        lastSysIdx = -1;
+        return;
+      }
+
+      const measureEl = measureElByBar.get(pos.bar);
+      if (measureEl) {
+        const lane = measureEl.querySelector<HTMLElement>(`[data-col-step="${pos.step}"]`);
+        if (lane && laneActiveClass) {
+          lane.classList.add(laneActiveClass);
+          activeLanes.push(lane);
+        }
+        if (fretActiveClass) {
+          const frets = measureEl.querySelectorAll<HTMLElement>(`[data-fret-step="${pos.step}"]`);
+          for (let i = 0; i < frets.length; i += 1) {
+            const fret = frets[i]!;
+            fret.classList.add(fretActiveClass);
+            activeFrets.push(fret);
+          }
+        }
+      }
+
+      if (autoScrollMode !== 'none') {
+        const nextSysIdx = barToSystemIdx.get(pos.bar) ?? -1;
+        if (nextSysIdx >= 0 && nextSysIdx !== lastSysIdx) {
+          lastSysIdx = nextSysIdx;
+          const sysEl = systemElByIdx.get(nextSysIdx);
+          if (sysEl) {
+            if (autoScrollMode === 'container-top' && scroller) {
+              const targetTop =
+                sysEl.offsetParent === scroller
+                  ? Math.max(0, sysEl.offsetTop - 8)
+                  : Math.max(
+                      0,
+                      scroller.scrollTop +
+                        (sysEl.getBoundingClientRect().top - scroller.getBoundingClientRect().top) -
+                        8,
+                    );
+              if (Math.abs(scroller.scrollTop - targetTop) >= 4) {
+                scroller.scrollTop = targetTop;
+              }
+            } else {
+              sysEl.scrollIntoView({ behavior: 'auto', block: 'nearest' });
+            }
+          }
+        }
+      }
+    });
+
+    return () => {
+      unsub();
+      clearHighlight();
+    };
+  }, [subscribeCursor, systems, barToSystemIdx, autoScrollMode]);
+
+  useEffect(() => {
+    if (subscribeCursor || autoScrollMode === 'none' || activeSystemIdx < 0 || !activeSystemRef.current) return;
     const prefersReducedMotion =
       typeof window !== 'undefined' &&
       typeof window.matchMedia === 'function' &&
       window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    const behavior: ScrollBehavior = prefersReducedMotion ? 'auto' : 'smooth';
+    const behavior: ScrollBehavior = prefersReducedMotion || isPlaying ? 'auto' : 'smooth';
 
     if (autoScrollMode === 'container-top') {
       const el = activeSystemRef.current;
@@ -587,7 +702,7 @@ export const TabSheetView = memo(function TabSheetView({
       }
     }
     activeSystemRef.current.scrollIntoView({ behavior, block: 'nearest' });
-  }, [activeSystemIdx, autoScrollMode]);
+  }, [subscribeCursor, activeSystemIdx, autoScrollMode, isPlaying]);
 
   const snapshotMeasureBoxes = useCallback(() => {
     const root = sheetRef.current;
@@ -779,10 +894,9 @@ export const TabSheetView = memo(function TabSheetView({
       )}
 
       {systems.map((sys, sysIdx) => {
-        const isSystemActive = sysIdx === activeSystemIdx;
-        // Keep initial fold + a 4-row lookahead/lookbehind window pre-laid-out to prevent mid-scroll pop-in
-        const isDeferredBelowFold =
-          sysIdx >= 3 && (activeSystemIdx < 0 || Math.abs(sysIdx - activeSystemIdx) > 4);
+        const isSystemActive = !subscribeCursor && sysIdx === activeSystemIdx;
+        // Static below-the-fold deferral via CSS content-visibility: auto (never churns containment classes mid-playback)
+        const isDeferredBelowFold = sysIdx >= 4;
         const firstBarIdx = sys.bars[0]?.index ?? -1;
         const lastBarIdx = sys.bars[sys.bars.length - 1]?.index ?? -1;
         const systemLoop =

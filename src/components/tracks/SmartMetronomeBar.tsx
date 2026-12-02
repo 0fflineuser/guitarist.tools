@@ -92,7 +92,7 @@ function BeatPulseDots({
   );
 }
 
-function BeatAudioControls({
+const BeatAudioControls = memo(function BeatAudioControls({
   settings,
   onSettingsChange,
 }: {
@@ -168,9 +168,9 @@ function BeatAudioControls({
       </button>
     </div>
   );
-}
+});
 
-function BeatGridAdjustmentPanel({
+const BeatGridAdjustmentPanel = memo(function BeatGridAdjustmentPanel({
   beatMap,
   meter,
   onUpdateOverrides,
@@ -265,25 +265,24 @@ function BeatGridAdjustmentPanel({
       </div>
     </details>
   );
-}
+});
 
-/** Studio bar for AI beat detection, live tempo/bar readout, and Smart Metronome controls. */
-export const SmartMetronomeBar = memo(function SmartMetronomeBar({
+/** Isolated live beat readout that subscribes to `subscribeTime` without re-rendering metronome controls. */
+const MetronomeLiveReadout = memo(function MetronomeLiveReadout({
   beatMap,
   effectiveBeats,
   getCurrentTime,
   subscribeTime,
   isPlaying,
-  isLoadingBeatMap,
-  isAnalyzing,
-  analysisError,
-  settings,
-  onSettingsChange,
-  onAnalyze,
-  onUpdateOverrides,
-  onResetOverrides,
-}: SmartMetronomeBarProps) {
-  const progressId = useId();
+  accentDownbeat,
+}: {
+  readonly beatMap: BeatMap;
+  readonly effectiveBeats: readonly EffectiveBeat[];
+  readonly getCurrentTime: () => number;
+  readonly subscribeTime: (listener: PlaybackTimeListener) => () => void;
+  readonly isPlaying: boolean;
+  readonly accentDownbeat: boolean;
+}) {
   const [activeBeat, setActiveBeat] = useState<ActiveBeatState | null>(() =>
     findBeatStateAtTime(effectiveBeats, getCurrentTime()),
   );
@@ -302,6 +301,51 @@ export const SmartMetronomeBar = memo(function SmartMetronomeBar({
     syncBeat(getCurrentTime());
     return subscribeTime(syncBeat);
   }, [effectiveBeats, getCurrentTime, subscribeTime]);
+
+  const displayedBpm = Math.round(
+    activeBeat?.localBpm ?? beatMap.median_bpm * beatMap.overrides.tempo_multiplier,
+  );
+  const meter = activeBeat?.beatsPerBar ?? beatMap.dominant_beats_per_bar;
+  const displayedBar = (activeBeat?.barIndex ?? 0) + 1;
+
+  return (
+    <div className={styles.readoutGroup}>
+      <span className={`${styles.bpmValue} mono-tabular`}>{displayedBpm} BPM</span>
+      <span className={`${styles.barReadout} mono-tabular`}>
+        Bar {displayedBar} &middot; {meter}/4
+      </span>
+      {beatMap.is_variable_tempo && (
+        <Badge tone="accent">
+          Dynamic {Math.round(beatMap.min_bpm)}–{Math.round(beatMap.max_bpm)}
+        </Badge>
+      )}
+      <BeatPulseDots
+        meter={meter}
+        activeBeatInBar={activeBeat?.beatInBar ?? 1}
+        isPlaying={isPlaying}
+        accentDownbeat={accentDownbeat}
+      />
+    </div>
+  );
+});
+
+/** Studio bar for AI beat detection, live tempo/bar readout, and Smart Metronome controls. */
+export const SmartMetronomeBar = memo(function SmartMetronomeBar({
+  beatMap,
+  effectiveBeats,
+  getCurrentTime,
+  subscribeTime,
+  isPlaying,
+  isLoadingBeatMap,
+  isAnalyzing,
+  analysisError,
+  settings,
+  onSettingsChange,
+  onAnalyze,
+  onUpdateOverrides,
+  onResetOverrides,
+}: SmartMetronomeBarProps) {
+  const progressId = useId();
 
   if (isAnalyzing) {
     return (
@@ -343,11 +387,7 @@ export const SmartMetronomeBar = memo(function SmartMetronomeBar({
     );
   }
 
-  const displayedBpm = Math.round(
-    activeBeat?.localBpm ?? beatMap.median_bpm * beatMap.overrides.tempo_multiplier,
-  );
-  const meter = activeBeat?.beatsPerBar ?? beatMap.dominant_beats_per_bar;
-  const displayedBar = (activeBeat?.barIndex ?? 0) + 1;
+  const dominantMeter = beatMap.dominant_beats_per_bar;
 
   return (
     <Card className={styles.bar}>
@@ -365,23 +405,14 @@ export const SmartMetronomeBar = memo(function SmartMetronomeBar({
             <span>Smart Metronome</span>
           </button>
 
-          <div className={styles.readoutGroup}>
-            <span className={`${styles.bpmValue} mono-tabular`}>{displayedBpm} BPM</span>
-            <span className={`${styles.barReadout} mono-tabular`}>
-              Bar {displayedBar} &middot; {meter}/4
-            </span>
-            {beatMap.is_variable_tempo && (
-              <Badge tone="accent">
-                Dynamic {Math.round(beatMap.min_bpm)}–{Math.round(beatMap.max_bpm)}
-              </Badge>
-            )}
-            <BeatPulseDots
-              meter={meter}
-              activeBeatInBar={activeBeat?.beatInBar ?? 1}
-              isPlaying={isPlaying}
-              accentDownbeat={settings.accentDownbeat}
-            />
-          </div>
+          <MetronomeLiveReadout
+            beatMap={beatMap}
+            effectiveBeats={effectiveBeats}
+            getCurrentTime={getCurrentTime}
+            subscribeTime={subscribeTime}
+            isPlaying={isPlaying}
+            accentDownbeat={settings.accentDownbeat}
+          />
         </div>
 
         <BeatAudioControls settings={settings} onSettingsChange={onSettingsChange} />
@@ -389,7 +420,7 @@ export const SmartMetronomeBar = memo(function SmartMetronomeBar({
 
       <BeatGridAdjustmentPanel
         beatMap={beatMap}
-        meter={meter}
+        meter={dominantMeter}
         onUpdateOverrides={onUpdateOverrides}
         onResetOverrides={onResetOverrides}
         onAnalyze={onAnalyze}

@@ -106,12 +106,17 @@ export const TrackLoopTimeline = memo(function TrackLoopTimeline({
   const scrubberId = useId();
   const trackRef = useRef<HTMLDivElement | null>(null);
   const playheadRef = useRef<HTMLSpanElement | null>(null);
+  const lastPlayheadHalfPxRef = useRef<number>(-1);
+  const timecodeRef = useRef<HTMLSpanElement | null>(null);
+  const scrubberInputRef = useRef<HTMLInputElement | null>(null);
+  const lastTimecodeSecRef = useRef<number>(-1);
   const masterCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const minimapCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const masterCacheRef = useRef<MasterWaveformCache | null>(null);
   const minimapCacheRef = useRef<MinimapCache | null>(null);
   const lastMasterPxRef = useRef<number>(-2);
   const lastMinimapPxRef = useRef<number>(-2);
+  const lastCanvasBlitAtRef = useRef<number>(0);
 
   const dragModeRef = useRef<DragMode | null>(null);
   const anchorTimeRef = useRef(0);
@@ -174,13 +179,36 @@ export const TrackLoopTimeline = memo(function TrackLoopTimeline({
     (timeSec: number, forceCanvas = false) => {
       const progressRatio = duration > 0 ? Math.max(0, Math.min(1, timeSec / duration)) : 0;
 
+      // Update live timecode & sr-only range value directly on DOM (zero React re-renders)
+      const wholeSec = Math.floor(Math.max(0, timeSec));
+      if (forceCanvas || wholeSec !== lastTimecodeSecRef.current) {
+        lastTimecodeSecRef.current = wholeSec;
+        if (timecodeRef.current) {
+          timecodeRef.current.textContent = formatTrackTime(timeSec);
+        }
+        if (scrubberInputRef.current) {
+          scrubberInputRef.current.value = String(wholeSec);
+        }
+      }
+
       // Compositor-only transform keeps playhead needle at 60-120fps with zero layout/paint
       const playheadEl = playheadRef.current;
       if (playheadEl && viewportWidth > 0) {
         const trackPx = viewportWidth * zoom;
-        playheadEl.style.transform = `translate3d(${(progressRatio * trackPx).toFixed(2)}px, 0, 0)`;
+        const halfPx = Math.round(progressRatio * trackPx * 2);
+        if (forceCanvas || halfPx !== lastPlayheadHalfPxRef.current) {
+          lastPlayheadHalfPxRef.current = halfPx;
+          playheadEl.style.transform = `translate3d(${(halfPx / 2).toFixed(1)}px, 0, 0)`;
+        }
       }
 
+      // Throttle 2D canvas played-region shading to ~12Hz while playhead stays 60fps
+      const nowMs = performance.now();
+      if (!forceCanvas && nowMs - lastCanvasBlitAtRef.current < 80) {
+        return;
+      }
+
+      let didBlit = false;
       const masterCanvas = masterCanvasRef.current;
       const masterCache = masterCacheRef.current;
       if (masterCanvas && masterCache) {
@@ -190,6 +218,7 @@ export const TrackLoopTimeline = memo(function TrackLoopTimeline({
         if (forceCanvas || px !== lastMasterPxRef.current) {
           lastMasterPxRef.current = px;
           compositeMasterWaveformFrame(masterCanvas, masterCache, progressRatio, viewWindow);
+          didBlit = true;
         }
       }
 
@@ -203,7 +232,11 @@ export const TrackLoopTimeline = memo(function TrackLoopTimeline({
         if (forceCanvas || px !== lastMinimapPxRef.current) {
           lastMinimapPxRef.current = px;
           compositeMinimapFrame(minimapCanvas, minimapCache, progressRatio);
+          didBlit = true;
         }
+      }
+      if (didBlit || forceCanvas) {
+        lastCanvasBlitAtRef.current = nowMs;
       }
     },
     [duration, viewWindow, viewportWidth, zoom],
@@ -216,7 +249,7 @@ export const TrackLoopTimeline = memo(function TrackLoopTimeline({
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     const width = canvas.clientWidth || viewportWidth || 720;
     const height = canvas.clientHeight || 110;
-    masterCacheRef.current = buildMasterWaveformLayers(
+    const nextCache = buildMasterWaveformLayers(
       width,
       height,
       dpr,
@@ -226,7 +259,19 @@ export const TrackLoopTimeline = memo(function TrackLoopTimeline({
       effectiveBeats,
       downbeatRatios,
     );
+    masterCacheRef.current = nextCache;
     paintLivePosition(getCurrentTime(), true);
+    return () => {
+      if (masterCacheRef.current === nextCache) {
+        masterCacheRef.current = null;
+      }
+      if (nextCache) {
+        nextCache.unplayed.width = 0;
+        nextCache.unplayed.height = 0;
+        nextCache.played.width = 0;
+        nextCache.played.height = 0;
+      }
+    };
   }, [masterPeaks, duration, viewWindow, effectiveBeats, downbeatRatios, viewportWidth, getCurrentTime, paintLivePosition]);
 
   // Rebuild static overview minimap ONLY when peaks, loop overlay, zoom window, or width change
@@ -236,7 +281,7 @@ export const TrackLoopTimeline = memo(function TrackLoopTimeline({
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     const width = canvas.clientWidth || viewportWidth || 600;
     const height = canvas.clientHeight || 26;
-    minimapCacheRef.current = buildMinimapStaticLayer(
+    const nextCache = buildMinimapStaticLayer(
       width,
       height,
       dpr,
@@ -244,7 +289,17 @@ export const TrackLoopTimeline = memo(function TrackLoopTimeline({
       loopRatios,
       viewWindow,
     );
+    minimapCacheRef.current = nextCache;
     paintLivePosition(getCurrentTime(), true);
+    return () => {
+      if (minimapCacheRef.current === nextCache) {
+        minimapCacheRef.current = null;
+      }
+      if (nextCache) {
+        nextCache.base.width = 0;
+        nextCache.base.height = 0;
+      }
+    };
   }, [masterPeaks, loopRatios, viewWindow, viewportWidth, getCurrentTime, paintLivePosition]);
 
   // Subscribe to 60fps audio clock directly for zero-React-render playhead & canvas updates
@@ -372,7 +427,7 @@ export const TrackLoopTimeline = memo(function TrackLoopTimeline({
       <div className={styles.timelineMetaBar}>
         <div className={styles.timeReadoutGroup}>
           <span className={`${styles.primaryTimecode} mono-tabular`}>
-            {formatTrackTime(currentTime)}
+            <span ref={timecodeRef}>{formatTrackTime(currentTime)}</span>
             <span className={styles.timeDivider}> / </span>
             {formatTrackTime(duration)}
           </span>
@@ -487,13 +542,14 @@ export const TrackLoopTimeline = memo(function TrackLoopTimeline({
         Song playback position
       </label>
       <input
+        ref={scrubberInputRef}
         id={scrubberId}
         type="range"
         className="sr-only"
         min={0}
         max={duration > 0 ? duration : 100}
         step={0.5}
-        value={currentTime}
+        defaultValue={currentTime}
         disabled={disabled}
         aria-valuetext={`${formatTrackTime(currentTime)} of ${formatTrackTime(duration)}`}
         onChange={(event) => onSeek(Number(event.target.value))}

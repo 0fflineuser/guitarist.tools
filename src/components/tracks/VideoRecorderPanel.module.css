@@ -138,10 +138,12 @@
     block-size: 100%;
     object-fit: cover;
     background: #000;
+    transform: translateZ(0);
+    will-change: transform;
   }
 
   .videoMirrored {
-    transform: scaleX(-1);
+    transform: scaleX(-1) translateZ(0);
   }
 
   .previewPlaceholder {
@@ -184,11 +186,10 @@
     font-family: var(--font-mono);
     font-size: var(--text-2xs);
     font-weight: var(--weight-semibold);
-    backdrop-filter: blur(8px);
   }
 
   .liveBadge {
-    background: rgba(9, 9, 11, 0.7);
+    background: rgba(9, 9, 11, 0.84);
     color: #f4f4f5;
     border: 1px solid rgba(255, 255, 255, 0.14);
   }
@@ -234,10 +235,9 @@
     block-size: 1.75rem;
     border-radius: var(--radius-sm);
     border: 1px solid rgba(255, 255, 255, 0.18);
-    background: rgba(9, 9, 11, 0.72);
+    background: rgba(9, 9, 11, 0.84);
     color: #f4f4f5;
     cursor: pointer;
-    backdrop-filter: blur(8px);
     transition: background var(--dur-fast) var(--ease-out);
   }
 
@@ -285,6 +285,7 @@
   }
 
   .meterFill {
+    inline-size: 100%;
     block-size: 100%;
     border-radius: 999px;
     background: linear-gradient(
@@ -293,7 +294,9 @@
       var(--status-warning) 78%,
       var(--status-danger) 100%
     );
-    transition: inline-size 50ms linear;
+    transform-origin: left center;
+    transform: scaleX(0);
+    will-change: transform;
   }
 
   .meterFillTrack {

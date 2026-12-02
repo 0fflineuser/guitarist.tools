@@ -901,6 +901,7 @@
     align-items: center;
     gap: var(--space-3);
     padding: var(--space-3) var(--space-4);
+    contain: layout style;
     transition: opacity var(--duration-fast) var(--ease-standard);
   }
 
@@ -1020,11 +1021,42 @@
     align-items: center;
   }
 
-  .waveformCanvas {
+  .waveformWrap {
+    position: relative;
     inline-size: 100%;
     block-size: 2.75rem;
+    overflow: hidden;
+    contain: layout style paint;
+  }
+
+  .waveformCanvas {
+    inline-size: 100%;
+    block-size: 100%;
     display: block;
     cursor: pointer;
+  }
+
+  .waveformPlayedTint {
+    position: absolute;
+    inset: 0;
+    background: var(--accent-primary);
+    opacity: 0.14;
+    transform-origin: left center;
+    transform: scaleX(0);
+    pointer-events: none;
+    will-change: transform;
+  }
+
+  .waveformPlayhead {
+    position: absolute;
+    inset-block: 0;
+    inset-inline-start: 0;
+    inline-size: 1.5px;
+    background: #7a85ff;
+    opacity: 0;
+    transform: translate3d(0, 0, 0);
+    pointer-events: none;
+    will-change: transform;
   }
 
   .stemDownloadLink {

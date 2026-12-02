@@ -10,34 +10,36 @@ export interface DecodedStemSet {
   readonly duration: number;
 }
 
-/** Fetches and decodes all extracted audio stems in parallel and computes normalized waveform peaks. */
+/** Fetches and decodes extracted audio stems with bounded concurrency to cap peak decode memory. */
 export async function loadAndDecodeStems(
   ctx: AudioContext,
   apiBaseUrl: string,
   jobId: string,
   stems: readonly StemMetadata[],
 ): Promise<DecodedStemSet> {
-  const entries = await Promise.all(
-    stems.map(async (stem) => {
+  const buffers: Record<string, AudioBuffer> = {};
+  const waveforms: Record<string, Float32Array> = {};
+  let duration = 0;
+
+  const concurrency = 2;
+  let nextIdx = 0;
+
+  const worker = async (): Promise<void> => {
+    while (nextIdx < stems.length) {
+      const stem = stems[nextIdx++]!;
       const response = await fetch(stemAudioUrl(apiBaseUrl, jobId, stem.id));
       if (!response.ok) {
         throw new Error(`Failed to load ${stem.label} stem`);
       }
       const arrayBuffer = await response.arrayBuffer();
       const audioBuffer = await ctx.decodeAudioData(arrayBuffer);
-      return [stem.id, audioBuffer] as const;
-    }),
-  );
+      buffers[stem.id] = audioBuffer;
+      waveforms[stem.id] = computeWaveformPeaks(audioBuffer);
+      if (audioBuffer.duration > duration) duration = audioBuffer.duration;
+    }
+  };
 
-  const buffers: Record<string, AudioBuffer> = {};
-  const waveforms: Record<string, Float32Array> = {};
-  let duration = 0;
-
-  for (const [id, buffer] of entries) {
-    buffers[id] = buffer;
-    waveforms[id] = computeWaveformPeaks(buffer);
-    if (buffer.duration > duration) duration = buffer.duration;
-  }
+  await Promise.all(Array.from({ length: Math.min(concurrency, stems.length) }, () => worker()));
 
   return { buffers, waveforms, duration };
 }
