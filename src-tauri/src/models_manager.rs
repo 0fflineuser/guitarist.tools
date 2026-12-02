@@ -241,10 +241,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn finds_model_specs_by_id_and_colon_alias() {
-        assert_eq!(find_model_spec("qwen3-4b").map(|s| s.id), Some("qwen3-4b"));
-        assert_eq!(find_model_spec("qwen3:4b").map(|s| s.id), Some("qwen3-4b"));
+    fn finds_model_specs_by_id() {
         assert_eq!(find_model_spec("htdemucs_6s").map(|s| s.id), Some("htdemucs_6s"));
+        assert_eq!(find_model_spec("mdx_hq4").map(|s| s.id), Some("mdx_hq4"));
+        assert_eq!(find_model_spec("beat_this").map(|s| s.id), Some("beat_this"));
+        assert_eq!(find_model_spec("bs_roformer").map(|s| s.id), Some("bs_roformer"));
+        assert!(find_model_spec("qwen3-4b").is_none());
         assert!(find_model_spec("nonexistent").is_none());
     }
 

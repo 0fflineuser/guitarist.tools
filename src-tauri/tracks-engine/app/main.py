@@ -13,10 +13,8 @@ from app.config import AppSettings, load_settings
 from app.engines.base import StemSeparator
 from app.engines.beat_tracker import BeatTracker, create_beat_tracker
 from app.engines.ensemble import OpenSourceEnsembleSeparator
-from app.engines.whisper_stt import FasterWhisperTranscriber, SpeechTranscriber
 from app.errors import TracksError
 from app.routes.jobs import build_jobs_router
-from app.routes.stt import build_stt_router
 from app.services.store import JobStore
 from app.services.worker import EventBroker, JobWorker
 
@@ -25,7 +23,6 @@ def create_app(
     settings: AppSettings | None = None,
     separator: StemSeparator | None = None,
     beat_tracker: BeatTracker | None = None,
-    transcriber: SpeechTranscriber | None = None,
 ) -> FastAPI:
     """Create and configure the Tracks FastAPI application."""
     resolved_settings = settings or load_settings()
@@ -42,9 +39,6 @@ def create_app(
     resolved_beat_tracker = beat_tracker or create_beat_tracker(
         models_cache_dir=resolved_settings.models_cache_dir,
         model_name=resolved_settings.beat_model_name,
-    )
-    resolved_transcriber = transcriber or FasterWhisperTranscriber(
-        models_cache_dir=resolved_settings.models_cache_dir,
     )
     worker = JobWorker(
         resolved_settings, store, resolved_separator, resolved_beat_tracker, broker
@@ -71,7 +65,6 @@ def create_app(
     app.include_router(
         build_jobs_router(resolved_settings, store, worker, broker, resolved_beat_tracker)
     )
-    app.include_router(build_stt_router(resolved_settings, resolved_transcriber))
     return app
 
 

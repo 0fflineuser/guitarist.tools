@@ -118,7 +118,7 @@ jobs:
         if: matrix.target != 'x86_64-apple-darwin'
         run: cargo test --manifest-path src-tauri/Cargo.toml
 
-      - name: Stage bundled standalone sidecars (FFmpeg, FFprobe, llama-server)
+      - name: Stage bundled standalone sidecars (FFmpeg, FFprobe)
         run: node scripts/fetch-sidecars.mjs --target ${{ matrix.target }}
 
       - name: Build Tauri bundle & publish GitHub Release

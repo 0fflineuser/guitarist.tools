@@ -1,21 +1,5 @@
-import { useEffect, useState, type KeyboardEvent } from 'react';
-
-export const DEFAULT_MIN_BPM = 30;
-export const DEFAULT_MAX_BPM = 300;
-
-/** Parses a free-form BPM draft string and clamps to `[min, max]`, falling back when empty or invalid. */
-export function parseCommittedBpm(
-  draft: string,
-  fallback: number,
-  min = DEFAULT_MIN_BPM,
-  max = DEFAULT_MAX_BPM,
-): number {
-  const trimmed = draft.trim();
-  if (!trimmed) return Math.max(min, Math.min(max, Math.round(fallback)));
-  const parsed = Number(trimmed);
-  if (!Number.isFinite(parsed)) return Math.max(min, Math.min(max, Math.round(fallback)));
-  return Math.max(min, Math.min(max, Math.round(parsed)));
-}
+import { useState, type KeyboardEvent } from 'react';
+import { DEFAULT_MAX_BPM, DEFAULT_MIN_BPM, parseCommittedBpm } from './bpmInputUtils';
 
 export interface BpmInputProps {
   value: number;
@@ -38,18 +22,12 @@ export function BpmInput({
   ariaLabel = 'Tempo BPM',
   onChange,
 }: BpmInputProps) {
-  const [draft, setDraft] = useState(() => String(value));
-  const [isFocused, setIsFocused] = useState(false);
-
-  useEffect(() => {
-    if (!isFocused) {
-      setDraft(String(value));
-    }
-  }, [isFocused, value]);
+  const [draft, setDraft] = useState<string | null>(null);
+  const displayValue = draft ?? String(value);
 
   const commitDraft = (rawDraft: string) => {
     const committed = parseCommittedBpm(rawDraft, value, min, max);
-    setDraft(String(committed));
+    setDraft(null);
     if (committed !== value) {
       onChange(committed);
     }
@@ -58,19 +36,19 @@ export function BpmInput({
   const handleKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
     if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
       e.preventDefault();
-      commitDraft(draft);
+      commitDraft(displayValue);
       e.currentTarget.blur();
       return;
     }
     if (e.key === 'Escape') {
       e.preventDefault();
-      setDraft(String(value));
+      setDraft(null);
       e.currentTarget.blur();
       return;
     }
     if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
       e.preventDefault();
-      const base = parseCommittedBpm(draft, value, min, max);
+      const base = parseCommittedBpm(displayValue, value, min, max);
       const step = e.shiftKey ? 5 : 1;
       const next = Math.max(min, Math.min(max, base + (e.key === 'ArrowUp' ? step : -step)));
       setDraft(String(next));
@@ -88,14 +66,15 @@ export function BpmInput({
       autoComplete="off"
       spellCheck={false}
       className={className}
-      value={draft}
+      value={displayValue}
       aria-label={ariaLabel}
-      onFocus={() => setIsFocused(true)}
+      onFocus={() => setDraft(String(value))}
       onChange={(e) => setDraft(e.target.value.replace(/[^0-9]/g, ''))}
       onKeyDown={handleKeyDown}
       onBlur={() => {
-        setIsFocused(false);
-        commitDraft(draft);
+        if (draft !== null) {
+          commitDraft(draft);
+        }
       }}
     />
   );

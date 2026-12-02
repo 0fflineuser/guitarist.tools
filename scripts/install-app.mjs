@@ -74,7 +74,7 @@ Usage:
 
 Options:
   --skip-build     Install an already-built release bundle without running tauri build
-  --skip-sidecars  Skip staging bundled ffmpeg/ffprobe/llama-server sidecars
+  --skip-sidecars  Skip staging bundled ffmpeg/ffprobe sidecars
   --open           Launch the installed app after installation completes
   --dry-run, -n    Preview every step without building or modifying installed files
   --help, -h       Show this help message

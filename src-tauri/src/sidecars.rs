@@ -1,7 +1,7 @@
-//! Resolution of bundled standalone sidecar binaries (`ffmpeg`, `ffprobe`, `llama-server`).
+//! Resolution of bundled standalone sidecar binaries (`ffmpeg`, `ffprobe`).
 //!
 //! Search precedence:
-//!   1. Bundled app resources (`<resource_dir>/sidecars/` or `<resource_dir>/sidecars/llama/`)
+//!   1. Bundled app resources (`<resource_dir>/sidecars/`)
 //!   2. Local dev checkout (`<manifest_dir>/sidecars/`)
 //!   3. App-managed data directory (`<app_data_dir>/bin/`)
 //!   4. System `PATH` fallback
@@ -28,30 +28,18 @@ pub fn sidecar_search_dirs(app: &AppHandle, storage: &DesktopStorage) -> Vec<Pat
     if let Ok(res_dir) = app.path().resource_dir() {
         let bundled = res_dir.join("sidecars");
         if bundled.is_dir() {
-            dirs.push(bundled.clone());
-            let llama = bundled.join("llama");
-            if llama.is_dir() {
-                dirs.push(llama);
-            }
+            dirs.push(bundled);
         }
     }
 
     let dev_sidecars = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("sidecars");
     if dev_sidecars.is_dir() && !dirs.iter().any(|d| d == &dev_sidecars) {
-        dirs.push(dev_sidecars.clone());
-        let dev_llama = dev_sidecars.join("llama");
-        if dev_llama.is_dir() {
-            dirs.push(dev_llama);
-        }
+        dirs.push(dev_sidecars);
     }
 
     let app_bin = storage.data_dir().join("bin");
     if app_bin.is_dir() {
-        dirs.push(app_bin.clone());
-        let app_llama = app_bin.join("llama");
-        if app_llama.is_dir() {
-            dirs.push(app_llama);
-        }
+        dirs.push(app_bin);
     }
 
     dirs

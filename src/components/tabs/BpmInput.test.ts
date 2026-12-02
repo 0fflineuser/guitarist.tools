@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_MAX_BPM, DEFAULT_MIN_BPM, parseCommittedBpm } from './BpmInput';
+import { DEFAULT_MAX_BPM, DEFAULT_MIN_BPM, parseCommittedBpm } from './bpmInputUtils';
 
 describe('parseCommittedBpm', () => {
   it('preserves valid integer tempos including 160 and 180 without premature clamping', () => {

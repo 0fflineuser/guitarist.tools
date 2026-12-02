@@ -296,11 +296,15 @@ export function TabBuilderEditor({
     if (!engine || !isPlaying || !loopEnabled || !activeLoopRange) return;
     engine.setLoop(true, activeLoopRange);
     if (playCursor && !isPosInLoopRange(playCursor, activeLoopRange)) {
-      resetMatchingState();
+      matchSessionRef.current.reset();
+      window.queueMicrotask(() => {
+        setMatchMap({});
+        setLoopPass(1);
+      });
       const loopStart = { bar: activeLoopRange.startBar, step: activeLoopRange.startStep };
       engine.start(loopStart);
     }
-  }, [activeLoopRange, isPlaying, loopEnabled, playCursor, resetMatchingState]);
+  }, [activeLoopRange, isPlaying, loopEnabled, playCursor]);
 
   const commitBars = useCallback(
     (nextBars: TabBar[], announcement?: string) => {

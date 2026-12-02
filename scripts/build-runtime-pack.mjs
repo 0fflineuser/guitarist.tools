@@ -98,14 +98,14 @@ function main() {
     throw new Error(`Expected venv Python binary missing at ${venvPython}`);
   }
 
-  // 2. Install full AI separation + beat tracking + Whisper STT stack
+  // 2. Install full AI separation + beat tracking stack
   run('uv', ['pip', 'install', '--python', venvPython, '-r', REQUIREMENTS_FILE], uvEnv);
 
   // 3. Smoke-test every critical dependency inside the staged runtime
   run(venvPython, [
     '-c',
     [
-      'import fastapi, uvicorn, multipart, audio_separator, demucs, beat_this, faster_whisper, soundfile, scipy, librosa, onnxruntime',
+      'import fastapi, uvicorn, multipart, audio_separator, demucs, beat_this, soundfile, scipy, librosa, onnxruntime',
       'print("Runtime pack smoke test passed!")',
     ].join('; '),
   ]);

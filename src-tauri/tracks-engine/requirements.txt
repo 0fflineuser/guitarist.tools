@@ -10,4 +10,3 @@ onnxruntime>=1.19.0
 audio-separator[cpu]>=0.28.0
 demucs>=4.0.1
 beat-this>=1.1.0
-faster-whisper>=1.1.0
