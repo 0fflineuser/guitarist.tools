@@ -48,6 +48,106 @@
     box-shadow: 0 10px 28px rgb(0 0 0 / 0.32);
   }
 
+  .toolbarBands {
+    display: flex;
+    flex-direction: column;
+    gap: 0.45rem;
+  }
+
+  .toolbarBand {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.35rem 0.45rem;
+  }
+
+  .toolbarBandNotation {
+    padding-block-start: 0.42rem;
+    border-block-start: 1px solid var(--border-subtle);
+  }
+
+  .toolbarCluster {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.25rem;
+  }
+
+  .toolbarClusterEnd {
+    /* Aligns cleanly flush-left when wrapped at narrower viewports */
+  }
+
+  .paletteCluster {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.24rem;
+    padding: 0.14rem 0.2rem 0.14rem 0.36rem;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-subtle);
+    background: var(--surface-sunken);
+  }
+
+  .paletteCluster .tbBtn {
+    min-inline-size: 1.55rem;
+    min-block-size: 1.65rem;
+    padding: 0.14rem 0.38rem;
+  }
+
+  .clusterTag {
+    font-family: var(--font-mono);
+    font-size: 0.56rem;
+    font-weight: var(--weight-semibold);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--text-muted);
+    user-select: none;
+    padding-inline-end: 0.12rem;
+  }
+
+  .clusterButtons {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.14rem;
+  }
+
+  .clusterDiv {
+    display: inline-block;
+    inline-size: 1px;
+    block-size: 0.95rem;
+    background: var(--border-subtle);
+    margin-inline: 0.1rem;
+  }
+
+  .toolbarStatusRow {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.4rem;
+    padding-block-start: 0.4rem;
+    border-block-start: 1px solid var(--border-subtle);
+  }
+
+  .exportMenuWrap {
+    position: relative;
+    display: inline-flex;
+  }
+
+  .exportPopover {
+    margin: 0;
+    margin-block-start: 0.35rem;
+    padding: 0.28rem;
+    min-inline-size: 14rem;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--border-strong);
+    background: var(--surface-elevated);
+    box-shadow: 0 12px 32px rgb(0 0 0 / 0.42);
+    overflow: visible;
+    inset: auto;
+    position-area: block-end span-inline-start;
+    position-try-fallbacks: flip-block, flip-inline;
+  }
+
   .toolbarRow {
     display: flex;
     flex-wrap: wrap;

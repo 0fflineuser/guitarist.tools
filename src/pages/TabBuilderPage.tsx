@@ -60,6 +60,7 @@ import {
 } from '../components/tabBuilder/DriveContextMenu';
 import { DriveModals, type DriveNameModalState } from '../components/tabBuilder/DriveModals';
 import { TabBuilderEditor } from '../components/tabBuilder/TabBuilderEditor';
+import { TabExportMenu } from '../components/tabBuilder/TabExportMenu';
 import { TrackStrip } from '../components/tabBuilder/TrackStrip';
 import styles from './TabBuilderPage.module.css';
 
@@ -361,34 +362,72 @@ export default function TabBuilderPage() {
     return (
       <div className={styles.page}>
         <header className={styles.editorHeader}>
-          <div className={styles.editorHeaderLeft}>
-            <h1 className="sr-only">{workingTab.title.trim() || 'Untitled Riff'} — Tab Editor</h1>
-            <Button
-              variant="secondary"
-              size="sm"
-              icon="arrow_back"
-              onClick={() => guardAction(closeEditor)}
-            >
-              My Tabs
-            </Button>
-            <input
-              type="text"
-              className={styles.docTitleInput}
-              value={workingTab.title}
-              onChange={(e) => updateDraftTab((cur) => ({ ...cur, title: e.target.value }))}
-              aria-label="Tab title"
-            />
-            <input
-              type="text"
-              className={styles.docArtistInput}
-              value={workingTab.artist}
-              onChange={(e) => updateDraftTab((cur) => ({ ...cur, artist: e.target.value }))}
-              placeholder="Artist / Notes"
-              aria-label="Tab artist"
-            />
+          <div className={styles.editorHeaderTop}>
+            <div className={styles.editorHeaderLeft}>
+              <h1 className="sr-only">{workingTab.title.trim() || 'Untitled Riff'} — Tab Editor</h1>
+              <Button
+                variant="secondary"
+                size="sm"
+                icon="arrow_back"
+                onClick={() => guardAction(closeEditor)}
+              >
+                My Tabs
+              </Button>
+              <input
+                type="text"
+                className={styles.docTitleInput}
+                value={workingTab.title}
+                onChange={(e) => updateDraftTab((cur) => ({ ...cur, title: e.target.value }))}
+                aria-label="Tab title"
+              />
+              <input
+                type="text"
+                className={styles.docArtistInput}
+                value={workingTab.artist}
+                onChange={(e) => updateDraftTab((cur) => ({ ...cur, artist: e.target.value }))}
+                placeholder="Artist / Notes"
+                aria-label="Tab artist"
+              />
+              <Button
+                variant="ghost"
+                size="sm"
+                icon={workingTab.starred ? 'star' : 'star_outline'}
+                onClick={() => updateDraftTab((cur) => ({ ...cur, starred: !cur.starred }))}
+                aria-label={workingTab.starred ? 'Remove star' : 'Star tab'}
+                title={workingTab.starred ? 'Remove from Starred' : 'Star tab'}
+              />
+            </div>
+
+            <div className={styles.editorHeaderRight}>
+              <TabExportMenu
+                onExportPdf={() => void exportTabDocumentToPdf(customTabToPdfDocument(workingTab))}
+                onExportMusicXml={handleExportMusicXml}
+                onCopyAscii={() => void handleCopyAscii()}
+              />
+
+              {isDirty ? (
+                <>
+                  <Badge tone="accent">Unsaved</Badge>
+                  <Button variant="ghost" size="sm" onClick={handleDiscardDraft}>
+                    Discard
+                  </Button>
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    icon="save"
+                    onClick={handleSaveDraft}
+                    title="Save changes (Cmd/Ctrl+S)"
+                  >
+                    Save
+                  </Button>
+                </>
+              ) : (
+                <Badge tone="success">Saved</Badge>
+              )}
+            </div>
           </div>
 
-          <div className={styles.editorHeaderRight}>
+          <div className={styles.editorHeaderMeta}>
             <TabTuningControl value={activeTabTuning} onChange={handleChangeActiveTabTuning} />
 
             <label className={styles.folderPickerLabel}>
@@ -406,64 +445,6 @@ export default function TabBuilderPage() {
                 ))}
               </select>
             </label>
-
-            <Button
-              variant="secondary"
-              size="sm"
-              icon="picture_as_pdf"
-              onClick={() => void exportTabDocumentToPdf(customTabToPdfDocument(workingTab))}
-              title="Export engraved PDF"
-            >
-              PDF
-            </Button>
-
-            <Button
-              variant="secondary"
-              size="sm"
-              icon="code"
-              onClick={handleExportMusicXml}
-              title="Export MusicXML (.musicxml) for Guitar Pro 6/7/8, TuxGuitar, or MuseScore"
-            >
-              GP / XML
-            </Button>
-
-            <Button
-              variant="secondary"
-              size="sm"
-              icon="content_copy"
-              onClick={() => void handleCopyAscii()}
-              title="Copy monospaced ASCII tab to clipboard"
-            >
-              ASCII
-            </Button>
-
-            <Button
-              variant="ghost"
-              size="sm"
-              icon={workingTab.starred ? 'star' : 'star_outline'}
-              onClick={() => updateDraftTab((cur) => ({ ...cur, starred: !cur.starred }))}
-              aria-label={workingTab.starred ? 'Remove star' : 'Star tab'}
-            />
-
-            {isDirty ? (
-              <>
-                <Badge tone="accent">Unsaved changes</Badge>
-                <Button variant="ghost" size="sm" onClick={handleDiscardDraft}>
-                  Discard
-                </Button>
-                <Button
-                  variant="primary"
-                  size="sm"
-                  icon="save"
-                  onClick={handleSaveDraft}
-                  title="Save changes (Cmd/Ctrl+S)"
-                >
-                  Save
-                </Button>
-              </>
-            ) : (
-              <Badge tone="success">Saved</Badge>
-            )}
           </div>
         </header>
 

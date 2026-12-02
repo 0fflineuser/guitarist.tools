@@ -1,7 +1,7 @@
 import { memo, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from 'react';
 import type { TabBar, TabColumn } from '../../domain/tabModel';
 import type { NoteMatchStatus } from '../../domain/tabMatcher';
-import { computeBarColumnGeometry } from '../../domain/tabSheetLayout';
+import { computeBarColumnWeights } from '../../domain/tabSheetLayout';
 import type { TabCursor } from '../../domain/tabBuilder';
 import { formatNoteFretGlyph } from '../../domain/tabArticulationGeometry';
 import { TabArticulationOverlay } from '../tabs/TabArticulationOverlay';
@@ -206,10 +206,13 @@ export const TabBuilderMeasure = memo(function TabBuilderMeasure({
   onCancelBarTempo,
   onBarContextMenu,
 }: TabBuilderMeasureProps) {
-  const staffInnerW = Math.max(40, barWidthPx - EDITOR_STAFF_PADDING_X_PX * 2);
   const colGrid = useMemo(
-    () => ({ gridTemplateColumns: computeBarColumnGeometry(bar.columns, staffInnerW).gridTemplateColumns }),
-    [bar.columns, staffInnerW],
+    () => ({
+      gridTemplateColumns: computeBarColumnWeights(bar.columns)
+        .map((w) => `${Number(w.toFixed(2))}fr`)
+        .join(' '),
+    }),
+    [bar.columns],
   );
   const beatSteps = Math.max(1, Math.round(bar.stepsPerBar / (bar.beats ?? 4)));
 

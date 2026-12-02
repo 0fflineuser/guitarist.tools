@@ -1,5 +1,6 @@
 import {
   memo,
+  startTransition,
   useCallback,
   useEffect,
   useMemo,
@@ -158,20 +159,33 @@ export const TabBuilderCanvas = memo(function TabBuilderCanvas({
   useEffect(() => {
     const el = surfaceRef.current;
     if (!el) return;
-    const updateWidth = (contentWidth: number) => {
+    let settleTimer: number | null = null;
+    const commitWidth = (contentWidth: number, immediate: boolean) => {
       const inner = Math.floor(contentWidth);
-      if (inner > 0) {
+      if (inner <= 0) return;
+      if (immediate) {
         setContainerWidthPx((prev) => (Math.abs(prev - inner) >= 4 ? inner : prev));
+        return;
       }
+      if (settleTimer !== null) window.clearTimeout(settleTimer);
+      settleTimer = window.setTimeout(() => {
+        settleTimer = null;
+        startTransition(() => {
+          setContainerWidthPx((prev) => (Math.abs(prev - inner) >= 12 ? inner : prev));
+        });
+      }, 140);
     };
-    updateWidth(el.clientWidth - CANVAS_HORIZONTAL_PADDING_PX);
+    commitWidth(el.clientWidth - CANVAS_HORIZONTAL_PADDING_PX, true);
     if (typeof ResizeObserver === 'undefined') return;
     const observer = new ResizeObserver((entries) => {
       const entry = entries[0];
-      if (entry) updateWidth(entry.contentRect.width);
+      if (entry) commitWidth(entry.contentRect.width, false);
     });
     observer.observe(el);
-    return () => observer.disconnect();
+    return () => {
+      if (settleTimer !== null) window.clearTimeout(settleTimer);
+      observer.disconnect();
+    };
   }, []);
 
   const dragRef = useRef<{

@@ -273,470 +273,493 @@ export function TabBuilderToolbar({
           role="toolbar"
           aria-label="Tab builder controls"
           aria-controls={canvasId}
-          className={styles.toolbarRow}
+          className={styles.toolbarBands}
           {...({ focusgroup: 'toolbar wrap' } as Record<string, string>)}
         >
-          {/* Transport Group */}
-          <div role="group" aria-label="Playback transport" className={styles.toolGroup}>
-            <button
-              type="button"
-              className={`${styles.tbBtn} ${styles.tbBtnPrimary}`}
-              onClick={onTogglePlay}
-              title={isPlaying ? 'Pause playback (Space)' : 'Play tab (Space)'}
-            >
-              <span className="material-symbols-outlined" aria-hidden="true">
-                {isPlaying ? 'pause' : 'play_arrow'}
-              </span>
-              <span>{isPlaying ? 'Pause' : 'Play'}</span>
-            </button>
-
-            <button
-              type="button"
-              className={styles.tbBtn}
-              aria-disabled={!canStop}
-              onClick={() => {
-                if (canStop) onStop();
-              }}
-              title="Stop playback and return to start"
-            >
-              <span className="material-symbols-outlined" aria-hidden="true">
-                stop
-              </span>
-              <span>Stop</span>
-            </button>
-
-            <button
-              type="button"
-              className={styles.tbBtn}
-              aria-pressed={loopEnabled}
-              onClick={onToggleLoop}
-              title="Loop playback"
-            >
-              <span className="material-symbols-outlined" aria-hidden="true">
-                repeat
-              </span>
-              <span>Loop</span>
-            </button>
-
-            <button
-              type="button"
-              className={`${styles.tbBtn} ${matchEnabled ? styles.tbBtnMatchActive : ''}`}
-              aria-pressed={matchEnabled}
-              onClick={onToggleMatch}
-              title="Play along with your guitar and see live hit/miss note matching on the tab"
-            >
-              <span className="material-symbols-outlined" aria-hidden="true">
-                {matchEnabled ? 'mic' : 'mic_off'}
-              </span>
-              <span>
-                {matchConnecting
-                  ? `Connecting ${matchInputLabel}…`
-                  : matchEnabled
-                    ? `Matching ${matchInputLabel}`
-                    : 'Match Guitar'}
-              </span>
-            </button>
-
-            <MetronomePopoverControl
-              value={metronome}
-              countInStatus={countInStatus}
-              onChange={onChangeMetronome}
-            />
-
-            <div className={styles.volumeControl} title={`Playback volume (${Math.round(volume * 100)}%)`}>
+          {/* Band 1 — Transport, Timing & Tone */}
+          <div className={styles.toolbarBand}>
+            <div role="group" aria-label="Playback transport" className={styles.toolbarCluster}>
               <button
                 type="button"
-                className={styles.volumeMuteBtn}
-                onClick={handleToggleMute}
-                aria-label={volume <= 0.01 ? 'Unmute tab playback' : 'Mute tab playback'}
+                className={`${styles.tbBtn} ${styles.tbBtnPrimary}`}
+                onClick={onTogglePlay}
+                title={isPlaying ? 'Pause playback (Space)' : 'Play tab (Space)'}
               >
                 <span className="material-symbols-outlined" aria-hidden="true">
-                  {volume <= 0.01 ? 'volume_off' : volume < 0.5 ? 'volume_down' : 'volume_up'}
+                  {isPlaying ? 'pause' : 'play_arrow'}
                 </span>
+                <span>{isPlaying ? 'Pause' : 'Play'}</span>
               </button>
-              <input
-                type="range"
-                min={0}
-                max={1}
-                step={0.02}
-                value={volume}
-                onChange={(e) => {
-                  const next = Number(e.target.value);
-                  if (next > 0.01) lastNonZeroVolumeRef.current = next;
-                  onChangeVolume(next);
+
+              <button
+                type="button"
+                className={styles.tbBtn}
+                aria-disabled={!canStop}
+                onClick={() => {
+                  if (canStop) onStop();
                 }}
-                aria-label="Tab playback volume"
-                className={styles.volumeSlider}
+                title="Stop playback and return to start"
+              >
+                <span className="material-symbols-outlined" aria-hidden="true">
+                  stop
+                </span>
+                <span>Stop</span>
+              </button>
+
+              <button
+                type="button"
+                className={styles.tbBtn}
+                aria-pressed={loopEnabled}
+                onClick={onToggleLoop}
+                title="Loop playback"
+              >
+                <span className="material-symbols-outlined" aria-hidden="true">
+                  repeat
+                </span>
+                <span>Loop</span>
+              </button>
+
+              <MetronomePopoverControl
+                value={metronome}
+                countInStatus={countInStatus}
+                onChange={onChangeMetronome}
               />
             </div>
 
-            <label className={styles.inlineSelect} title="Playback practice speed (non-destructive)">
-              <select
-                value={speedRatio}
-                onChange={(e) => onChangeSpeedRatio(Number(e.target.value))}
-                aria-label="Playback speed"
+            <div role="group" aria-label="Tempo, meter, and sections" className={styles.toolbarCluster}>
+              <label
+                className={`${styles.inlineField} ${isBarTempoOverride ? styles.inlineFieldTempoActive : ''}`}
+                title={
+                  isBarTempoOverride
+                    ? `Active bar tempo (♩=${bpm} BPM) — updates automatically across tempo changes`
+                    : 'Tempo in BPM'
+                }
               >
-                {SPEED_OPTIONS.map((sp) => (
-                  <option key={sp} value={sp}>
-                    {Math.round(sp * 100)}%
-                  </option>
-                ))}
-              </select>
-            </label>
+                <span>BPM</span>
+                <BpmInput value={bpm} onChange={onChangeBpm} ariaLabel="Tempo BPM" />
+              </label>
 
-            <label
-              className={`${styles.inlineField} ${isBarTempoOverride ? styles.inlineFieldTempoActive : ''}`}
-              title={
-                isBarTempoOverride
-                  ? `Active bar tempo (♩=${bpm} BPM) — updates automatically across tempo changes`
-                  : 'Tempo in BPM'
-              }
-            >
-              <span>BPM</span>
-              <BpmInput value={bpm} onChange={onChangeBpm} ariaLabel="Tempo BPM" />
-            </label>
-
-            <label className={styles.inlineSelect} title="Measure time signature">
-              <span>Time</span>
-              <select
-                value={currentTimeSigValue}
-                onChange={(e) => {
-                  const chosen = TIME_SIGNATURES.find((t) => t.value === e.target.value);
-                  if (chosen) onChangeTimeSig(chosen.beats, chosen.beatType);
-                }}
-                aria-label="Measure time signature"
-              >
-                {TIME_SIGNATURES.map((ts) => (
-                  <option key={ts.value} value={ts.value}>
-                    {ts.label}
-                  </option>
-                ))}
-              </select>
-            </label>
-
-            {sections.length > 0 && (
-              <label className={styles.inlineSelect} title="Jump to song section">
+              <label className={styles.inlineSelect} title="Playback practice speed (non-destructive)">
                 <select
-                  value={
-                    [...sections].reverse().find((s) => s.barIndex <= activeSectionBar)?.barIndex ??
-                    sections[0]!.barIndex
-                  }
-                  onChange={(e) => onJumpToSection(Number(e.target.value))}
-                  aria-label="Jump to section"
+                  value={speedRatio}
+                  onChange={(e) => onChangeSpeedRatio(Number(e.target.value))}
+                  aria-label="Playback speed"
                 >
-                  {sections.map((sec) => (
-                    <option key={`${sec.barIndex}-${sec.label}`} value={sec.barIndex}>
-                      {sec.label} (Bar {sec.barNumber})
+                  {SPEED_OPTIONS.map((sp) => (
+                    <option key={sp} value={sp}>
+                      {Math.round(sp * 100)}%
                     </option>
                   ))}
                 </select>
               </label>
-            )}
 
-            <RigPresetPicker
-              onOpenEditor={onOpenPedalboard}
-              editorButtonLabel="Rig"
-              buttonClassName={styles.tbBtn}
-            />
-          </div>
+              <label className={styles.inlineSelect} title="Measure time signature">
+                <span>Time</span>
+                <select
+                  value={currentTimeSigValue}
+                  onChange={(e) => {
+                    const chosen = TIME_SIGNATURES.find((t) => t.value === e.target.value);
+                    if (chosen) onChangeTimeSig(chosen.beats, chosen.beatType);
+                  }}
+                  aria-label="Measure time signature"
+                >
+                  {TIME_SIGNATURES.map((ts) => (
+                    <option key={ts.value} value={ts.value}>
+                      {ts.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
 
-          <span role="separator" aria-orientation="vertical" className={styles.tbSep} />
+              {sections.length > 0 && (
+                <label className={styles.inlineSelect} title="Jump to song section">
+                  <select
+                    value={
+                      [...sections].reverse().find((s) => s.barIndex <= activeSectionBar)?.barIndex ??
+                      sections[0]!.barIndex
+                    }
+                    onChange={(e) => onJumpToSection(Number(e.target.value))}
+                    aria-label="Jump to section"
+                  >
+                    {sections.map((sec) => (
+                      <option key={`${sec.barIndex}-${sec.label}`} value={sec.barIndex}>
+                        {sec.label} (Bar {sec.barNumber})
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+            </div>
 
-          {/* Note Duration, Dotted & Triplet Group */}
-          <div role="group" aria-label="Note duration" className={styles.toolGroup}>
-            {DURATION_OPTIONS.map((opt) => (
+            <div role="group" aria-label="Audio output, amp rig, and live matching" className={`${styles.toolbarCluster} ${styles.toolbarClusterEnd}`}>
+              <div className={styles.volumeControl} title={`Playback volume (${Math.round(volume * 100)}%)`}>
+                <button
+                  type="button"
+                  className={styles.volumeMuteBtn}
+                  onClick={handleToggleMute}
+                  aria-label={volume <= 0.01 ? 'Unmute tab playback' : 'Mute tab playback'}
+                >
+                  <span className="material-symbols-outlined" aria-hidden="true">
+                    {volume <= 0.01 ? 'volume_off' : volume < 0.5 ? 'volume_down' : 'volume_up'}
+                  </span>
+                </button>
+                <input
+                  type="range"
+                  min={0}
+                  max={1}
+                  step={0.02}
+                  value={volume}
+                  onChange={(e) => {
+                    const next = Number(e.target.value);
+                    if (next > 0.01) lastNonZeroVolumeRef.current = next;
+                    onChangeVolume(next);
+                  }}
+                  aria-label="Tab playback volume"
+                  className={styles.volumeSlider}
+                />
+              </div>
+
+              <RigPresetPicker
+                onOpenEditor={onOpenPedalboard}
+                editorButtonLabel="Rig"
+                buttonClassName={styles.tbBtn}
+              />
+
               <button
-                key={opt.id}
                 type="button"
-                className={`${styles.tbBtn} ${styles.tbMono}`}
-                aria-pressed={
-                  selection
-                    ? selectionSummary?.uniformDuration === opt.id
-                    : activeDuration === opt.id
-                }
-                onClick={() => onSelectDuration(opt.id)}
-                title={selection ? `Set all selected notes to ${opt.label}` : opt.label}
+                className={`${styles.tbBtn} ${matchEnabled ? styles.tbBtnMatchActive : ''}`}
+                aria-pressed={matchEnabled}
+                onClick={onToggleMatch}
+                title="Play along with your guitar and see live hit/miss note matching on the tab"
               >
-                {opt.shortLabel}
+                <span className="material-symbols-outlined" aria-hidden="true">
+                  {matchEnabled ? 'mic' : 'mic_off'}
+                </span>
+                <span>
+                  {matchConnecting
+                    ? `Connecting ${matchInputLabel}…`
+                    : matchEnabled
+                      ? `Matching ${matchInputLabel}`
+                      : 'Match Guitar'}
+                </span>
               </button>
-            ))}
-
-            <button
-              type="button"
-              className={`${styles.tbBtn} ${styles.tbMono}`}
-              aria-pressed={Boolean(activeNote?.dotted)}
-              onClick={onToggleDotted}
-              title="Dotted note duration (.)"
-            >
-              ·
-            </button>
-
-            <button
-              type="button"
-              className={`${styles.tbBtn} ${styles.tbMono}`}
-              aria-pressed={activeNote?.tuplet === 3}
-              onClick={onToggleTriplet}
-              title="Triplet feel (3)"
-            >
-              3
-            </button>
+            </div>
           </div>
 
-          <span role="separator" aria-orientation="vertical" className={styles.tbSep} />
-
-          {/* Technique, Dead Note, Harmonics & Articulation Group */}
-          <div role="group" aria-label="Guitar techniques" className={styles.toolGroup}>
-            {TECHNIQUES.map((tech) => {
-              const pressed = selection
-                ? tech.id === 'pm'
-                  ? Boolean(selectionSummary?.allPalmMuted)
-                  : selectionSummary?.uniformTechnique === tech.id
-                : tech.id === 'pm'
-                  ? activeColumnPm || activeNote?.technique === 'pm'
-                  : activeNote?.technique === tech.id;
-              return (
-                <span key={tech.id} className={styles.toolGroup}>
+          {/* Band 2 — Structured Guitar Pro Notation Palette */}
+          <div className={`${styles.toolbarBand} ${styles.toolbarBandNotation}`}>
+            {/* Rhythm & Duration Cluster */}
+            <div role="group" aria-label="Note duration" className={styles.paletteCluster}>
+              <span className={styles.clusterTag} aria-hidden="true">
+                Rhythm
+              </span>
+              <div className={styles.clusterButtons}>
+                {DURATION_OPTIONS.map((opt) => (
                   <button
+                    key={opt.id}
                     type="button"
                     className={`${styles.tbBtn} ${styles.tbMono}`}
-                    aria-pressed={pressed}
-                    onClick={() => onToggleTechnique(tech.id)}
-                    title={selection ? `Apply ${tech.title} to selection` : tech.title}
+                    aria-pressed={
+                      selection
+                        ? selectionSummary?.uniformDuration === opt.id
+                        : activeDuration === opt.id
+                    }
+                    onClick={() => onSelectDuration(opt.id)}
+                    title={selection ? `Set all selected notes to ${opt.label}` : opt.label}
                   >
-                    {tech.label}
+                    {opt.shortLabel}
                   </button>
-                  {tech.id === 'b' && !selection && activeNote?.technique === 'b' && (
-                    <div className={styles.bendPitchGroup} role="group" aria-label="Bend pitch">
-                      {BEND_PITCH_OPTIONS.map((opt) => (
-                        <button
-                          key={opt.semitones}
-                          type="button"
-                          className={`${styles.bendPitchBtn} ${styles.tbMono}`}
-                          aria-pressed={(activeNote.bendSemitones ?? 2) === opt.semitones}
-                          onClick={() => onSetBendSemitones(opt.semitones)}
-                          title={opt.title}
-                        >
-                          {opt.label}
-                        </button>
-                      ))}
-                      <span className={styles.bendGroupDivider} aria-hidden="true" />
-                      {BEND_STYLE_OPTIONS.map((opt) => (
-                        <button
-                          key={opt.style}
-                          type="button"
-                          className={`${styles.bendPitchBtn} ${styles.tbMono}`}
-                          aria-pressed={(activeNote.bendStyle ?? 'bend') === opt.style}
-                          onClick={() => onSetBendStyle(opt.style)}
-                          title={opt.title}
-                        >
-                          {opt.label}
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                </span>
-              );
-            })}
-
-            <button
-              type="button"
-              className={`${styles.tbBtn} ${styles.tbMono}`}
-              aria-pressed={Boolean(activeNote?.dead)}
-              onClick={onToggleDeadNote}
-              title="Dead / muted note (X)"
-            >
-              X
-            </button>
-
-            <button
-              type="button"
-              className={`${styles.tbBtn} ${styles.tbMono}`}
-              aria-pressed={Boolean(activeNote?.ghost)}
-              onClick={onToggleGhostNote}
-              title="Ghost note — soft velocity (O)"
-            >
-              (n)
-            </button>
-
-            <button
-              type="button"
-              className={`${styles.tbBtn} ${styles.tbMono}`}
-              aria-pressed={Boolean(activeNote?.letRing)}
-              onClick={onToggleLetRing}
-              title="Let ring — extended sustain (I)"
-            >
-              L.R.
-            </button>
-
-            <button
-              type="button"
-              className={`${styles.tbBtn} ${styles.tbMono}`}
-              aria-pressed={Boolean(activeNote?.accent)}
-              onClick={onToggleAccent}
-              title="Accented note (A)"
-            >
-              &gt;
-            </button>
-
-            <button
-              type="button"
-              className={`${styles.tbBtn} ${styles.tbMono}`}
-              aria-pressed={activeNote?.harmonic === 'natural'}
-              onClick={() => onToggleHarmonic('natural')}
-              title="Natural harmonic <12> (N)"
-            >
-              N.H.
-            </button>
-
-            <button
-              type="button"
-              className={`${styles.tbBtn} ${styles.tbMono}`}
-              aria-pressed={activeNote?.harmonic === 'pinch'}
-              onClick={() => onToggleHarmonic('pinch')}
-              title="Pinch harmonic P.H. (K)"
-            >
-              P.H.
-            </button>
-
-            <button
-              type="button"
-              className={`${styles.tbBtn} ${styles.tbMono}`}
-              aria-pressed={
-                selection ? Boolean(selectionSummary?.allTied) : Boolean(activeNote?.tied)
-              }
-              onClick={onToggleTie}
-              title={selection ? 'Toggle tie across selection (L / T)' : 'Tie note sustain (L / T)'}
-            >
-              ⌒ Tie
-            </button>
-
-            <button
-              type="button"
-              className={styles.tbBtn}
-              aria-label={selection ? 'Clear selected notes' : 'Clear note at cursor'}
-              onClick={onClearSelectionOrNote}
-              title={selection ? 'Clear selected range (Backspace / Delete)' : 'Clear note (Backspace / Delete)'}
-            >
-              <span className="material-symbols-outlined" aria-hidden="true">
-                backspace
-              </span>
-            </button>
-          </div>
-
-          <span role="separator" aria-orientation="vertical" className={styles.tbSep} />
-
-          {/* Authoring Ergonomics: Auto-Advance, Guitar Step Input & Undo/Redo */}
-          <div role="group" aria-label="Entry tools and history" className={styles.toolGroup}>
-            <button
-              type="button"
-              className={styles.tbBtn}
-              aria-pressed={autoAdvance}
-              onClick={onToggleAutoAdvance}
-              title="Auto-advance cursor by note duration after entering a fret"
-            >
-              <span>Auto →</span>
-            </button>
-
-            <button
-              type="button"
-              className={`${styles.tbBtn} ${guitarInputEnabled ? styles.tbBtnListening : ''}`}
-              aria-pressed={guitarInputEnabled}
-              onClick={onToggleGuitarInput}
-              title="Step-enter tabs by playing notes on your guitar (live pitch detection)"
-            >
-              <span className="material-symbols-outlined" aria-hidden="true">
-                {guitarInputEnabled ? 'mic' : 'mic_none'}
-              </span>
-              <span>{guitarInputEnabled ? (guitarInputNoteLabel ?? 'Listening…') : 'Guitar In'}</span>
-            </button>
-
-            <button
-              type="button"
-              className={styles.tbBtn}
-              aria-label="Undo"
-              aria-disabled={!canUndo}
-              onClick={() => canUndo && onUndo()}
-              title="Undo (Cmd/Ctrl+Z)"
-            >
-              <span className="material-symbols-outlined" aria-hidden="true">
-                undo
-              </span>
-            </button>
-            <button
-              type="button"
-              className={styles.tbBtn}
-              aria-label="Redo"
-              aria-disabled={!canRedo}
-              onClick={() => canRedo && onRedo()}
-              title="Redo (Cmd/Ctrl+Shift+Z or Cmd/Ctrl+Y)"
-            >
-              <span className="material-symbols-outlined" aria-hidden="true">
-                redo
-              </span>
-            </button>
-            <button
-              type="button"
-              className={styles.tbBtn}
-              aria-label="Guitar Pro keyboard shortcuts"
-              onClick={onOpenShortcuts}
-              title="Keyboard shortcuts (?)"
-            >
-              <span className="material-symbols-outlined" aria-hidden="true">
-                keyboard
-              </span>
-            </button>
-          </div>
-
-          {matchEnabled && (
-            <div className={styles.matchStatusGroup} role="status" aria-live="polite">
-              {matchDriverLabel && (
-                <span className={`${styles.matchPill} mono-tabular`}>{matchDriverLabel}</span>
-              )}
-              <span
-                className={`${styles.matchPill} ${matchNoteLabel ? styles.matchPillNote : ''} mono-tabular`}
-              >
-                {matchNoteLabel ? `Note: ${matchNoteLabel}` : 'Listening…'}
-              </span>
-              <span
-                className={`${styles.matchPill} ${matchTotalCount > 0 && matchAccuracyPct >= 80 ? styles.matchPillSuccess : styles.matchPillAccent} mono-tabular`}
-              >
-                {loopEnabled ? `Pass ${matchLoopPass} · ` : ''}
-                {matchAccuracyPct}% ({matchHitCount}/{matchTotalCount})
-              </span>
+                ))}
+                <span className={styles.clusterDiv} aria-hidden="true" />
+                <button
+                  type="button"
+                  className={`${styles.tbBtn} ${styles.tbMono}`}
+                  aria-pressed={Boolean(activeNote?.dotted)}
+                  onClick={onToggleDotted}
+                  title="Dotted note duration (.)"
+                >
+                  ·
+                </button>
+                <button
+                  type="button"
+                  className={`${styles.tbBtn} ${styles.tbMono}`}
+                  aria-pressed={activeNote?.tuplet === 3}
+                  onClick={onToggleTriplet}
+                  title="Triplet feel (/)"
+                >
+                  3
+                </button>
+                <button
+                  type="button"
+                  className={`${styles.tbBtn} ${styles.tbMono}`}
+                  aria-pressed={
+                    selection ? Boolean(selectionSummary?.allTied) : Boolean(activeNote?.tied)
+                  }
+                  onClick={onToggleTie}
+                  title={selection ? 'Toggle tie across selection (L / T)' : 'Tie note sustain (L / T)'}
+                >
+                  ⌒ Tie
+                </button>
+              </div>
             </div>
-          )}
 
-          {invalidBarCount > 0 && (
-            <button
-              type="button"
-              className={styles.validationPill}
-              onClick={onJumpToInvalidBar}
-              title="Jump to measure exceeding beat capacity"
-            >
-              <span className="material-symbols-outlined" aria-hidden="true">
-                error
+            {/* Technique Cluster */}
+            <div role="group" aria-label="Guitar techniques" className={styles.paletteCluster}>
+              <span className={styles.clusterTag} aria-hidden="true">
+                Technique
               </span>
-              <span className="mono-tabular">
-                {invalidBarCount} {invalidBarCount === 1 ? 'bar' : 'bars'} &gt; 1
-              </span>
-            </button>
-          )}
+              <div className={styles.clusterButtons}>
+                {TECHNIQUES.map((tech) => {
+                  const pressed = selection
+                    ? tech.id === 'pm'
+                      ? Boolean(selectionSummary?.allPalmMuted)
+                      : selectionSummary?.uniformTechnique === tech.id
+                    : tech.id === 'pm'
+                      ? activeColumnPm || activeNote?.technique === 'pm'
+                      : activeNote?.technique === tech.id;
+                  return (
+                    <span key={tech.id} className={styles.toolGroup}>
+                      <button
+                        type="button"
+                        className={`${styles.tbBtn} ${styles.tbMono}`}
+                        aria-pressed={pressed}
+                        onClick={() => onToggleTechnique(tech.id)}
+                        title={selection ? `Apply ${tech.title} to selection` : tech.title}
+                      >
+                        {tech.label}
+                      </button>
+                      {tech.id === 'b' && !selection && activeNote?.technique === 'b' && (
+                        <div className={styles.bendPitchGroup} role="group" aria-label="Bend pitch">
+                          {BEND_PITCH_OPTIONS.map((opt) => (
+                            <button
+                              key={opt.semitones}
+                              type="button"
+                              className={`${styles.bendPitchBtn} ${styles.tbMono}`}
+                              aria-pressed={(activeNote.bendSemitones ?? 2) === opt.semitones}
+                              onClick={() => onSetBendSemitones(opt.semitones)}
+                              title={opt.title}
+                            >
+                              {opt.label}
+                            </button>
+                          ))}
+                          <span className={styles.bendGroupDivider} aria-hidden="true" />
+                          {BEND_STYLE_OPTIONS.map((opt) => (
+                            <button
+                              key={opt.style}
+                              type="button"
+                              className={`${styles.bendPitchBtn} ${styles.tbMono}`}
+                              aria-pressed={(activeNote.bendStyle ?? 'bend') === opt.style}
+                              onClick={() => onSetBendStyle(opt.style)}
+                              title={opt.title}
+                            >
+                              {opt.label}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </span>
+                  );
+                })}
+              </div>
+            </div>
 
-          {selection && (
-            <div className={styles.selectionPill} role="status">
-              <span className="mono-tabular">
-                Bars {selection.startBar + 1}.{selection.startStep + 1}–{selection.endBar + 1}.
-                {selection.endStep + 1}
+            {/* Dynamics & Harmonics Cluster */}
+            <div role="group" aria-label="Dynamics and harmonics" className={styles.paletteCluster}>
+              <span className={styles.clusterTag} aria-hidden="true">
+                Dynamics
               </span>
-              <button
-                type="button"
-                className={styles.selectionClearBtn}
-                onClick={onDismissSelection}
-                aria-label="Clear selection"
-                title="Clear selection (Esc)"
-              >
-                ×
-              </button>
+              <div className={styles.clusterButtons}>
+                <button
+                  type="button"
+                  className={`${styles.tbBtn} ${styles.tbMono}`}
+                  aria-pressed={Boolean(activeNote?.dead)}
+                  onClick={onToggleDeadNote}
+                  title="Dead / muted note (X)"
+                >
+                  X
+                </button>
+                <button
+                  type="button"
+                  className={`${styles.tbBtn} ${styles.tbMono}`}
+                  aria-pressed={Boolean(activeNote?.ghost)}
+                  onClick={onToggleGhostNote}
+                  title="Ghost note — soft velocity (O)"
+                >
+                  (n)
+                </button>
+                <button
+                  type="button"
+                  className={`${styles.tbBtn} ${styles.tbMono}`}
+                  aria-pressed={Boolean(activeNote?.letRing)}
+                  onClick={onToggleLetRing}
+                  title="Let ring — extended sustain (I)"
+                >
+                  L.R.
+                </button>
+                <button
+                  type="button"
+                  className={`${styles.tbBtn} ${styles.tbMono}`}
+                  aria-pressed={Boolean(activeNote?.accent)}
+                  onClick={onToggleAccent}
+                  title="Accented note (A)"
+                >
+                  &gt;
+                </button>
+                <span className={styles.clusterDiv} aria-hidden="true" />
+                <button
+                  type="button"
+                  className={`${styles.tbBtn} ${styles.tbMono}`}
+                  aria-pressed={activeNote?.harmonic === 'natural'}
+                  onClick={() => onToggleHarmonic('natural')}
+                  title="Natural harmonic <12> (N)"
+                >
+                  N.H.
+                </button>
+                <button
+                  type="button"
+                  className={`${styles.tbBtn} ${styles.tbMono}`}
+                  aria-pressed={activeNote?.harmonic === 'pinch'}
+                  onClick={() => onToggleHarmonic('pinch')}
+                  title="Pinch harmonic P.H. (K)"
+                >
+                  P.H.
+                </button>
+              </div>
+            </div>
+
+            {/* Entry Mode & History Cluster */}
+            <div role="group" aria-label="Entry tools and history" className={`${styles.paletteCluster} ${styles.toolbarClusterEnd}`}>
+              <span className={styles.clusterTag} aria-hidden="true">
+                Edit
+              </span>
+              <div className={styles.clusterButtons}>
+                <button
+                  type="button"
+                  className={styles.tbBtn}
+                  aria-pressed={autoAdvance}
+                  onClick={onToggleAutoAdvance}
+                  title="Auto-advance cursor by note duration after entering a fret"
+                >
+                  <span>Auto →</span>
+                </button>
+                <button
+                  type="button"
+                  className={`${styles.tbBtn} ${guitarInputEnabled ? styles.tbBtnListening : ''}`}
+                  aria-pressed={guitarInputEnabled}
+                  onClick={onToggleGuitarInput}
+                  title="Step-enter tabs by playing notes on your guitar (live pitch detection)"
+                >
+                  <span className="material-symbols-outlined" aria-hidden="true">
+                    {guitarInputEnabled ? 'mic' : 'mic_none'}
+                  </span>
+                  <span>{guitarInputEnabled ? (guitarInputNoteLabel ?? 'Listening…') : 'Guitar In'}</span>
+                </button>
+                <span className={styles.clusterDiv} aria-hidden="true" />
+                <button
+                  type="button"
+                  className={styles.tbBtn}
+                  aria-label={selection ? 'Clear selected notes' : 'Clear note at cursor'}
+                  onClick={onClearSelectionOrNote}
+                  title={selection ? 'Clear selected range (Backspace / Delete)' : 'Clear note (Backspace / Delete)'}
+                >
+                  <span className="material-symbols-outlined" aria-hidden="true">
+                    backspace
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  className={styles.tbBtn}
+                  aria-label="Undo"
+                  aria-disabled={!canUndo}
+                  onClick={() => canUndo && onUndo()}
+                  title="Undo (Cmd/Ctrl+Z)"
+                >
+                  <span className="material-symbols-outlined" aria-hidden="true">
+                    undo
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  className={styles.tbBtn}
+                  aria-label="Redo"
+                  aria-disabled={!canRedo}
+                  onClick={() => canRedo && onRedo()}
+                  title="Redo (Cmd/Ctrl+Shift+Z or Cmd/Ctrl+Y)"
+                >
+                  <span className="material-symbols-outlined" aria-hidden="true">
+                    redo
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  className={styles.tbBtn}
+                  aria-label="Guitar Pro keyboard shortcuts"
+                  onClick={onOpenShortcuts}
+                  title="Keyboard shortcuts (?)"
+                >
+                  <span className="material-symbols-outlined" aria-hidden="true">
+                    keyboard
+                  </span>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {/* Contextual Status Strip (only rendered when matching, validation warning, or range selection is active) */}
+          {(matchEnabled || invalidBarCount > 0 || selection) && (
+            <div className={styles.toolbarStatusRow}>
+              {matchEnabled && (
+                <div className={styles.matchStatusGroup} role="status" aria-live="polite">
+                  {matchDriverLabel && (
+                    <span className={`${styles.matchPill} mono-tabular`}>{matchDriverLabel}</span>
+                  )}
+                  <span
+                    className={`${styles.matchPill} ${matchNoteLabel ? styles.matchPillNote : ''} mono-tabular`}
+                  >
+                    {matchNoteLabel ? `Note: ${matchNoteLabel}` : 'Listening…'}
+                  </span>
+                  <span
+                    className={`${styles.matchPill} ${matchTotalCount > 0 && matchAccuracyPct >= 80 ? styles.matchPillSuccess : styles.matchPillAccent} mono-tabular`}
+                  >
+                    {loopEnabled ? `Pass ${matchLoopPass} · ` : ''}
+                    {matchAccuracyPct}% ({matchHitCount}/{matchTotalCount})
+                  </span>
+                </div>
+              )}
+
+              {invalidBarCount > 0 && (
+                <button
+                  type="button"
+                  className={styles.validationPill}
+                  onClick={onJumpToInvalidBar}
+                  title="Jump to measure exceeding beat capacity"
+                >
+                  <span className="material-symbols-outlined" aria-hidden="true">
+                    error
+                  </span>
+                  <span className="mono-tabular">
+                    {invalidBarCount} {invalidBarCount === 1 ? 'bar' : 'bars'} &gt; 1
+                  </span>
+                </button>
+              )}
+
+              {selection && (
+                <div className={styles.selectionPill} role="status">
+                  <span className="mono-tabular">
+                    Bars {selection.startBar + 1}.{selection.startStep + 1}–{selection.endBar + 1}.
+                    {selection.endStep + 1}
+                  </span>
+                  <button
+                    type="button"
+                    className={styles.selectionClearBtn}
+                    onClick={onDismissSelection}
+                    aria-label="Clear selection"
+                    title="Clear selection (Esc)"
+                  >
+                    ×
+                  </button>
+                </div>
+              )}
             </div>
           )}
         </div>

@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { memo, startTransition, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import type { TabBar, TabColumn } from '../../domain/tabModel';
 import {
   computeBarColumnGeometry,
@@ -586,24 +586,37 @@ export const TabSheetView = memo(function TabSheetView({
   const [draftLoop, setDraftLoop] = useState<TabLoopRange | null>(null);
   const [containerWidthPx, setContainerWidthPx] = useState<number>(DEFAULT_SHEET_WIDTH_PX);
 
-  // Measure available container width so we pack as many fixed-size measures per row as fit
+  // Measure available container width with settle debounce + startTransition so window resize stays 60fps
   useEffect(() => {
     const el = sheetRef.current;
     if (!el) return;
-    const updateWidth = (nextWidth: number) => {
+    let settleTimer: number | null = null;
+    const commitWidth = (nextWidth: number, immediate: boolean) => {
       const rounded = Math.floor(nextWidth);
-      if (rounded > 0) {
+      if (rounded <= 0) return;
+      if (immediate) {
         setContainerWidthPx((prev) => (Math.abs(prev - rounded) >= 4 ? rounded : prev));
+        return;
       }
+      if (settleTimer !== null) window.clearTimeout(settleTimer);
+      settleTimer = window.setTimeout(() => {
+        settleTimer = null;
+        startTransition(() => {
+          setContainerWidthPx((prev) => (Math.abs(prev - rounded) >= 12 ? rounded : prev));
+        });
+      }, 140);
     };
-    updateWidth(el.clientWidth);
+    commitWidth(el.clientWidth, true);
     if (typeof ResizeObserver === 'undefined') return;
     const observer = new ResizeObserver((entries) => {
       const entry = entries[0];
-      if (entry) updateWidth(entry.contentRect.width);
+      if (entry) commitWidth(entry.contentRect.width, false);
     });
     observer.observe(el);
-    return () => observer.disconnect();
+    return () => {
+      if (settleTimer !== null) window.clearTimeout(settleTimer);
+      observer.disconnect();
+    };
   }, []);
 
   const visibleLoop = loopEnabled ? (isDraggingLoop ? draftLoop : loopRange) : null;
