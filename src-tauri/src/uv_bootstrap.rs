@@ -50,13 +50,16 @@ pub fn resolve_uv_asset(os: &str, arch: &str) -> Option<UvAssetSpec> {
             binary_name: "uv.exe",
             is_zip: true,
         }),
+        // Linux uses the static musl builds: the gnu builds need libgcc_s,
+        // which is not reliably visible to the downloaded binary inside the
+        // AppImage/AppRun environment (notably on NixOS).
         ("linux", "x86_64") => Some(UvAssetSpec {
-            archive_name: "uv-x86_64-unknown-linux-gnu.tar.gz",
+            archive_name: "uv-x86_64-unknown-linux-musl.tar.gz",
             binary_name: "uv",
             is_zip: false,
         }),
         ("linux", "aarch64") => Some(UvAssetSpec {
-            archive_name: "uv-aarch64-unknown-linux-gnu.tar.gz",
+            archive_name: "uv-aarch64-unknown-linux-musl.tar.gz",
             binary_name: "uv",
             is_zip: false,
         }),
@@ -147,8 +150,10 @@ pub fn ensure_uv_binary(
         let _ = fs::set_permissions(&target, fs::Permissions::from_mode(0o755));
     }
 
-    if !probe_uv(&target, path_env) {
-        return Err("Downloaded uv binary failed self-check.".to_string());
+    if let Err(err) = probe_uv_detail(&target, path_env) {
+        // Do not leave a broken binary behind for the next launch to trip on.
+        let _ = fs::remove_file(&target);
+        return Err(format!("Downloaded uv binary failed self-check: {err}"));
     }
     Ok(target)
 }
@@ -374,13 +379,37 @@ pub fn uv_pip_install(
 }
 
 fn probe_uv(bin: &Path, path_env: &str) -> bool {
+    probe_uv_detail(bin, path_env).is_ok()
+}
+
+fn probe_uv_detail(bin: &Path, path_env: &str) -> Result<(), String> {
     let mut cmd = python_env::python_command(bin);
     cmd.arg("--version")
         .env("PATH", path_env)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     apply_no_window(&mut cmd);
-    cmd.status().map(|s| s.success()).unwrap_or(false)
+
+    let output = cmd
+        .output()
+        .map_err(|e| format!("failed to run `{}`: {e}", bin.display()))?;
+    if output.status.success() {
+        return Ok(());
+    }
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let detail = stderr
+        .lines()
+        .rev()
+        .chain(stdout.lines().rev())
+        .find(|line| !line.trim().is_empty())
+        .unwrap_or("no error output");
+    Err(format!(
+        "`{} --version` exited with {}: {detail}",
+        bin.display(),
+        output.status
+    ))
 }
 
 fn download_file(url: &str, dest: &Path) -> Result<(), String> {
@@ -500,7 +529,10 @@ mod tests {
         assert_eq!(win.binary_name, "uv.exe");
 
         let lin = resolve_uv_asset("linux", "x86_64").expect("linux x64");
-        assert_eq!(lin.archive_name, "uv-x86_64-unknown-linux-gnu.tar.gz");
+        assert_eq!(lin.archive_name, "uv-x86_64-unknown-linux-musl.tar.gz");
+
+        let lin_arm = resolve_uv_asset("linux", "aarch64").expect("linux arm64");
+        assert_eq!(lin_arm.archive_name, "uv-aarch64-unknown-linux-musl.tar.gz");
         assert!(resolve_uv_asset("freebsd", "riscv64").is_none());
     }
 
