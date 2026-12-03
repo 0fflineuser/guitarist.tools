@@ -177,6 +177,11 @@ jobs:
             - **Windows (64-bit)**: `*_x64-setup.exe` or `*_x64_en-US.msi`
             - **Linux (64-bit)**: `*.AppImage`, `*.deb`, or `*.rpm`
 
+            > **Linux `.deb` upgrade note:** If `guitarist-tools` is already installed, Ubuntu's App Center shows a disabled **Installed** button for a newer local `.deb`. Upgrade from a terminal with:
+            > ```bash
+            > sudo apt install ./Guitarist.Tools_<version>_amd64.deb
+            > ```
+
             > **macOS Gatekeeper note:** If macOS blocks launching an unnotarized build downloaded from the browser, drag **Guitarist Tools.app** into **Applications** and run once in Terminal:
             > ```bash
             > xattr -cr "/Applications/Guitarist Tools.app"

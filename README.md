@@ -18,6 +18,7 @@ Download the latest installer for your OS from **[GitHub Releases](https://githu
 - **Windows (x64):** Download and run the `.exe` (NSIS) or `.msi` installer.
   *(First launch on Windows: click **More info → Run anyway** if SmartScreen prompts for an unsigned installer.)*
 - **Linux (x64):** Download the `.AppImage`, `.deb`, or `.rpm` package.
+  *(Updating an installed `.deb`? Ubuntu's App Center shows a disabled **Installed** button when `guitarist-tools` is already present, so double-clicking a newer `.deb` will not upgrade it. Run `sudo apt install ./Guitarist.Tools_<version>_amd64.deb` from a terminal instead.)*
 
 The Desktop app adds ultra-low-latency native USB audio interface support (**CoreAudio / WASAPI / ALSA**), local **Songs Studio** stem separation, and optional offline voice routine building.
 
