@@ -97,6 +97,23 @@ npm run tauri:dev
 npm run tauri:build
 ```
 
+### Building the Linux AppImage on NixOS
+
+Tauri's normal AppImage step stops in linuxdeploy's GTK plugin on NixOS because
+GTK's data files live in split `/nix/store` paths. Use the Nix shell and the
+project's AppImage builder instead:
+
+```bash
+nix-shell
+npm run build:appimage
+```
+
+The result is written to
+`src-tauri/target/release/bundle/appimage/Guitarist_Tools-<version>-x86_64.AppImage`.
+The builder bundles GTK data, WebKit helpers, and a self-contained GStreamer
+installation (core, base, good, plus H.264/AAC decoders) so media decoding does
+not depend on host GStreamer packages.
+
 ### Setting Up the Python Sidecar for Dev *(Optional)*
 
 ```bash
