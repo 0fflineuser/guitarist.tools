@@ -315,8 +315,12 @@ fn candidate_pythons(storage: &DesktopStorage, engine_dir: Option<&Path>) -> Vec
         }
     }
 
-    // 1. Pre-built SHA-256 verified CI Runtime Pack (highest priority)
-    candidates.push(runtime_pack::runtime_pack_python_path(storage));
+    // 1. Pre-built SHA-256 verified CI Runtime Pack (highest priority). Linux
+    // packs are CPU-only, so they are only considered when the user explicitly
+    // selected the CPU backend; otherwise uv picks CUDA/ROCm/XPU wheels.
+    if !cfg!(target_os = "linux") || uv_bootstrap::explicit_cpu_backend() {
+        candidates.push(runtime_pack::runtime_pack_python_path(storage));
+    }
 
     // 2. App-managed uv virtualenv
     candidates.push(venv_python_path(&storage.tracks_venv_dir()));
@@ -826,28 +830,40 @@ fn run_venv_setup(
     storage: &DesktopStorage,
     engine_dir: &Path,
 ) -> Result<(), String> {
-    // 1. Prefer the CI-built, SHA-256-verified standalone Studio Runtime Pack (zero pip resolution on user device)
-    match runtime_pack::install_verified_runtime_pack(app, storage) {
-        Ok(pack_python) if is_python_with_tracks_deps(&pack_python) => {
-            let _ = app.emit(
-                "tracks:setup-log",
-                "Verified Studio AI Runtime Pack installed — starting service...",
-            );
-            return Ok(());
-        }
-        Ok(_) => {
-            let _ = app.emit(
-                "tracks:setup-log",
-                "Runtime pack incomplete; falling back to local uv provisioning...",
-            );
-        }
-        Err(pack_err) => {
-            let _ = app.emit(
-                "tracks:setup-log",
-                format!(
-                    "Pre-built runtime pack unavailable ({pack_err}); provisioning via self-contained uv..."
-                ),
-            );
+    // 1. Prefer the CI-built, SHA-256-verified standalone Studio Runtime Pack on
+    // platforms where it exists. Linux packs are CPU-only, so they are only used
+    // when the user explicitly asks for the CPU backend; the default path lets
+    // uv select CUDA/ROCm/XPU wheels and never probes the pack URL.
+    let use_runtime_pack =
+        !cfg!(target_os = "linux") || uv_bootstrap::explicit_cpu_backend();
+    if !use_runtime_pack {
+        let _ = app.emit(
+            "tracks:setup-log",
+            "Using GPU-aware uv provisioning for Linux (set UV_TORCH_BACKEND=cpu to use the pre-built CPU runtime pack)...",
+        );
+    } else {
+        match runtime_pack::install_verified_runtime_pack(app, storage) {
+            Ok(pack_python) if is_python_with_tracks_deps(&pack_python) => {
+                let _ = app.emit(
+                    "tracks:setup-log",
+                    "Verified Studio AI Runtime Pack installed — starting service...",
+                );
+                return Ok(());
+            }
+            Ok(_) => {
+                let _ = app.emit(
+                    "tracks:setup-log",
+                    "Runtime pack incomplete; falling back to local uv provisioning...",
+                );
+            }
+            Err(pack_err) => {
+                let _ = app.emit(
+                    "tracks:setup-log",
+                    format!(
+                        "Pre-built runtime pack unavailable ({pack_err}); provisioning via self-contained uv..."
+                    ),
+                );
+            }
         }
     }
 
@@ -858,7 +874,7 @@ fn run_venv_setup(
 
     let _ = app.emit(
         "tracks:setup-log",
-        "Installing FastAPI, HT-Demucs, BS-RoFormer, Beat This!, and DSP dependencies...",
+        "Installing FastAPI, HT-Demucs, BS-RoFormer, Beat This!, and DSP dependencies (first run can take several minutes)...",
     );
 
     // Prefer installing from requirements.txt so read-only app bundles never receive *.egg-info writes
