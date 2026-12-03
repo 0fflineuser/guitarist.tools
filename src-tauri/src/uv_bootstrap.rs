@@ -258,6 +258,14 @@ fn pick_torch_backend(uv: Option<String>) -> Option<String> {
         .filter(|value| !value.is_empty())
 }
 
+fn default_torch_backend(linux: bool) -> &'static str {
+    if linux {
+        "cpu"
+    } else {
+        "auto"
+    }
+}
+
 /// True when the user explicitly asked uv to provision a non-CPU PyTorch
 /// backend (`auto`, `rocm7.2`, `cu130`, ...). Linux uses this to skip the
 /// pre-built CPU-only runtime pack.
@@ -288,14 +296,15 @@ pub fn uv_pip_install(
         .env("PATH", path_env)
         .env("UV_PYTHON_INSTALL_DIR", managed_python_dir(storage));
 
-    // `auto` asks uv to query the installed GPU driver and fall back to CPU
-    // when no compatible accelerator is present. macOS keeps its default PyPI
-    // wheel unless the user explicitly selects a backend.
+    // Linux defaults to CPU wheels; an explicit non-CPU value opts into
+    // GPU-aware provisioning. Windows keeps `auto`, and macOS keeps its
+    // default PyPI wheel unless the user explicitly selects a backend.
     let explicit_backend = explicit_torch_backend();
     if explicit_backend.is_some() || cfg!(any(target_os = "linux", target_os = "windows")) {
+        let default_backend = default_torch_backend(cfg!(target_os = "linux"));
         cmd.env(
             "UV_TORCH_BACKEND",
-            explicit_backend.as_deref().unwrap_or("auto"),
+            explicit_backend.as_deref().unwrap_or(default_backend),
         );
     }
     apply_no_window(&mut cmd);
@@ -450,6 +459,12 @@ mod tests {
         assert!(backend_requests_gpu(Some("cu130")));
         assert!(!backend_requests_gpu(Some("  ")));
         assert!(!backend_requests_gpu(None));
+    }
+
+    #[test]
+    fn defaults_to_cpu_wheels_on_linux_and_auto_elsewhere() {
+        assert_eq!(default_torch_backend(true), "cpu");
+        assert_eq!(default_torch_backend(false), "auto");
     }
 
     #[test]

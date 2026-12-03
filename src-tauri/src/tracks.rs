@@ -738,20 +738,18 @@ fn is_healthy_python_env(python: &Path) -> bool {
     )
 }
 
-/// Returns true on Linux systems without an NVIDIA GPU device node (e.g. AMD Radeon / Intel / CPU-only)
-/// so fallback `uv`/`pip` provisioning installs the portable CPU PyTorch wheel instead of ~3.5 GB CUDA wheels.
+/// Returns true on Linux when the user did not explicitly request a GPU backend,
+/// so fallback `uv`/`pip` provisioning installs the portable CPU PyTorch wheel
+/// instead of ~3.5 GB CUDA wheels.
 fn should_force_linux_cpu_torch() -> bool {
-    #[cfg(target_os = "linux")]
-    {
-        if uv_bootstrap::gpu_backend_requested() {
-            return false;
-        }
-        !Path::new("/dev/nvidiactl").exists() && !Path::new("/dev/nvidia0").exists()
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        false
-    }
+    should_force_linux_cpu_torch_for(
+        cfg!(target_os = "linux"),
+        uv_bootstrap::gpu_backend_requested(),
+    )
+}
+
+fn should_force_linux_cpu_torch_for(linux: bool, gpu_requested: bool) -> bool {
+    linux && !gpu_requested
 }
 
 fn build_uv_tracks_install_args<'a>(
@@ -1052,6 +1050,14 @@ mod tests {
         assert!(!use_prebuilt_runtime_pack_for(true, true));
         assert!(use_prebuilt_runtime_pack_for(false, false));
         assert!(use_prebuilt_runtime_pack_for(false, true));
+    }
+
+    #[test]
+    fn linux_fallback_forces_cpu_torch_unless_a_gpu_backend_is_requested() {
+        assert!(should_force_linux_cpu_torch_for(true, false));
+        assert!(!should_force_linux_cpu_torch_for(true, true));
+        assert!(!should_force_linux_cpu_torch_for(false, false));
+        assert!(!should_force_linux_cpu_torch_for(false, true));
     }
 
     #[test]
