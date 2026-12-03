@@ -1,4 +1,11 @@
-import type { BendIntervalId, BendMode, BendPrecisionId } from './bending';
+import {
+  formatExactMidiNote,
+  type BendIntervalId,
+  type BendMode,
+  type BendOrderMode,
+  type BendPrecisionId,
+  type BendStringFilter,
+} from './bending';
 import { getLegatoDrillSpec, type LegatoDrillId } from './legato';
 import { NOTES, SCALE_DEFINITIONS, SHAPES } from './music';
 import { getRhythmPattern, type RhythmPatternId } from './rhythm';
@@ -17,7 +24,11 @@ export interface BendingWidgetConfig {
   readonly type: 'bending';
   readonly mode?: BendMode;
   readonly intervalId?: BendIntervalId | 'mix';
+  readonly stringFilter?: BendStringFilter;
   readonly precision?: BendPrecisionId;
+  readonly orderMode?: BendOrderMode;
+  readonly startMidi?: number | null;
+  readonly endMidi?: number | null;
 }
 
 export interface LegatoWidgetConfig {
@@ -338,7 +349,13 @@ export function formatWidgetSummary(block: WorkoutBlock): string {
     case 'bending': {
       const mode = widget.mode === 'unison' ? 'Unison' : 'Regular';
       const interval = widget.intervalId === 'mix' ? 'Mixed' : (widget.intervalId ?? 'full');
-      return `${mode} · ${interval} step`;
+      const order = widget.orderMode === 'sequential' ? 'Sequential' : 'Random';
+      const hasRange =
+        typeof widget.startMidi === 'number' || typeof widget.endMidi === 'number';
+      const rangePart = hasRange
+        ? ` · ${typeof widget.startMidi === 'number' ? formatExactMidiNote(widget.startMidi) : 'Any'}→${typeof widget.endMidi === 'number' ? formatExactMidiNote(widget.endMidi) : 'Any'}`
+        : '';
+      return `${mode} · ${interval} step · ${order}${rangePart}`;
     }
     case 'legato': {
       const fret = widget.baseFret ?? 7;

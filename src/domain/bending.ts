@@ -11,6 +11,15 @@ export type BendIntervalId = 'quarter' | 'half' | 'full' | 'one-half' | 'two-ste
 
 export type BendPrecisionId = 'standard' | 'studio';
 
+export type BendOrderMode = 'random' | 'sequential';
+
+export type BendStringFilter = 'all' | 0 | 1 | 2 | 3;
+
+export interface BendNoteOption {
+  readonly midi: number;
+  readonly label: string;
+}
+
 export interface BendIntervalSpec {
   id: BendIntervalId;
   label: string;
@@ -124,6 +133,325 @@ export function formatExactMidiNote(midiExact: number): string {
   return name;
 }
 
+const STRING_COMFORT_PRIORITY: Readonly<Record<number, number>> = {
+  2: 0, // G string (classic bend ergonomics)
+  1: 1, // B string
+  0: 2, // high e string
+  3: 3, // D string
+};
+
+function resolveAllowedIntervals(mode: BendMode, intervalId: BendIntervalId | 'mix'): readonly BendIntervalSpec[] {
+  const allowed = mode === 'unison' ? BEND_INTERVALS.filter((b) => b.supportedInUnison) : BEND_INTERVALS;
+  if (intervalId === 'mix') return allowed;
+  return [allowed.find((b) => b.id === intervalId) ?? getBendIntervalSpec('full')];
+}
+
+function resolveCandidateBendStrings(
+  mode: BendMode,
+  interval: BendIntervalSpec,
+  stringFilter: BendStringFilter,
+): readonly number[] {
+  if (mode === 'unison') {
+    if (stringFilter === 'all' || stringFilter === 0) {
+      return interval.semitones >= 3 ? [1, 2] : [1, 2, 3];
+    }
+    return [stringFilter];
+  }
+  if (stringFilter === 'all') {
+    return interval.semitones >= 3 ? [0, 1, 2] : [0, 1, 2, 3];
+  }
+  return [stringFilter];
+}
+
+function buildPromptForPosition(
+  mode: BendMode,
+  interval: BendIntervalSpec,
+  bendStringIndex: number,
+  bendFret: number,
+  tuning: GuitarTuningConfig,
+  stringLabels: readonly string[],
+  anchorStringIndex?: number,
+  anchorFret?: number,
+): BendPrompt {
+  const bendStringRoot = tuning.midiNotes[bendStringIndex] ?? 55;
+  const baseMidi = bendStringRoot + bendFret;
+  if (mode === 'unison' && anchorStringIndex !== undefined && anchorFret !== undefined) {
+    const anchorRoot = tuning.midiNotes[anchorStringIndex] ?? 64;
+    const targetMidiExact = anchorRoot + anchorFret;
+    return {
+      id: `unison-${interval.id}-s${bendStringIndex}-f${bendFret}`,
+      mode: 'unison',
+      interval,
+      bendStringIndex,
+      bendStringLabel: stringLabels[bendStringIndex] ?? 'G',
+      bendFret,
+      baseMidi,
+      baseNoteName: formatExactMidiNote(baseMidi),
+      targetMidiExact,
+      targetNoteName: formatExactMidiNote(targetMidiExact),
+      targetCents: interval.cents,
+      anchorStringIndex,
+      anchorStringLabel: stringLabels[anchorStringIndex] ?? 'B',
+      anchorFret,
+    };
+  }
+  const targetMidiExact = baseMidi + interval.semitones;
+  return {
+    id: `regular-${interval.id}-s${bendStringIndex}-f${bendFret}`,
+    mode: 'regular',
+    interval,
+    bendStringIndex,
+    bendStringLabel: stringLabels[bendStringIndex] ?? 'G',
+    bendFret,
+    baseMidi,
+    baseNoteName: formatExactMidiNote(baseMidi),
+    targetMidiExact,
+    targetNoteName: formatExactMidiNote(targetMidiExact),
+    targetCents: interval.cents,
+  };
+}
+
+function enumerateRawBendPrompts(opts: {
+  mode: BendMode;
+  intervalId: BendIntervalId | 'mix';
+  stringFilter: BendStringFilter;
+  tuning?: GuitarTuningConfig;
+}): BendPrompt[] {
+  const tuning = opts.tuning ?? DEFAULT_GUITAR_TUNING_CONFIG;
+  const stringLabels = getTuningStringLabels(tuning);
+  const intervals = resolveAllowedIntervals(opts.mode, opts.intervalId);
+  const out: BendPrompt[] = [];
+
+  for (const interval of intervals) {
+    const strings = resolveCandidateBendStrings(opts.mode, interval, opts.stringFilter);
+    for (const bendStringIndex of strings) {
+      const bendStringRoot = tuning.midiNotes[bendStringIndex] ?? 55;
+      if (opts.mode === 'unison') {
+        const anchorStringIndex = Math.max(0, bendStringIndex - 1);
+        const anchorRoot = tuning.midiNotes[anchorStringIndex] ?? 64;
+        const fretOffset = anchorRoot - bendStringRoot - Math.round(interval.semitones);
+        const minAnchorFret = Math.max(5, interval.minFret - fretOffset);
+        const maxAnchorFret = Math.min(15, interval.maxFret - fretOffset);
+        for (let anchorFret = minAnchorFret; anchorFret <= maxAnchorFret; anchorFret++) {
+          const bendFret = anchorFret + fretOffset;
+          out.push(
+            buildPromptForPosition(
+              'unison',
+              interval,
+              bendStringIndex,
+              bendFret,
+              tuning,
+              stringLabels,
+              anchorStringIndex,
+              anchorFret,
+            ),
+          );
+        }
+      } else {
+        for (let bendFret = interval.minFret; bendFret <= interval.maxFret; bendFret++) {
+          out.push(
+            buildPromptForPosition(
+              'regular',
+              interval,
+              bendStringIndex,
+              bendFret,
+              tuning,
+              stringLabels,
+            ),
+          );
+        }
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * Lists every playable base (starting) note for the current bending mode, interval, string filter,
+ * and tuning so Start Note / End Note pickers stay 100% playable on the neck.
+ */
+export function getAvailableBendNoteOptions(opts: {
+  mode: BendMode;
+  intervalId: BendIntervalId | 'mix';
+  stringFilter: BendStringFilter;
+  tuning?: GuitarTuningConfig;
+}): BendNoteOption[] {
+  const raw = enumerateRawBendPrompts(opts);
+  const byMidi = new Map<number, BendPrompt>();
+  for (const item of raw) {
+    const existing = byMidi.get(item.baseMidi);
+    if (!existing || isMoreComfortablePrompt(item, existing)) {
+      byMidi.set(item.baseMidi, item);
+    }
+  }
+  const singleString = opts.stringFilter !== 'all';
+  return Array.from(byMidi.values())
+    .sort((a, b) => a.baseMidi - b.baseMidi)
+    .map((p) => ({
+      midi: p.baseMidi,
+      label: singleString ? `${p.baseNoteName} (${p.bendStringLabel}-${p.bendFret})` : p.baseNoteName,
+    }));
+}
+
+function isMoreComfortablePrompt(candidate: BendPrompt, incumbent: BendPrompt): boolean {
+  const candPrio = STRING_COMFORT_PRIORITY[candidate.bendStringIndex] ?? 9;
+  const incPrio = STRING_COMFORT_PRIORITY[incumbent.bendStringIndex] ?? 9;
+  if (candPrio !== incPrio) return candPrio < incPrio;
+  return Math.abs(candidate.bendFret - 12) < Math.abs(incumbent.bendFret - 12);
+}
+
+/**
+ * Returns the ordered sequence of playable bend prompts for sequential or ranged random practice.
+ * When `startMidi > endMidi`, the sequence walks descending from `startMidi` down to `endMidi`.
+ */
+export function listBendCandidates(opts: {
+  mode: BendMode;
+  intervalId: BendIntervalId | 'mix';
+  stringFilter: BendStringFilter;
+  tuning?: GuitarTuningConfig;
+  startMidi?: number | null;
+  endMidi?: number | null;
+  deduplicateByPitch?: boolean;
+}): BendPrompt[] {
+  const raw = enumerateRawBendPrompts(opts);
+  if (raw.length === 0) return [];
+
+  const hasStart = typeof opts.startMidi === 'number' && Number.isFinite(opts.startMidi);
+  const hasEnd = typeof opts.endMidi === 'number' && Number.isFinite(opts.endMidi);
+  const minMidi =
+    hasStart && hasEnd
+      ? Math.min(opts.startMidi!, opts.endMidi!)
+      : hasStart
+        ? opts.startMidi!
+        : -Infinity;
+  const maxMidi =
+    hasStart && hasEnd
+      ? Math.max(opts.startMidi!, opts.endMidi!)
+      : hasEnd
+        ? opts.endMidi!
+        : Infinity;
+
+  const filtered = raw.filter((p) => p.baseMidi >= minMidi && p.baseMidi <= maxMidi);
+  const pool = filtered.length > 0 ? filtered : raw;
+
+  let normalized = pool;
+  if (opts.deduplicateByPitch) {
+    const byMidi = new Map<number, BendPrompt>();
+    for (const item of pool) {
+      const existing = byMidi.get(item.baseMidi);
+      if (!existing || isMoreComfortablePrompt(item, existing)) {
+        byMidi.set(item.baseMidi, item);
+      }
+    }
+    normalized = Array.from(byMidi.values());
+  }
+
+  const descending = hasStart && hasEnd && opts.startMidi! > opts.endMidi!;
+  return [...normalized].sort((a, b) => {
+    if (a.baseMidi !== b.baseMidi) {
+      return descending ? b.baseMidi - a.baseMidi : a.baseMidi - b.baseMidi;
+    }
+    if (a.bendStringIndex !== b.bendStringIndex) {
+      return (STRING_COMFORT_PRIORITY[a.bendStringIndex] ?? 9) - (STRING_COMFORT_PRIORITY[b.bendStringIndex] ?? 9);
+    }
+    return a.interval.cents - b.interval.cents;
+  });
+}
+
+export interface ResolvedBendAssignment {
+  readonly prompt: BendPrompt;
+  readonly sequenceIndex: number;
+  readonly sequenceTotal: number;
+}
+
+/**
+ * Resolves the next bend prompt according to `orderMode`:
+ * - `'sequential'`: steps chromatically from `startMidi` to `endMidi` (ascending or descending) and wraps cleanly.
+ * - `'random'`: picks a random playable bend within `[startMidi, endMidi]` avoiding immediate repeats.
+ */
+export function resolveNextBendPrompt(opts: {
+  mode: BendMode;
+  intervalId: BendIntervalId | 'mix';
+  stringFilter: BendStringFilter;
+  orderMode?: BendOrderMode;
+  startMidi?: number | null;
+  endMidi?: number | null;
+  sequenceIndex?: number;
+  tuning?: GuitarTuningConfig;
+  previousId?: string;
+  random?: () => number;
+}): ResolvedBendAssignment {
+  const orderMode: BendOrderMode = opts.orderMode ?? 'random';
+  const rand = opts.random ?? Math.random;
+
+  if (orderMode === 'sequential') {
+    const sequence = listBendCandidates({
+      mode: opts.mode,
+      intervalId: opts.intervalId,
+      stringFilter: opts.stringFilter,
+      tuning: opts.tuning,
+      startMidi: opts.startMidi,
+      endMidi: opts.endMidi,
+      deduplicateByPitch: true,
+    });
+    if (sequence.length > 0) {
+      const idx = ((opts.sequenceIndex ?? 0) % sequence.length + sequence.length) % sequence.length;
+      const basePrompt = sequence[idx]!;
+      // In 'mix' interval mode, still pick a musical interval for this step while preserving note order
+      if (opts.intervalId === 'mix') {
+        const samePitchPool = listBendCandidates({
+          mode: opts.mode,
+          intervalId: 'mix',
+          stringFilter: opts.stringFilter,
+          tuning: opts.tuning,
+          startMidi: basePrompt.baseMidi,
+          endMidi: basePrompt.baseMidi,
+          deduplicateByPitch: false,
+        });
+        const chosen =
+          samePitchPool[Math.floor(rand() * samePitchPool.length) % samePitchPool.length] ?? basePrompt;
+        return { prompt: chosen, sequenceIndex: idx, sequenceTotal: sequence.length };
+      }
+      return { prompt: basePrompt, sequenceIndex: idx, sequenceTotal: sequence.length };
+    }
+  }
+
+  const hasRange =
+    (typeof opts.startMidi === 'number' && Number.isFinite(opts.startMidi)) ||
+    (typeof opts.endMidi === 'number' && Number.isFinite(opts.endMidi));
+
+  if (hasRange) {
+    const candidates = listBendCandidates({
+      mode: opts.mode,
+      intervalId: opts.intervalId,
+      stringFilter: opts.stringFilter,
+      tuning: opts.tuning,
+      startMidi: opts.startMidi,
+      endMidi: opts.endMidi,
+      deduplicateByPitch: false,
+    });
+    if (candidates.length > 0) {
+      const withoutPrev =
+        candidates.length > 1 && opts.previousId
+          ? candidates.filter((c) => c.id !== opts.previousId)
+          : candidates;
+      const pool = withoutPrev.length > 0 ? withoutPrev : candidates;
+      const picked = pool[Math.floor(rand() * pool.length) % pool.length]!;
+      return { prompt: picked, sequenceIndex: 0, sequenceTotal: candidates.length };
+    }
+  }
+
+  const prompt = createBendPrompt({
+    mode: opts.mode,
+    intervalId: opts.intervalId,
+    stringFilter: opts.stringFilter,
+    tuning: opts.tuning,
+    previousId: opts.previousId,
+    random: rand,
+  });
+  return { prompt, sequenceIndex: 0, sequenceTotal: 0 };
+}
+
 /**
  * Generates a playable, musically authentic guitar bend prompt for either Regular or Unison mode.
  * `stringFilter`: `'all'` picks from idiomatic lead strings (e/B/G, plus D for half/full),
@@ -132,7 +460,7 @@ export function formatExactMidiNote(midiExact: number): string {
 export function createBendPrompt(opts: {
   mode: BendMode;
   intervalId: BendIntervalId | 'mix';
-  stringFilter: 'all' | 0 | 1 | 2 | 3;
+  stringFilter: BendStringFilter;
   tuning?: GuitarTuningConfig;
   previousId?: string;
   random?: () => number;

@@ -128,4 +128,28 @@ describe('trackCountInMath', () => {
     const mid = resolveLoopPassDisplay(7, passes, plan, 0.5)!;
     expect(mid.songTime).toBeCloseTo(12, 5); // 4s real elapsed * 0.5 = 2s song elapsed -> 10 + 2 = 12s
   });
+
+  it('never flashes countInState during atomic start lead when a pass was resynced without count-in', () => {
+    const plan = buildCountInPlan([], 10, 120, 4)!;
+    // Simulates changing speed or seeking mid-loop: baseStartAt = ctx.currentTime + 0.03s, includeCountIn = false
+    const passes: ScheduledLoopPass[] = [
+      {
+        passNumber: 1,
+        countInStartAt: 5.03,
+        songStartAt: 5.03,
+        songEndAt: 9.03,
+        audioStartOffset: 11.2,
+        hasCountIn: false,
+      },
+    ];
+    const duringAtomicLead = resolveLoopPassDisplay(5.005, passes, plan, 0.85)!;
+    expect(duringAtomicLead.countInState).toBeNull();
+    expect(duringAtomicLead.songTime).toBeCloseTo(11.2, 5);
+
+    // Even if hasCountIn is omitted, equal countInStartAt and songStartAt must never trigger a phantom count-in
+    const legacyPass: ScheduledLoopPass[] = [
+      { passNumber: 1, countInStartAt: 5.03, songStartAt: 5.03, songEndAt: 9.03, audioStartOffset: 11.2 },
+    ];
+    expect(resolveLoopPassDisplay(5.01, legacyPass, plan, 1.0)!.countInState).toBeNull();
+  });
 });

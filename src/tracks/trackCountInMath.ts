@@ -36,6 +36,8 @@ export interface ScheduledLoopPass {
   readonly songStartAt: number;
   readonly songEndAt: number;
   readonly audioStartOffset: number;
+  /** False when pass 1 was resumed/resynced mid-playback without a count-in (e.g. seek or speed change). */
+  readonly hasCountIn?: boolean;
 }
 
 export interface LoopPassPlaybackDisplay {
@@ -58,11 +60,12 @@ export function resolveLoopPassDisplay(
   const safeRate = Math.max(0.25, Math.min(2, playbackRate || 1));
 
   for (const pass of passes) {
+    const passHasCountIn = pass.hasCountIn ?? pass.songStartAt > pass.countInStartAt + 0.005;
     if (audioNow < pass.songStartAt) {
       return {
         passNumber: pass.passNumber,
         songTime: pass.audioStartOffset,
-        countInState: getCountInLiveState(audioNow, pass.countInStartAt, plan),
+        countInState: passHasCountIn ? getCountInLiveState(audioNow, pass.countInStartAt, plan) : null,
       };
     }
     if (audioNow < pass.songEndAt) {

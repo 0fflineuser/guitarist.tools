@@ -99,7 +99,8 @@ export function TabBuilderEditor({
   onChangeBars,
   onChangeBpm,
 }: TabBuilderEditorProps) {
-  const { data, setPedalboard, setCountInEnabled } = usePractice();
+  const { data, setPedalboard, setCountInEnabled, updateExercisePrefs } = usePractice();
+  const tabPrefs = data.exercisePrefs.tabPlayer;
   const { inputShortLabel } = getRuntimeCapabilities();
   const canvasId = useId();
   const engineRef = useRef<TabPlaybackEngine | null>(null);
@@ -112,8 +113,8 @@ export function TabBuilderEditor({
   const autoAdvanceTimerRef = useRef<number | null>(null);
 
   const [activeDuration, setActiveDuration] = useState<NoteDurationId>('1/8');
-  const [speedRatio, setSpeedRatio] = useState<number>(1.0);
-  const [volume, setVolume] = useState<number>(0.82);
+  const [speedRatio, setSpeedRatio] = useState<number>(tabPrefs.speedRatio);
+  const [volume, setVolume] = useState<number>(tabPrefs.playbackVolume);
   const [autoAdvance, setAutoAdvance] = useState<boolean>(false);
   const [guitarInputEnabled, setGuitarInputEnabled] = useState<boolean>(false);
   const [matchEnabled, setMatchEnabled] = useState<boolean>(false);
@@ -139,17 +140,24 @@ export function TabBuilderEditor({
   const barMenuSeqRef = useRef(0);
   const [metronome, setMetronome] = useState<TabMetronomeConfig>(() => ({
     ...DEFAULT_TAB_METRONOME,
-    countInBeats: data.trackStudio.countInEnabled ? 4 : 0,
+    enabled: tabPrefs.metronomeEnabled,
+    beatsPerBar: tabPrefs.metronomeBeatsPerBar,
+    countInBeats: data.trackStudio.countInEnabled ? Math.max(1, tabPrefs.metronomeCountInBeats || 4) : 0,
   }));
   const handleMetronomeChange = useCallback(
     (next: TabMetronomeConfig) => {
       setMetronome(next);
+      updateExercisePrefs('tabPlayer', {
+        metronomeEnabled: next.enabled,
+        metronomeBeatsPerBar: next.beatsPerBar,
+        metronomeCountInBeats: next.countInBeats,
+      });
       const nextCountIn = next.countInBeats > 0;
       if (nextCountIn !== data.trackStudio.countInEnabled) {
         setCountInEnabled(nextCountIn);
       }
     },
-    [data.trackStudio.countInEnabled, setCountInEnabled],
+    [data.trackStudio.countInEnabled, setCountInEnabled, updateExercisePrefs],
   );
   const [countInStatus, setCountInStatus] = useState<{ beat: number; total: number } | null>(null);
   const [playCursor, setPlayCursor] = useState<{ bar: number; step: number }>({ bar: 0, step: 0 });
@@ -288,6 +296,7 @@ export function TabBuilderEditor({
       pedalboard: data.pedalboard,
       volume,
       metronome,
+      metronomeSound: data.metronomeSound,
       loopEnabled,
       loopRange: activeLoopRange,
     });
@@ -297,6 +306,7 @@ export function TabBuilderEditor({
     backingTracks,
     bars,
     bpm,
+    data.metronomeSound,
     data.pedalboard,
     loopEnabled,
     metronome,

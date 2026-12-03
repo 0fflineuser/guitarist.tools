@@ -1,5 +1,12 @@
 import { useMemo } from 'react';
-import type { BendIntervalId, BendMode, BendPrecisionId } from '../../domain/bending';
+import {
+  getAvailableBendNoteOptions,
+  type BendIntervalId,
+  type BendMode,
+  type BendOrderMode,
+  type BendPrecisionId,
+  type BendStringFilter,
+} from '../../domain/bending';
 import { LEGATO_DRILLS, type LegatoDrillId } from '../../domain/legato';
 import { NOTES, SCALE_DEFINITIONS } from '../../domain/music';
 import { RHYTHM_PATTERNS, type RhythmPatternId } from '../../domain/rhythm';
@@ -185,6 +192,16 @@ export function WidgetConfigFields({
   }
 
   if (widget.type === 'bending') {
+    const bendMode: BendMode = widget.mode ?? 'regular';
+    const bendInterval: BendIntervalId | 'mix' = widget.intervalId ?? 'full';
+    const bendString: BendStringFilter =
+      bendMode === 'unison' && widget.stringFilter === 0 ? 'all' : (widget.stringFilter ?? 'all');
+    const noteOptions = getAvailableBendNoteOptions({
+      mode: bendMode,
+      intervalId: bendInterval,
+      stringFilter: bendString,
+    });
+
     return (
       <fieldset className={styles.cagedBox}>
         <legend className={styles.cagedHeading}>Bend Intonation Widget</legend>
@@ -192,8 +209,15 @@ export function WidgetConfigFields({
           <label className={styles.cagedInlineField}>
             <span>Mode</span>
             <select
-              value={widget.mode ?? 'regular'}
-              onChange={(e) => onChange({ ...widget, mode: e.target.value as BendMode })}
+              value={bendMode}
+              onChange={(e) => {
+                const nextMode = e.target.value as BendMode;
+                onChange({
+                  ...widget,
+                  mode: nextMode,
+                  stringFilter: nextMode === 'unison' && bendString === 0 ? 'all' : bendString,
+                });
+              }}
             >
               <option value="regular">Regular Bends</option>
               <option value="unison">Unison Bends</option>
@@ -203,7 +227,7 @@ export function WidgetConfigFields({
           <label className={styles.cagedInlineField}>
             <span>Target Interval</span>
             <select
-              value={widget.intervalId ?? 'full'}
+              value={bendInterval}
               onChange={(e) =>
                 onChange({ ...widget, intervalId: e.target.value as BendIntervalId | 'mix' })
               }
@@ -218,6 +242,25 @@ export function WidgetConfigFields({
           </label>
 
           <label className={styles.cagedInlineField}>
+            <span>String</span>
+            <select
+              value={String(bendString)}
+              onChange={(e) => {
+                const raw = e.target.value;
+                const parsed: BendStringFilter =
+                  raw === 'all' ? 'all' : (Number(raw) as 0 | 1 | 2 | 3);
+                onChange({ ...widget, stringFilter: parsed });
+              }}
+            >
+              <option value="all">All Strings</option>
+              {bendMode !== 'unison' && <option value="0">String 1 (high e)</option>}
+              <option value="1">String 2 (B)</option>
+              <option value="2">String 3 (G)</option>
+              <option value="3">String 4 (D)</option>
+            </select>
+          </label>
+
+          <label className={styles.cagedInlineField}>
             <span>Tolerance</span>
             <select
               value={widget.precision ?? 'standard'}
@@ -225,8 +268,59 @@ export function WidgetConfigFields({
                 onChange({ ...widget, precision: e.target.value as BendPrecisionId })
               }
             >
-              <option value="standard">Standard (±12¢)</option>
-              <option value="studio">Studio (±7¢)</option>
+              <option value="standard">Standard (±15¢)</option>
+              <option value="studio">Studio (±8¢)</option>
+            </select>
+          </label>
+
+          <label className={styles.cagedInlineField}>
+            <span>Next Bend Order</span>
+            <select
+              value={widget.orderMode ?? 'random'}
+              onChange={(e) => onChange({ ...widget, orderMode: e.target.value as BendOrderMode })}
+            >
+              <option value="random">Random in Range</option>
+              <option value="sequential">Sequential (Start → End)</option>
+            </select>
+          </label>
+
+          <label className={styles.cagedInlineField}>
+            <span>Start Note</span>
+            <select
+              value={typeof widget.startMidi === 'number' ? String(widget.startMidi) : ''}
+              onChange={(e) =>
+                onChange({
+                  ...widget,
+                  startMidi: e.target.value ? Number(e.target.value) : null,
+                })
+              }
+            >
+              <option value="">Any (Lowest playable)</option>
+              {noteOptions.map((opt) => (
+                <option key={opt.midi} value={opt.midi}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+          </label>
+
+          <label className={styles.cagedInlineField}>
+            <span>End Note</span>
+            <select
+              value={typeof widget.endMidi === 'number' ? String(widget.endMidi) : ''}
+              onChange={(e) =>
+                onChange({
+                  ...widget,
+                  endMidi: e.target.value ? Number(e.target.value) : null,
+                })
+              }
+            >
+              <option value="">Any (Highest playable)</option>
+              {noteOptions.map((opt) => (
+                <option key={opt.midi} value={opt.midi}>
+                  {opt.label}
+                </option>
+              ))}
             </select>
           </label>
         </div>

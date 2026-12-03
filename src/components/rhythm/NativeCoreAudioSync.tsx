@@ -15,6 +15,7 @@ import {
   type ScheduledTarget,
 } from '../../domain/rhythm';
 import {
+  hydrateNativeAudioPrefsFromDesktop,
   listNativeAudioDevices,
   loadNativeAudioPrefs,
   runNativeLoopbackTest,
@@ -58,24 +59,36 @@ const MAX_JUDGMENTS = 64;
 
 /** Native Rust CoreAudio rhythm sync monitor for near-zero-latency macOS desktop practice. */
 export function NativeCoreAudioSync({
-  initialPatternId = 'gallop',
+  initialPatternId,
   initialBpm,
 }: {
   initialPatternId?: RhythmPatternId;
   initialBpm?: number;
 }) {
-  const { data, logBpm, rememberExerciseBpm, setMetronomeSound } = usePractice();
-  const [patternId, setPatternId] = useState<RhythmPatternId>(initialPatternId);
+  const {
+    data,
+    logBpm,
+    rememberExerciseBpm,
+    setMetronomeSound,
+    setMetronomeSubdivision,
+    updateExercisePrefs,
+  } = usePractice();
+  const savedGallop = data.exercisePrefs.gallop;
+  const [patternId, setPatternId] = useState<RhythmPatternId>(
+    () => initialPatternId ?? savedGallop.patternId,
+  );
   const pattern = getRhythmPattern(patternId);
 
   const [devices, setDevices] = useState<NativeAudioDeviceList | null>(null);
   const [inputDevice, setInputDevice] = useState<string>('');
   const [outputDevice, setOutputDevice] = useState<string>('');
-  const [bufferFrames, setBufferFrames] = useState<number>(64);
+  const [bufferFrames, setBufferFrames] = useState<number>(savedGallop.bufferFrames);
   const [channelMode, setChannelMode] = useState<string>('auto');
-  const [clickSubdivision, setClickSubdivision] = useState<ClickSubdivision>('1/4');
-  const [threshold, setThreshold] = useState<number>(0.015);
-  const [fineTrimMs, setFineTrimMs] = useState<number>(0);
+  const [clickSubdivision, setClickSubdivision] = useState<ClickSubdivision>(
+    savedGallop.clickSubdivision,
+  );
+  const [threshold, setThreshold] = useState<number>(savedGallop.threshold);
+  const [fineTrimMs, setFineTrimMs] = useState<number>(savedGallop.fineTrimMs);
 
   const [engineRunning, setEngineRunning] = useState(false);
   const [engineError, setEngineError] = useState<string | null>(null);
@@ -84,9 +97,13 @@ export function NativeCoreAudioSync({
   const [bpm, setBpm] = useState<number>(
     () => initialBpm ?? data.lastBpmByExercise[pattern.linkedExerciseId] ?? pattern.defaultBpm,
   );
-  const [playBars, setPlayBars] = useState<number>(2);
-  const [restBars, setRestBars] = useState<number>(1);
-  const [barPhase, setBarPhase] = useState<BarPhaseInfo>({ mode: 'play', barInPhase: 1, phaseLength: 2 });
+  const [playBars, setPlayBars] = useState<number>(savedGallop.playBars);
+  const [restBars, setRestBars] = useState<number>(savedGallop.restBars);
+  const [barPhase, setBarPhase] = useState<BarPhaseInfo>({
+    mode: 'play',
+    barInPhase: 1,
+    phaseLength: savedGallop.playBars,
+  });
   const [isPlaying, setIsPlaying] = useState(false);
   const [isConnecting, setIsConnecting] = useState(true);
   const [activeSlot, setActiveSlot] = useState<number>(-1);
@@ -202,11 +219,14 @@ export function NativeCoreAudioSync({
   useEffect(() => {
     mountedRef.current = true;
     let active = true;
-    void listNativeAudioDevices()
-      .then((list) => {
+    void Promise.all([
+      hydrateNativeAudioPrefsFromDesktop().catch(() => loadNativeAudioPrefs()),
+      listNativeAudioDevices(),
+    ])
+      .then(([hydratedPrefs, list]) => {
         if (!active) return;
         setDevices(list);
-        const prefs = loadNativeAudioPrefs();
+        const prefs = hydratedPrefs ?? loadNativeAudioPrefs();
         const hasSavedIn = prefs.inputDevice && list.inputs.some((d) => d.name === prefs.inputDevice);
         const hasSavedOut = prefs.outputDevice && list.outputs.some((d) => d.name === prefs.outputDevice);
         const recIn = (hasSavedIn ? prefs.inputDevice : null) ?? list.recommendedInput ?? list.inputs[0]?.name ?? '';
@@ -224,7 +244,7 @@ export function NativeCoreAudioSync({
         void startCoreAudio({
           inDev: recIn,
           outDev: recOut,
-          buf: 64,
+          buf: bufferFrames,
           chMode: bestCh,
           curBpm: bpm,
           gate: threshold,
@@ -519,6 +539,7 @@ export function NativeCoreAudioSync({
   const handleSelectPattern = (nextId: RhythmPatternId) => {
     const nextPat = getRhythmPattern(nextId);
     setPatternId(nextId);
+    updateExercisePrefs('gallop', { patternId: nextId });
     const nextBpm = data.lastBpmByExercise[nextPat.linkedExerciseId] ?? nextPat.defaultBpm;
     updateBpm(nextBpm);
     setJudgments([]);
@@ -529,6 +550,21 @@ export function NativeCoreAudioSync({
     consumedRef.current.clear();
     barGradesRef.current.clear();
     canvasStateRef.current.markers = [];
+  };
+
+  const handleClickSubdivisionChange = (nextSub: ClickSubdivision) => {
+    setClickSubdivision(nextSub);
+    updateExercisePrefs('gallop', { clickSubdivision: nextSub });
+    if (nextSub === '1/4') setMetronomeSubdivision(1);
+    else if (nextSub === '1/8') setMetronomeSubdivision(2);
+    else if (nextSub === '1/16') setMetronomeSubdivision(4);
+    void updateNativeAudioParams({ clickSubdivision: nextSub });
+  };
+
+  const handleCycleChange = (nextPlayBars: number, nextRestBars: number) => {
+    setPlayBars(nextPlayBars);
+    setRestBars(nextRestBars);
+    updateExercisePrefs('gallop', { playBars: nextPlayBars, restBars: nextRestBars });
   };
 
   const stats = computeTimingStats(judgments);
@@ -682,6 +718,7 @@ export function NativeCoreAudioSync({
                 const v = Number(e.target.value);
                 setThreshold(v);
                 canvasStateRef.current.threshold = v;
+                updateExercisePrefs('gallop', { threshold: v });
                 void updateNativeAudioParams({ threshold: v });
               }}
             />
@@ -741,10 +778,7 @@ export function NativeCoreAudioSync({
                   aria-checked={clickSubdivision === sub.value}
                   title={sub.title}
                   className={`${styles.soundChip} ${clickSubdivision === sub.value ? styles.soundChipActive : ''}`}
-                  onClick={() => {
-                    setClickSubdivision(sub.value);
-                    void updateNativeAudioParams({ clickSubdivision: sub.value });
-                  }}
+                  onClick={() => handleClickSubdivisionChange(sub.value)}
                 >
                   {sub.label}
                 </button>
@@ -764,10 +798,7 @@ export function NativeCoreAudioSync({
                     role="radio"
                     aria-checked={isSelected}
                     className={`${styles.soundChip} ${isSelected ? styles.soundChipActive : ''}`}
-                    onClick={() => {
-                      setPlayBars(preset.playBars);
-                      setRestBars(preset.restBars);
-                    }}
+                    onClick={() => handleCycleChange(preset.playBars, preset.restBars)}
                   >
                     {preset.label}
                   </button>
@@ -779,7 +810,10 @@ export function NativeCoreAudioSync({
           <div className={styles.cycleCustomRow}>
             <label className={styles.cycleSelect}>
               <span>Play bars</span>
-              <select value={playBars} onChange={(e) => setPlayBars(Number(e.target.value))}>
+              <select
+                value={playBars}
+                onChange={(e) => handleCycleChange(Number(e.target.value), restBars)}
+              >
                 {[1, 2, 3, 4, 8].map((n) => (
                   <option key={n} value={n}>
                     {n} {n === 1 ? 'bar' : 'bars'}
@@ -789,7 +823,10 @@ export function NativeCoreAudioSync({
             </label>
             <label className={styles.cycleSelect}>
               <span>Rest bars</span>
-              <select value={restBars} onChange={(e) => setRestBars(Number(e.target.value))}>
+              <select
+                value={restBars}
+                onChange={(e) => handleCycleChange(playBars, Number(e.target.value))}
+              >
                 {[0, 1, 2, 4].map((n) => (
                   <option key={n} value={n}>
                     {n === 0 ? 'None (continuous)' : `${n} ${n === 1 ? 'bar' : 'bars'}`}
@@ -921,9 +958,13 @@ export function NativeCoreAudioSync({
         isEngineRunning={engineRunning}
         isClickVerifying={isClickVerifying}
         clickSamplesMs={clickSamplesMs}
-        onChangeBufferFrames={(frames) => handleRestartWith({ buf: frames })}
+        onChangeBufferFrames={(frames) => {
+          updateExercisePrefs('gallop', { bufferFrames: frames });
+          handleRestartWith({ buf: frames });
+        }}
         onChangeFineTrimMs={(ms) => {
           setFineTrimMs(ms);
+          updateExercisePrefs('gallop', { fineTrimMs: ms });
           void updateNativeAudioParams({ fineTrimMs: ms });
         }}
         onRunLoopback={runNativeLoopbackTest}

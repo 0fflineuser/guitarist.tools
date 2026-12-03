@@ -707,6 +707,7 @@ export function useMultiTrackAudio(
                 songStartAt,
                 songEndAt,
                 audioStartOffset,
+                hasCountIn: includeCountIn,
               });
             };
 
@@ -715,6 +716,8 @@ export function useMultiTrackAudio(
 
             const maintainPasses = () => {
               if (!isPlayingRef.current || passes.length === 0) return;
+              // Freeze pass lookahead while a speed-slider drag resync is pending so stale songEndAt never triggers a phantom count-in
+              if (pendingRateResyncTimerRef.current !== null) return;
               const now = ctx.currentTime;
 
               // Prune finished passes once the next pass has begun
@@ -787,12 +790,17 @@ export function useMultiTrackAudio(
                 lastPassNum = display.passNumber;
                 setLoopPass(display.passNumber);
               }
-              const beatKey = display.countInState
-                ? `${display.passNumber}:${display.countInState.currentBeat}`
+              // Never flash a newly entered count-in overlay while a speed-change resync is pending
+              const effectiveCountIn =
+                pendingRateResyncTimerRef.current !== null && lastBeatKey === 'none'
+                  ? null
+                  : display.countInState;
+              const beatKey = effectiveCountIn
+                ? `${display.passNumber}:${effectiveCountIn.currentBeat}`
                 : 'none';
               if (beatKey !== lastBeatKey) {
                 lastBeatKey = beatKey;
-                setCountInState(display.countInState);
+                setCountInState(effectiveCountIn);
               }
               emitPlaybackTime(display.songTime);
               rafIdRef.current = requestAnimationFrame(tickLoop);

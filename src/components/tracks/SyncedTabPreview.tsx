@@ -32,7 +32,11 @@ interface SyncedTabPreviewProps {
   readonly subscribeTime: (listener: PlaybackTimeListener) => () => void;
   readonly isPlaying: boolean;
   readonly tabZoom: number;
+  readonly expanded: boolean;
+  readonly userOffsetSec: number;
   readonly onTabZoomChange: (nextZoom: number) => void;
+  readonly onExpandedChange: (expanded: boolean) => void;
+  readonly onUserOffsetSecChange: (offsetSec: number) => void;
   readonly onSelectKey: (key: string) => void;
   readonly onSeekSong: (timeSeconds: number) => void;
   readonly onClose: () => void;
@@ -165,7 +169,11 @@ export const SyncedTabPreview = memo(function SyncedTabPreview({
   subscribeTime,
   isPlaying,
   tabZoom,
+  expanded,
+  userOffsetSec,
   onTabZoomChange,
+  onExpandedChange,
+  onUserOffsetSecChange,
   onSelectKey,
   onSeekSong,
   onClose,
@@ -176,8 +184,6 @@ export const SyncedTabPreview = memo(function SyncedTabPreview({
   const [syncedForKey, setSyncedForKey] = useState<string | null>(null);
   const [syncError, setSyncError] = useState<string | null>(null);
   const [isSyncing, setIsSyncing] = useState(false);
-  const [userOffsetSec, setUserOffsetSec] = useState(0);
-  const [expanded, setExpanded] = useState(false);
 
   const selectedTab = useMemo(
     () => candidates.find((c) => c.key === selectedKey) ?? null,
@@ -295,7 +301,7 @@ export const SyncedTabPreview = memo(function SyncedTabPreview({
             variant="ghost"
             size="sm"
             icon={expanded ? 'unfold_less' : 'unfold_more'}
-            onClick={() => setExpanded((prev) => !prev)}
+            onClick={() => onExpandedChange(!expanded)}
           >
             {expanded ? '3-Row View' : 'Expand'}
           </Button>
@@ -334,7 +340,7 @@ export const SyncedTabPreview = memo(function SyncedTabPreview({
             value={selectedKey}
             onChange={(e) => {
               setSyncError(null);
-              setUserOffsetSec(0);
+              onUserOffsetSecChange(0);
               onSelectKey(e.target.value);
             }}
           >
@@ -395,7 +401,7 @@ export const SyncedTabPreview = memo(function SyncedTabPreview({
                 type="button"
                 className={styles.nudgeBtn}
                 title="Shift tab cursor 50ms earlier"
-                onClick={() => setUserOffsetSec((prev) => Math.max(-2, prev - 0.05))}
+                onClick={() => onUserOffsetSecChange(Math.max(-2, userOffsetSec - 0.05))}
               >
                 -50ms
               </button>
@@ -403,7 +409,7 @@ export const SyncedTabPreview = memo(function SyncedTabPreview({
                 type="button"
                 className={styles.nudgeBtn}
                 title="Reset sync offset to 0ms"
-                onClick={() => setUserOffsetSec(0)}
+                onClick={() => onUserOffsetSecChange(0)}
               >
                 <span className={styles.offsetReadout}>{formatOffsetMs(userOffsetSec)}</span>
               </button>
@@ -411,7 +417,7 @@ export const SyncedTabPreview = memo(function SyncedTabPreview({
                 type="button"
                 className={styles.nudgeBtn}
                 title="Shift tab cursor 50ms later"
-                onClick={() => setUserOffsetSec((prev) => Math.min(2, prev + 0.05))}
+                onClick={() => onUserOffsetSecChange(Math.min(2, userOffsetSec + 0.05))}
               >
                 +50ms
               </button>

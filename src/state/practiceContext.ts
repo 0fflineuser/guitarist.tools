@@ -11,6 +11,7 @@ import type {
   Workout,
 } from '../domain/types';
 import type { UploadedTabSong } from '../domain/tabModel';
+import type { ExercisePreferences } from '../domain/exercisePrefs';
 import type { PedalboardConfig, SavedRigPreset } from '../domain/pedalboard';
 import type {
   TrackGuitarMixPreference,
@@ -25,6 +26,8 @@ export interface TrackMixPresetPatch {
   readonly stemVolumes?: Readonly<Record<string, number>>;
 }
 
+export type ExercisePrefsSection = keyof ExercisePreferences;
+
 export interface PracticeContextValue {
   data: PracticeData;
   setActiveStage: (stageId: string) => void;
@@ -32,6 +35,12 @@ export interface PracticeContextValue {
   setActiveSong: (songId: string, part?: 'rhythm' | 'solo') => void;
   setRoutineLength: (length: RoutineLength) => void;
   setMetronomeSound: (sound: MetronomeSound) => void;
+  setMetronomeSubdivision: (subdivision: Subdivision) => void;
+  rememberExerciseSubdivision: (exerciseId: string, subdivision: Subdivision) => void;
+  updateExercisePrefs: <K extends ExercisePrefsSection>(
+    section: K,
+    patch: Partial<ExercisePreferences[K]>,
+  ) => void;
   setGuitarTuning: (tuning: GuitarTuningConfig) => void;
   setCountInEnabled: (enabled: boolean) => void;
   updateTrackStudioPrefs: (patch: Partial<Omit<TrackStudioPreferences, 'trackMixByJobId'>>) => void;

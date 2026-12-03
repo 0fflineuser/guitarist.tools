@@ -25,13 +25,33 @@ interface CagedExercisePanelProps {
 }
 
 function CagedExercisePanel({ drillMode }: CagedExercisePanelProps) {
-  const { data, logBpm, rememberExerciseBpm, setMetronomeSound } = usePractice();
+  const {
+    data,
+    logBpm,
+    rememberExerciseBpm,
+    rememberExerciseSubdivision,
+    setMetronomeSound,
+  } = usePractice();
   const cagedWarmup = EXERCISE_MAP.get('warmup-caged-eminor');
   const defaultBpm = cagedWarmup?.defaultBpm ?? 210;
   const exerciseId = cagedWarmup?.id ?? 'warmup-caged-eminor';
+  const savedCaged = data.exercisePrefs.caged;
 
   const [bpm, setBpm] = useState<number>(() => data.lastBpmByExercise[exerciseId] ?? defaultBpm);
-  const [subdivision, setSubdivision] = useState<Subdivision>(cagedWarmup?.subdivision ?? 1);
+  const [subdivision, setSubdivision] = useState<Subdivision>(
+    () => data.lastSubdivisionByExercise[exerciseId] ?? data.metronomeSubdivision ?? cagedWarmup?.subdivision ?? 1,
+  );
+
+  const mergedCagedConfig = cagedWarmup?.caged
+    ? {
+        ...cagedWarmup.caged,
+        keyIndex: savedCaged.keyIndex,
+        scaleType: savedCaged.scaleType,
+        showPentatonic: savedCaged.showPentatonic,
+        showChord: savedCaged.showChord,
+        showBluesNote: savedCaged.showBluesNote,
+      }
+    : null;
 
   return (
     <div className={styles.cagedStack}>
@@ -43,16 +63,19 @@ function CagedExercisePanel({ drillMode }: CagedExercisePanelProps) {
           setBpm(next);
           rememberExerciseBpm(exerciseId, next);
         }}
-        onSubdivisionChange={setSubdivision}
+        onSubdivisionChange={(next) => {
+          setSubdivision(next);
+          rememberExerciseSubdivision(exerciseId, next);
+        }}
         onSoundChange={setMetronomeSound}
         onLogBpm={(loggedBpm, sub) => logBpm(exerciseId, loggedBpm, sub)}
         graduationBpm={cagedWarmup?.graduationBpm}
       />
-      {cagedWarmup?.caged && (
+      {mergedCagedConfig && (
         <Card>
           <CagedStepper
             key={drillMode}
-            config={cagedWarmup.caged}
+            config={mergedCagedConfig}
             initialDrillMode={drillMode}
             hideModeSwitch
             autoListen
@@ -72,7 +95,8 @@ export default function ExercisesPage() {
   const { isDesktopApp } = getRuntimeCapabilities();
 
   const activeTab = parseExerciseTabParam(searchParams.get('tab'));
-  const initialPattern = parseRhythmPatternParam(searchParams.get('pattern'));
+  const rawPatternParam = searchParams.get('pattern');
+  const initialPattern = rawPatternParam ? parseRhythmPatternParam(rawPatternParam) : undefined;
 
   const handleTabChange = (nextTab: ExerciseTabId) => {
     setSearchParams(

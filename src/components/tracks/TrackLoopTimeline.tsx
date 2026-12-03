@@ -321,9 +321,9 @@ export const TrackLoopTimeline = memo(function TrackLoopTimeline({
 
   // Subscribe to 60fps audio clock directly for zero-React-render playhead & canvas updates
   useEffect(() => {
-    paintLivePosition(getCurrentTime(), false);
+    paintLivePosition(getCurrentTime(), true);
     return subscribeTime((timeSec) => paintLivePosition(timeSec, false));
-  }, [subscribeTime, getCurrentTime, paintLivePosition]);
+  }, [subscribeTime, getCurrentTime, paintLivePosition, currentTime]);
 
   const clientXToTime = useCallback(
     (clientX: number): number => {
@@ -444,7 +444,7 @@ export const TrackLoopTimeline = memo(function TrackLoopTimeline({
       <div className={styles.timelineMetaBar}>
         <div className={styles.timeReadoutGroup}>
           <span className={`${styles.primaryTimecode} mono-tabular`}>
-            <span ref={timecodeRef}>{formatTrackTime(currentTime)}</span>
+            <span ref={timecodeRef} />
             <span className={styles.timeDivider}> / </span>
             {formatTrackTime(duration)}
           </span>

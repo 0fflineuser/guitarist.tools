@@ -25,6 +25,7 @@ export interface MetronomeDeckProps {
   onBpmChange: (bpm: number) => void;
   onSubdivisionChange: (sub: Subdivision) => void;
   onSoundChange: (sound: MetronomeSound) => void;
+  onBeatsPerBarChange?: (beats: number) => void;
   onLogBpm?: (bpm: number, sub: Subdivision) => void;
   personalBestBpm?: number | null;
   graduationBpm?: number;
@@ -40,6 +41,7 @@ export function MetronomeDeck({
   onBpmChange,
   onSubdivisionChange,
   onSoundChange,
+  onBeatsPerBarChange,
   onLogBpm,
   personalBestBpm,
   graduationBpm,
@@ -249,6 +251,7 @@ export function MetronomeDeck({
               onChange={(e) => {
                 const next = Number(e.target.value);
                 setBeatsOverride(next);
+                onBeatsPerBarChange?.(next);
                 engineRef.current?.setBeatsPerBar(next);
               }}
             >

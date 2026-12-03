@@ -14,7 +14,13 @@ import {
 } from '../../domain/tabMatcher';
 import { formatChainSummary } from '../../domain/pedalboard';
 import {
-  DEFAULT_TAB_METRONOME,
+  clampSyncedTabZoom,
+  DEFAULT_SYNCED_TAB_ZOOM,
+  MAX_SYNCED_TAB_ZOOM,
+  MIN_SYNCED_TAB_ZOOM,
+  SYNCED_TAB_ZOOM_STEP,
+} from '../../domain/trackStudioPrefs';
+import {
   isPosInLoopRange,
   resolvePlayStartPos,
   resolveSeekWithLoop,
@@ -24,7 +30,7 @@ import {
   type TabPos,
 } from '../../audio/guitarSynth';
 import { getRuntimeCapabilities } from '../../audio/runtimeCapabilities';
-import { useLivePitch } from '../../state/useLivePitch';
+import { primeLivePitchAudioContext, useLivePitch } from '../../state/useLivePitch';
 import { usePractice } from '../../state/store';
 import { useStickyStuckState } from '../../utils/useStickyStuckState';
 import { Badge, Button, Card, ModalDialog } from '../ui/Primitives';
@@ -56,35 +62,43 @@ export function TabPlayer({
   notes,
   onUpdateTrack,
 }: TabPlayerProps) {
-  const { data, setPedalboard, setCountInEnabled } = usePractice();
+  const { data, setPedalboard, setCountInEnabled, updateTrackStudioPrefs, updateExercisePrefs } = usePractice();
+  const tabPrefs = data.exercisePrefs.tabPlayer;
+  const safeTabZoom = clampSyncedTabZoom(data.trackStudio.syncedTabZoom);
   const { inputShortLabel } = getRuntimeCapabilities();
   const engineRef = useRef<TabPlaybackEngine | null>(null);
   const stickyHostRef = useRef<HTMLDivElement | null>(null);
   const isControlsStuck = useStickyStuckState(stickyHostRef);
 
   const [isPlaying, setIsPlaying] = useState(false);
-  const [speedRatio, setSpeedRatio] = useState(1.0);
-  const [volume, setVolume] = useState(0.82);
+  const [speedRatio, setSpeedRatio] = useState<number>(tabPrefs.speedRatio);
+  const [volume, setVolume] = useState<number>(tabPrefs.playbackVolume);
   const [pedalboardOpen, setPedalboardOpen] = useState(false);
   const [namStatus, setNamStatus] = useState<{ state: 'idle' | 'loading' | 'ready' | 'error'; message?: string }>({
     state: 'idle',
   });
 
-  const [loopEnabled, setLoopEnabled] = useState(false);
+  const [loopEnabled, setLoopEnabled] = useState<boolean>(tabPrefs.loopEnabled);
   const [loopRange, setLoopRange] = useState<TabLoopRange | null>(null);
   const [metronome, setMetronome] = useState<TabMetronomeConfig>(() => ({
-    ...DEFAULT_TAB_METRONOME,
-    countInBeats: data.trackStudio.countInEnabled ? 4 : 0,
+    enabled: tabPrefs.metronomeEnabled,
+    beatsPerBar: tabPrefs.metronomeBeatsPerBar,
+    countInBeats: data.trackStudio.countInEnabled ? Math.max(1, tabPrefs.metronomeCountInBeats || 4) : 0,
   }));
   const handleMetronomeChange = useCallback(
     (next: TabMetronomeConfig) => {
       setMetronome(next);
+      updateExercisePrefs('tabPlayer', {
+        metronomeEnabled: next.enabled,
+        metronomeBeatsPerBar: next.beatsPerBar,
+        metronomeCountInBeats: next.countInBeats,
+      });
       const nextCountIn = next.countInBeats > 0;
       if (nextCountIn !== data.trackStudio.countInEnabled) {
         setCountInEnabled(nextCountIn);
       }
     },
-    [data.trackStudio.countInEnabled, setCountInEnabled],
+    [data.trackStudio.countInEnabled, setCountInEnabled, updateExercisePrefs],
   );
   const [countInStatus, setCountInStatus] = useState<{ beat: number; total: number } | null>(null);
 
@@ -172,6 +186,7 @@ export function TabPlayer({
       pedalboard: data.pedalboard,
       volume,
       metronome,
+      metronomeSound: data.metronomeSound,
       loopEnabled,
       loopRange,
     });
@@ -180,6 +195,7 @@ export function TabPlayer({
     track.bpm,
     speedRatio,
     data.pedalboard,
+    data.metronomeSound,
     volume,
     metronome,
     loopEnabled,
@@ -215,9 +231,11 @@ export function TabPlayer({
     if (loopEnabled) {
       setLoopEnabled(false);
       setLoopRange(null);
+      updateExercisePrefs('tabPlayer', { loopEnabled: false });
       engineRef.current?.setLoop(false, null);
     } else {
       setLoopEnabled(true);
+      updateExercisePrefs('tabPlayer', { loopEnabled: true });
       engineRef.current?.setLoop(true, loopRange);
     }
   };
@@ -345,6 +363,7 @@ export function TabPlayer({
               className={`${styles.toolBtn} ${matchEnabled ? styles.toolBtnActive : ''}`}
               aria-pressed={matchEnabled}
               onClick={() => {
+                primeLivePitchAudioContext();
                 setMatchEnabled((v) => !v);
                 resetMatchingState();
               }}
@@ -399,6 +418,40 @@ export function TabPlayer({
                 </Badge>
               </>
             )}
+            <div className={styles.speedCapsule} role="group" aria-label="Tab zoom controls">
+              <button
+                type="button"
+                className={styles.speedPill}
+                disabled={safeTabZoom <= MIN_SYNCED_TAB_ZOOM + 0.001}
+                aria-label="Zoom out tabs"
+                title="Zoom out tabs (shared with Song player)"
+                onClick={() =>
+                  updateTrackStudioPrefs({ syncedTabZoom: clampSyncedTabZoom(safeTabZoom - SYNCED_TAB_ZOOM_STEP) })
+                }
+              >
+                −
+              </button>
+              <button
+                type="button"
+                className={styles.speedPill}
+                title="Reset tab zoom to 100%"
+                onClick={() => updateTrackStudioPrefs({ syncedTabZoom: DEFAULT_SYNCED_TAB_ZOOM })}
+              >
+                {Math.round(safeTabZoom * 100)}%
+              </button>
+              <button
+                type="button"
+                className={styles.speedPill}
+                disabled={safeTabZoom >= MAX_SYNCED_TAB_ZOOM - 0.001}
+                aria-label="Zoom in tabs"
+                title="Zoom in tabs (shared with Song player)"
+                onClick={() =>
+                  updateTrackStudioPrefs({ syncedTabZoom: clampSyncedTabZoom(safeTabZoom + SYNCED_TAB_ZOOM_STEP) })
+                }
+              >
+                +
+              </button>
+            </div>
             <TabTuningControl value={trackTuning} onChange={handleChangeTuning} />
             <button
               type="button"
@@ -454,7 +507,11 @@ export function TabPlayer({
                 max={1.5}
                 step={0.05}
                 value={speedRatio}
-                onChange={(e) => setSpeedRatio(Number(e.target.value))}
+                onChange={(e) => {
+                  const next = Number(e.target.value);
+                  setSpeedRatio(next);
+                  updateExercisePrefs('tabPlayer', { speedRatio: next });
+                }}
                 aria-label="Playback speed percentage"
               />
               <div className={styles.speedCapsule} role="group" aria-label="Speed presets">
@@ -463,7 +520,10 @@ export function TabPlayer({
                     key={ratio}
                     type="button"
                     className={`${styles.speedPill} ${Math.abs(speedRatio - ratio) < 0.01 ? styles.speedPillActive : ''}`}
-                    onClick={() => setSpeedRatio(ratio)}
+                    onClick={() => {
+                      setSpeedRatio(ratio);
+                      updateExercisePrefs('tabPlayer', { speedRatio: ratio });
+                    }}
                   >
                     {Math.round(ratio * 100)}%
                   </button>
@@ -496,7 +556,11 @@ export function TabPlayer({
                 max={1}
                 step={0.05}
                 value={volume}
-                onChange={(e) => setVolume(Number(e.target.value))}
+                onChange={(e) => {
+                  const next = Number(e.target.value);
+                  setVolume(next);
+                  updateExercisePrefs('tabPlayer', { playbackVolume: next });
+                }}
                 aria-label="Guitar playback volume"
               />
             </div>
@@ -531,6 +595,7 @@ export function TabPlayer({
           loopEnabled={loopEnabled}
           loopRange={loopRange}
           isPlaying={isPlaying}
+          zoom={safeTabZoom}
           onLoopRangeChange={handleLoopRangeChange}
           onJumpToPos={handleJumpToPos}
         />

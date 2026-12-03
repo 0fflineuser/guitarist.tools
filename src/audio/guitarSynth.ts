@@ -1,7 +1,9 @@
+import type { MetronomeSound } from '../domain/types';
 import type { TabBar, TabColumn, TabNote } from '../domain/tabModel';
 import { buildPlaybackBarOrder } from '../domain/tabAuthoringOps';
 import { createDefaultPedalboard, type PedalboardConfig } from '../domain/pedalboard';
 import { getSharedAudioContext } from './audioContext';
+import { triggerMetronomeClick } from './clickSynth';
 import { getGuitarDiSampleBank, type GuitarDiSampleBank } from './guitarSampleBank';
 import { PedalboardAudioChain, synthesizeGuitarPluckBuffer } from './pedalboardGraph';
 
@@ -182,6 +184,7 @@ export class TabPlaybackEngine {
   private pedalboard: PedalboardConfig = createDefaultPedalboard();
   private volume = 0.82;
   private metronome: TabMetronomeConfig = { ...DEFAULT_TAB_METRONOME };
+  private metronomeSound: MetronomeSound = 'woodblock';
   private loopEnabled = false;
   private loopRange: TabLoopRange | null = null;
 
@@ -216,6 +219,7 @@ export class TabPlaybackEngine {
     volume: number;
     clickEnabled?: boolean;
     metronome?: TabMetronomeConfig;
+    metronomeSound?: MetronomeSound;
     loopEnabled: boolean;
     loopRange: TabLoopRange | null;
   }): void {
@@ -227,6 +231,9 @@ export class TabPlaybackEngine {
     this.speedRatio = Math.max(0.25, Math.min(1.5, opts.speedRatio));
     this.pedalboard = opts.pedalboard;
     this.volume = Math.max(0, Math.min(1, opts.volume));
+    if (opts.metronomeSound) {
+      this.metronomeSound = opts.metronomeSound;
+    }
     if (opts.metronome) {
       this.metronome = {
         enabled: opts.metronome.enabled,
@@ -1015,16 +1022,14 @@ export class TabPlaybackEngine {
 
   private triggerClick(time: number, isAccent: boolean): void {
     if (!this.ctx) return;
-    const osc = this.ctx.createOscillator();
-    const env = this.ctx.createGain();
-    osc.type = 'sine';
-    osc.frequency.setValueAtTime(isAccent ? 1400 : 1020, time);
-    osc.frequency.exponentialRampToValueAtTime(isAccent ? 700 : 510, time + 0.014);
-    env.gain.setValueAtTime(isAccent ? 0.22 : 0.14, time);
-    env.gain.exponentialRampToValueAtTime(0.001, time + 0.04);
-    osc.connect(env);
-    env.connect(this.ctx.destination);
-    osc.start(time);
-    osc.stop(time + 0.045);
+    triggerMetronomeClick(
+      this.ctx,
+      this.ctx.destination,
+      time,
+      isAccent ? 0.55 : 0.36,
+      this.metronomeSound,
+      isAccent,
+      true,
+    );
   }
 }

@@ -66,4 +66,28 @@ describe('trackStudioPrefs', () => {
     expect(clampSyncedTabZoom(Number.NaN)).toBe(DEFAULT_SYNCED_TAB_ZOOM);
     expect(clampSyncedTabZoom(undefined as unknown as number)).toBe(DEFAULT_SYNCED_TAB_ZOOM);
   });
+
+  it('persists syncedTabsOpen, syncedTabsExpanded, smart metronome settings, and per-song sync offsets', () => {
+    const prefs = normalizeTrackStudioPreferences({
+      syncedTabsOpen: false,
+      syncedTabsExpanded: true,
+      snapToBars: false,
+      followPlayhead: false,
+      smartMetronomeEnabled: true,
+      smartMetronomeSubdivision: 2,
+      smartMetronomeAccentDownbeat: false,
+      syncedTabOffsetByJobId: { 'job-a': -0.15, 'job-b': 9.9 },
+      syncedTabKeyByJobId: { 'job-a': 'tab-1' },
+    });
+
+    expect(prefs.syncedTabsOpen).toBe(false);
+    expect(prefs.syncedTabsExpanded).toBe(true);
+    expect(prefs.snapToBars).toBe(false);
+    expect(prefs.followPlayhead).toBe(false);
+    expect(prefs.smartMetronomeEnabled).toBe(true);
+    expect(prefs.smartMetronomeSubdivision).toBe(2);
+    expect(prefs.smartMetronomeAccentDownbeat).toBe(false);
+    expect(prefs.syncedTabOffsetByJobId).toEqual({ 'job-a': -0.15, 'job-b': 2 });
+    expect(prefs.syncedTabKeyByJobId).toEqual({ 'job-a': 'tab-1' });
+  });
 });

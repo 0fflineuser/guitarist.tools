@@ -37,11 +37,20 @@ interface BlockRunnerProps {
 }
 
 function ActiveBlockRunner({ block, isLastStep, onComplete }: BlockRunnerProps) {
-  const { data, logBpm, rememberExerciseBpm, setMetronomeSound, updateSongProgress } = usePractice();
+  const {
+    data,
+    logBpm,
+    rememberExerciseBpm,
+    rememberExerciseSubdivision,
+    setMetronomeSound,
+    updateSongProgress,
+  } = usePractice();
   const [bpm, setBpm] = useState<number>(() => data.lastBpmByExercise[block.exerciseId] ?? block.defaultBpm);
-  const [subdivision, setSubdivision] = useState<Subdivision>(block.subdivision);
+  const [subdivision, setSubdivision] = useState<Subdivision>(
+    () => data.lastSubdivisionByExercise[block.exerciseId] ?? data.metronomeSubdivision ?? block.subdivision,
+  );
   const [secondsLeft, setSecondsLeft] = useState<number>(block.durationMin * 60);
-  const [timerRunning, setTimerRunning] = useState(false);
+  const [timerRunning, setTimerRunning] = useState(true);
   const [isEditingTab, setIsEditingTab] = useState(false);
   const [tabDraft, setTabDraft] = useState(block.tab ?? '');
 
@@ -166,7 +175,10 @@ function ActiveBlockRunner({ block, isLastStep, onComplete }: BlockRunnerProps) 
             beatsPerBar={block.beatsPerBar}
             soundType={data.metronomeSound}
             onBpmChange={handleBpmChange}
-            onSubdivisionChange={setSubdivision}
+            onSubdivisionChange={(nextSub) => {
+              setSubdivision(nextSub);
+              rememberExerciseSubdivision(block.exerciseId, nextSub);
+            }}
             onSoundChange={setMetronomeSound}
             onLogBpm={(loggedBpm, sub) => logBpm(block.exerciseId, loggedBpm, sub)}
             personalBestBpm={stats.bestBpm}
@@ -442,7 +454,7 @@ export default function SessionPage() {
       </nav>
 
       <ActiveBlockRunner
-        key={activeBlock.id}
+        key={`${safeStepIndex}:${activeBlock.id}`}
         block={activeBlock}
         isLastStep={safeStepIndex >= workout.blocks.length - 1}
         onComplete={handleCompleteAndNext}

@@ -3,7 +3,10 @@ import {
   BEND_INTERVALS,
   BendIntonationTracker,
   createBendPrompt,
+  getAvailableBendNoteOptions,
+  listBendCandidates,
   midiToFrequencyHz,
+  resolveNextBendPrompt,
   type BendPrompt,
 } from './bending';
 
@@ -103,5 +106,77 @@ describe('bending domain & intonation tracker', () => {
     const done = tracker.update(targetHz * Math.pow(2, 2 / 1200), 2360);
     expect(done.zone).toBe('locked');
     expect(done.justLocked).toBe(true);
+  });
+
+  it('walks sequentially from startMidi to endMidi (ascending and descending) and wraps cleanly', () => {
+    const asc = listBendCandidates({
+      mode: 'regular',
+      intervalId: 'full',
+      stringFilter: 2, // G string (MIDI 55), full bends frets 7..17 => MIDI 62..72
+      startMidi: 64, // E4 (G-9)
+      endMidi: 67, // G4 (G-12)
+      deduplicateByPitch: true,
+    });
+    expect(asc.map((p) => p.baseMidi)).toEqual([64, 65, 66, 67]);
+    expect(asc.map((p) => p.bendFret)).toEqual([9, 10, 11, 12]);
+
+    const step0 = resolveNextBendPrompt({
+      mode: 'regular',
+      intervalId: 'full',
+      stringFilter: 2,
+      orderMode: 'sequential',
+      startMidi: 64,
+      endMidi: 67,
+      sequenceIndex: 0,
+    });
+    expect(step0.prompt.baseMidi).toBe(64);
+    expect(step0.sequenceTotal).toBe(4);
+
+    // Wraps index 4 back to 0 (startMidi)
+    const wrapped = resolveNextBendPrompt({
+      mode: 'regular',
+      intervalId: 'full',
+      stringFilter: 2,
+      orderMode: 'sequential',
+      startMidi: 64,
+      endMidi: 67,
+      sequenceIndex: 4,
+    });
+    expect(wrapped.prompt.baseMidi).toBe(64);
+    expect(wrapped.sequenceIndex).toBe(0);
+
+    // Reversing startMidi > endMidi walks descending cleanly
+    const desc = listBendCandidates({
+      mode: 'regular',
+      intervalId: 'full',
+      stringFilter: 2,
+      startMidi: 67,
+      endMidi: 64,
+      deduplicateByPitch: true,
+    });
+    expect(desc.map((p) => p.baseMidi)).toEqual([67, 66, 65, 64]);
+  });
+
+  it('constrains random bend assignments strictly to the configured note interval', () => {
+    const options = getAvailableBendNoteOptions({
+      mode: 'regular',
+      intervalId: 'full',
+      stringFilter: 'all',
+    });
+    expect(options.length).toBeGreaterThan(10);
+
+    for (let i = 0; i < 15; i++) {
+      const assigned = resolveNextBendPrompt({
+        mode: 'regular',
+        intervalId: 'full',
+        stringFilter: 'all',
+        orderMode: 'random',
+        startMidi: 65,
+        endMidi: 69,
+        random: () => (i * 0.17) % 1,
+      });
+      expect(assigned.prompt.baseMidi).toBeGreaterThanOrEqual(65);
+      expect(assigned.prompt.baseMidi).toBeLessThanOrEqual(69);
+    }
   });
 });

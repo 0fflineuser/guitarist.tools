@@ -1,5 +1,6 @@
 import type { TabBar, UploadedTabSong } from './tabModel';
 import type { PedalboardConfig, SavedRigPreset } from './pedalboard';
+import type { ExercisePreferences } from './exercisePrefs';
 import type { ExerciseWidgetConfig } from './routineWidgets';
 import type { TrackStudioPreferences } from './trackStudioPrefs';
 import type { GuitarTuningConfig } from './tuning';
@@ -207,6 +208,9 @@ export interface PracticeData {
   activeRigId?: string;
   geminiApiKey?: string;
   metronomeSound: MetronomeSound;
+  metronomeSubdivision: Subdivision;
+  lastSubdivisionByExercise: Record<string, Subdivision>;
   guitarTuning: GuitarTuningConfig;
   trackStudio: TrackStudioPreferences;
+  exercisePrefs: ExercisePreferences;
 }

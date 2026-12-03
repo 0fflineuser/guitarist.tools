@@ -1,5 +1,5 @@
-import { useMemo, useState } from 'react';
-import type { CagedShape, ScaleType, Subdivision } from '../domain/types';
+import { useMemo } from 'react';
+import type { CagedShape, ScaleType } from '../domain/types';
 import { NOTES, SCALE_DEFINITIONS, SHAPES, formatScaleTitle } from '../domain/music';
 import { formatTuningSummary } from '../domain/tuning';
 import { createCagedNoteGetter, getShapeFocusFret } from '../domain/caged';
@@ -11,21 +11,20 @@ import { ChromaticTuner } from '../components/tuner/ChromaticTuner';
 import styles from './ToolsPage.module.css';
 
 export default function ToolsPage() {
-  const { data, setMetronomeSound } = usePractice();
-  const [activeTool, setActiveTool] = useState<'caged' | 'metronome' | 'tuner'>('caged');
+  const { data, setMetronomeSound, setMetronomeSubdivision, updateExercisePrefs } = usePractice();
+  const tools = data.exercisePrefs.tools;
 
-  // CAGED Explorer state
-  const [keyIndex, setKeyIndex] = useState(4); // E
-  const [scaleType, setScaleType] = useState<ScaleType>('minor');
-  const [shape, setShape] = useState<CagedShape | 'ALL'>('G');
-  const [labelMode, setLabelMode] = useState<'notes' | 'intervals'>('notes');
-  const [showPentatonic, setShowPentatonic] = useState(true);
-  const [showChord, setShowChord] = useState(false);
-  const [showBluesNote, setShowBluesNote] = useState(false);
-
-  // Standalone Metronome state
-  const [bpm, setBpm] = useState(210);
-  const [subdivision, setSubdivision] = useState<Subdivision>(1);
+  const activeTool = tools.activeTool;
+  const keyIndex = tools.cagedKeyIndex;
+  const scaleType = tools.cagedScaleType;
+  const shape = tools.cagedShape;
+  const labelMode = tools.cagedLabelMode;
+  const showPentatonic = tools.cagedShowPentatonic;
+  const showChord = tools.cagedShowChord;
+  const showBluesNote = tools.cagedShowBluesNote;
+  const bpm = tools.metronomeBpm;
+  const beatsPerBar = tools.metronomeBeatsPerBar;
+  const subdivision = data.metronomeSubdivision;
 
   const getNote = useMemo(
     () =>
@@ -55,7 +54,7 @@ export default function ToolsPage() {
         <SegmentedControl
           ariaLabel="Select practice tool"
           value={activeTool}
-          onChange={setActiveTool}
+          onChange={(nextTool) => updateExercisePrefs('tools', { activeTool: nextTool })}
           options={[
             { value: 'caged', label: 'CAGED Fretboard' },
             { value: 'metronome', label: 'Metronome' },
@@ -83,7 +82,7 @@ export default function ToolsPage() {
                   role="radio"
                   aria-checked={shape === s}
                   className={`${styles.shapeBtn} ${shape === s ? styles.shapeActive : ''}`}
-                  onClick={() => setShape(s)}
+                  onClick={() => updateExercisePrefs('tools', { cagedShape: s as CagedShape | 'ALL' })}
                 >
                   {s === 'ALL' ? 'All' : s}
                 </button>
@@ -94,7 +93,10 @@ export default function ToolsPage() {
           <div className={styles.controlBar}>
             <label className={styles.selectField}>
               <span>Key</span>
-              <select value={keyIndex} onChange={(e) => setKeyIndex(Number(e.target.value))}>
+              <select
+                value={keyIndex}
+                onChange={(e) => updateExercisePrefs('tools', { cagedKeyIndex: Number(e.target.value) })}
+              >
                 {NOTES.map((note, idx) => (
                   <option key={note} value={idx}>
                     {note}
@@ -105,7 +107,10 @@ export default function ToolsPage() {
 
             <label className={styles.selectField}>
               <span>Scale</span>
-              <select value={scaleType} onChange={(e) => setScaleType(e.target.value as ScaleType)}>
+              <select
+                value={scaleType}
+                onChange={(e) => updateExercisePrefs('tools', { cagedScaleType: e.target.value as ScaleType })}
+              >
                 {(Object.keys(SCALE_DEFINITIONS) as ScaleType[]).map((key) => (
                   <option key={key} value={key}>
                     {SCALE_DEFINITIONS[key].label}
@@ -118,7 +123,11 @@ export default function ToolsPage() {
               type="button"
               aria-pressed={labelMode === 'intervals'}
               className={`${styles.chip} ${labelMode === 'intervals' ? styles.chipOn : ''}`}
-              onClick={() => setLabelMode((m) => (m === 'notes' ? 'intervals' : 'notes'))}
+              onClick={() =>
+                updateExercisePrefs('tools', {
+                  cagedLabelMode: labelMode === 'notes' ? 'intervals' : 'notes',
+                })
+              }
             >
               {labelMode === 'notes' ? 'Notes' : 'Intervals'}
             </button>
@@ -126,7 +135,7 @@ export default function ToolsPage() {
               type="button"
               aria-pressed={showPentatonic}
               className={`${styles.chip} ${showPentatonic ? styles.chipOn : ''}`}
-              onClick={() => setShowPentatonic((v) => !v)}
+              onClick={() => updateExercisePrefs('tools', { cagedShowPentatonic: !showPentatonic })}
             >
               Pentatonic
             </button>
@@ -134,7 +143,7 @@ export default function ToolsPage() {
               type="button"
               aria-pressed={showChord}
               className={`${styles.chip} ${showChord ? styles.chipOn : ''}`}
-              onClick={() => setShowChord((v) => !v)}
+              onClick={() => updateExercisePrefs('tools', { cagedShowChord: !showChord })}
             >
               Triads (1-3-5)
             </button>
@@ -142,7 +151,7 @@ export default function ToolsPage() {
               type="button"
               aria-pressed={showBluesNote}
               className={`${styles.chip} ${showBluesNote ? styles.chipOn : ''}`}
-              onClick={() => setShowBluesNote((v) => !v)}
+              onClick={() => updateExercisePrefs('tools', { cagedShowBluesNote: !showBluesNote })}
             >
               b5 Blue Note
             </button>
@@ -164,10 +173,14 @@ export default function ToolsPage() {
           <MetronomeDeck
             bpm={bpm}
             subdivision={subdivision}
+            beatsPerBar={beatsPerBar}
             soundType={data.metronomeSound}
-            onBpmChange={setBpm}
-            onSubdivisionChange={setSubdivision}
+            onBpmChange={(nextBpm) => updateExercisePrefs('tools', { metronomeBpm: nextBpm })}
+            onSubdivisionChange={setMetronomeSubdivision}
             onSoundChange={setMetronomeSound}
+            onBeatsPerBarChange={(nextBeats) =>
+              updateExercisePrefs('tools', { metronomeBeatsPerBar: nextBeats })
+            }
           />
         </div>
       )}

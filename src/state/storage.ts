@@ -7,6 +7,11 @@ import {
   createDefaultSavedRigs,
 } from '../domain/pedalboard';
 import {
+  DEFAULT_EXERCISE_PREFS,
+  normalizeExercisePreferences,
+  normalizeSubdivision,
+} from '../domain/exercisePrefs';
+import {
   DEFAULT_TRACK_STUDIO_PREFS,
   normalizeTrackStudioPreferences,
 } from '../domain/trackStudioPrefs';
@@ -44,8 +49,16 @@ export function createInitialPracticeData(): PracticeData {
     savedRigs: createDefaultSavedRigs(),
     activeRigId: 'metal-5153',
     metronomeSound: 'woodblock',
+    metronomeSubdivision: 1,
+    lastSubdivisionByExercise: {},
     guitarTuning: DEFAULT_GUITAR_TUNING_CONFIG,
-    trackStudio: { ...DEFAULT_TRACK_STUDIO_PREFS, trackMixByJobId: {} },
+    trackStudio: {
+      ...DEFAULT_TRACK_STUDIO_PREFS,
+      syncedTabOffsetByJobId: {},
+      syncedTabKeyByJobId: {},
+      trackMixByJobId: {},
+    },
+    exercisePrefs: normalizeExercisePreferences(DEFAULT_EXERCISE_PREFS),
   };
 }
 
@@ -80,8 +93,21 @@ export function normalizePracticeData(parsed: Partial<PracticeData> | null | und
       ? parsed.dismissedFactoryRigIds
       : undefined,
     activeRigId: typeof parsed.activeRigId === 'string' ? parsed.activeRigId : defaults.activeRigId,
+    metronomeSubdivision: normalizeSubdivision(parsed.metronomeSubdivision, defaults.metronomeSubdivision),
+    lastSubdivisionByExercise: (() => {
+      const out: Record<string, 1 | 2 | 3 | 4> = {};
+      if (parsed.lastSubdivisionByExercise && typeof parsed.lastSubdivisionByExercise === 'object') {
+        for (const [id, sub] of Object.entries(parsed.lastSubdivisionByExercise)) {
+          if (sub === 1 || sub === 2 || sub === 3 || sub === 4) {
+            out[id] = sub;
+          }
+        }
+      }
+      return out;
+    })(),
     guitarTuning: normalizeGuitarTuning(parsed.guitarTuning),
     trackStudio: normalizeTrackStudioPreferences(parsed.trackStudio),
+    exercisePrefs: normalizeExercisePreferences(parsed.exercisePrefs),
     pedalboard:
       parsed.pedalboard && Array.isArray(parsed.pedalboard.pedals)
         ? {

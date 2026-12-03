@@ -28,11 +28,19 @@ function CagedSessionWidget({
   readonly block: WorkoutBlock;
   readonly widget: CagedWidgetConfig;
 }) {
-  const { data, logBpm, rememberExerciseBpm, setMetronomeSound } = usePractice();
+  const {
+    data,
+    logBpm,
+    rememberExerciseBpm,
+    rememberExerciseSubdivision,
+    setMetronomeSound,
+  } = usePractice();
   const [bpm, setBpm] = useState<number>(
     () => data.lastBpmByExercise[block.exerciseId] ?? block.defaultBpm,
   );
-  const [subdivision, setSubdivision] = useState<Subdivision>(block.subdivision);
+  const [subdivision, setSubdivision] = useState<Subdivision>(
+    () => data.lastSubdivisionByExercise[block.exerciseId] ?? data.metronomeSubdivision ?? block.subdivision,
+  );
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-4)' }}>
@@ -45,7 +53,10 @@ function CagedSessionWidget({
           setBpm(next);
           rememberExerciseBpm(block.exerciseId, next);
         }}
-        onSubdivisionChange={setSubdivision}
+        onSubdivisionChange={(next) => {
+          setSubdivision(next);
+          rememberExerciseSubdivision(block.exerciseId, next);
+        }}
         onSoundChange={setMetronomeSound}
         onLogBpm={(loggedBpm, sub) => logBpm(block.exerciseId, loggedBpm, sub)}
         graduationBpm={block.graduationBpm}
@@ -89,10 +100,14 @@ export function SessionWidgetHost({ block }: SessionWidgetHostProps) {
     case 'bending':
       return (
         <BendingDrill
-          key={`${block.id}-${widget.mode ?? 'regular'}-${widget.intervalId ?? 'full'}`}
+          key={`${block.id}-${widget.mode ?? 'regular'}-${widget.intervalId ?? 'full'}-${widget.orderMode ?? 'random'}-${widget.startMidi ?? 'any'}-${widget.endMidi ?? 'any'}`}
           initialMode={widget.mode}
           initialIntervalId={widget.intervalId}
+          initialStringFilter={widget.stringFilter}
           initialPrecision={widget.precision}
+          initialOrderMode={widget.orderMode}
+          initialStartMidi={widget.startMidi}
+          initialEndMidi={widget.endMidi}
         />
       );
 

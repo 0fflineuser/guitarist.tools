@@ -800,12 +800,18 @@ where
     let mut ch_peaks = [0.0_f32; 4];
     let mut acc_samples: u32 = 0;
     let frame_emit_interval = ((sr / 75.0).round() as u32).max(1); // ~75Hz smooth waveform stream
-    // Dedicated ring buffer for ultra-low-latency YIN pitch tracking (100Hz hop, 32ms window, off audio thread)
+    // Dedicated ring buffer for ultra-low-latency YIN pitch tracking (100Hz hop, 32ms window, off audio thread).
+    // Uses a sticky RMS-winning channel (updated every ~25ms with hysteresis) for multi-channel modes so
+    // stereo/multi-channel phase differences never corrupt YIN pitch periodicity.
     const PITCH_WIN: usize = 1536;
     let mut pitch_ring = [0.0_f32; PITCH_WIN];
     let mut pitch_pos: usize = 0;
     let mut pitch_hop: usize = 0;
     let pitch_hop_size: usize = ((sr / 100.0).round() as usize).max(1);
+    let mut pitch_ch_energy = vec![0.0_f64; channels];
+    let mut pitch_ch_samples: u32 = 0;
+    let pitch_ch_eval_interval = ((sr / 40.0).round() as u32).max(1);
+    let mut sticky_pitch_ch: usize = 0;
     let (pitch_tx, pitch_rx) = bounded::<Vec<f32>>(4);
     let pitch_event_tx = tx.clone();
     thread::spawn(move || {
@@ -855,6 +861,7 @@ where
                     for (ch, &raw_sample) in raw_frame.iter().enumerate() {
                         let val: f32 = raw_sample.to_sample::<f32>();
                         frame_f32[ch] = val;
+                        pitch_ch_energy[ch] += (val as f64) * (val as f64);
                         if ch < 4 {
                             let a = val.abs();
                             if a > ch_peaks[ch] {
@@ -866,8 +873,38 @@ where
                         }
                     }
 
+                    pitch_ch_samples += 1;
+                    if pitch_ch_samples >= pitch_ch_eval_interval {
+                        let (lo_ch, hi_ch) = match channel_sel {
+                            ChannelSelect::Single(idx) if idx < channels => (idx, idx),
+                            ChannelSelect::Ch12 if channels >= 2 => (0, 1),
+                            ChannelSelect::Ch34 if channels >= 3 => (2, (channels - 1).min(3)),
+                            ChannelSelect::Ch56 if channels >= 5 => (4, (channels - 1).min(5)),
+                            ChannelSelect::Ch78 if channels >= 7 => (6, (channels - 1).min(7)),
+                            _ => (0, channels.saturating_sub(1)),
+                        };
+                        if sticky_pitch_ch < lo_ch || sticky_pitch_ch > hi_ch {
+                            sticky_pitch_ch = lo_ch;
+                        }
+                        let mut best_ch = sticky_pitch_ch;
+                        let mut best_e = pitch_ch_energy[sticky_pitch_ch] * 1.18; // hysteresis prevents stereo chatter
+                        for ch in lo_ch..=hi_ch {
+                            if pitch_ch_energy[ch] > best_e {
+                                best_e = pitch_ch_energy[ch];
+                                best_ch = ch;
+                            }
+                        }
+                        sticky_pitch_ch = best_ch;
+                        pitch_ch_energy.fill(0.0);
+                        pitch_ch_samples = 0;
+                    }
+
                     let s = channel_sel.extract(&frame_f32);
-                    pitch_ring[pitch_pos] = s;
+                    let pitch_sample = match channel_sel {
+                        ChannelSelect::Single(idx) if idx < channels => frame_f32[idx],
+                        _ => frame_f32.get(sticky_pitch_ch).copied().unwrap_or(s),
+                    };
+                    pitch_ring[pitch_pos] = pitch_sample;
                     pitch_pos = (pitch_pos + 1) % PITCH_WIN;
                     pitch_hop += 1;
                     if pitch_hop >= pitch_hop_size {

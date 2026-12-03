@@ -1,0 +1,83 @@
+import { describe, expect, it } from 'vitest';
+import {
+  DEFAULT_EXERCISE_PREFS,
+  normalizeExercisePreferences,
+  normalizeSubdivision,
+} from './exercisePrefs';
+
+describe('exercisePrefs normalization', () => {
+  it('returns safe defaults when input is missing or corrupted', () => {
+    expect(normalizeExercisePreferences(undefined)).toEqual(DEFAULT_EXERCISE_PREFS);
+    expect(normalizeExercisePreferences(null)).toEqual(DEFAULT_EXERCISE_PREFS);
+    expect(normalizeExercisePreferences('bad')).toEqual(DEFAULT_EXERCISE_PREFS);
+  });
+
+  it('preserves valid gallop, bending, legato, caged, tools, and tabPlayer preferences', () => {
+    const normalized = normalizeExercisePreferences({
+      gallop: {
+        patternId: 'reverse-gallop',
+        clickSubdivision: '1/8',
+        playBars: 1,
+        restBars: 0,
+        threshold: 0.025,
+        fineTrimMs: -4.5,
+        bufferFrames: 128,
+      },
+      bending: {
+        mode: 'unison',
+        intervalId: 'half',
+        stringFilter: 2,
+        precision: 'studio',
+        autoAdvance: false,
+        orderMode: 'sequential',
+        startMidi: 62,
+        endMidi: 72,
+      },
+      legato: {
+        drillId: 'trill-endurance',
+        baseFret: 12,
+        stringIndex: 1,
+      },
+      caged: {
+        keyIndex: 9,
+        scaleType: 'blues',
+        labelMode: 'intervals',
+        showPentatonic: false,
+        showChord: true,
+        showBluesNote: true,
+        autoAdvance: true,
+        heatmapScope: 'G',
+      },
+      tools: {
+        activeTool: 'metronome',
+        metronomeBpm: 165,
+        metronomeBeatsPerBar: 3,
+      },
+      tabPlayer: {
+        metronomeEnabled: true,
+        metronomeBeatsPerBar: 4,
+        metronomeCountInBeats: 8,
+        playbackVolume: 0.9,
+        speedRatio: 0.75,
+        loopEnabled: true,
+      },
+    });
+
+    expect(normalized.gallop.playBars).toBe(1);
+    expect(normalized.gallop.restBars).toBe(0);
+    expect(normalized.gallop.clickSubdivision).toBe('1/8');
+    expect(normalized.bending.orderMode).toBe('sequential');
+    expect(normalized.bending.startMidi).toBe(62);
+    expect(normalized.bending.endMidi).toBe(72);
+    expect(normalized.legato.baseFret).toBe(12);
+    expect(normalized.caged.labelMode).toBe('intervals');
+    expect(normalized.tools.metronomeBpm).toBe(165);
+    expect(normalized.tabPlayer.metronomeCountInBeats).toBe(8);
+  });
+
+  it('normalizes subdivisions cleanly', () => {
+    expect(normalizeSubdivision(4)).toBe(4);
+    expect(normalizeSubdivision(2)).toBe(2);
+    expect(normalizeSubdivision(99, 2)).toBe(2);
+  });
+});

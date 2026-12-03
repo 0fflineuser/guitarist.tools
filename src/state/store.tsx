@@ -12,6 +12,11 @@ import type {
 } from '../domain/types';
 import type { UploadedTabSong } from '../domain/tabModel';
 import {
+  normalizeExercisePreferences,
+  normalizeSubdivision,
+  type ExercisePreferences,
+} from '../domain/exercisePrefs';
+import {
   clonePedalboardConfig,
   type PedalboardConfig,
   type SavedRigPreset,
@@ -34,6 +39,7 @@ import {
 } from './storage';
 import {
   PracticeContext,
+  type ExercisePrefsSection,
   type PracticeContextValue,
   type TrackMixPresetPatch,
 } from './practiceContext';
@@ -49,16 +55,39 @@ export function PracticeProvider({ children }: { children: ReactNode }) {
   const [rawData, setData] = useState<PracticeData>(() => loadPracticeData());
   const desktopHydratedRef = useRef(!isTauriRuntime());
 
-  // Guard trackStudio preferences across live HMR or partial snapshots
+  // Guard trackStudio & exercisePrefs across live HMR or partial snapshots
   const data = useMemo(() => {
     const needsTrackStudioNorm =
-      !rawData.trackStudio || !Number.isFinite(rawData.trackStudio.syncedTabZoom);
-    if (!needsTrackStudioNorm) return rawData;
+      !rawData.trackStudio ||
+      !Number.isFinite(rawData.trackStudio.syncedTabZoom) ||
+      !rawData.trackStudio.syncedTabOffsetByJobId ||
+      !rawData.trackStudio.syncedTabKeyByJobId;
+    const needsExerciseNorm =
+      !rawData.exercisePrefs ||
+      !rawData.exercisePrefs.gallop ||
+      !rawData.exercisePrefs.bending ||
+      !rawData.exercisePrefs.tabPlayer ||
+      !rawData.lastSubdivisionByExercise ||
+      !(
+        rawData.metronomeSubdivision === 1 ||
+        rawData.metronomeSubdivision === 2 ||
+        rawData.metronomeSubdivision === 3 ||
+        rawData.metronomeSubdivision === 4
+      );
+    if (!needsTrackStudioNorm && !needsExerciseNorm) return rawData;
     return {
       ...rawData,
+      metronomeSubdivision: normalizeSubdivision(rawData.metronomeSubdivision, 1),
+      lastSubdivisionByExercise: rawData.lastSubdivisionByExercise ?? {},
       trackStudio: normalizeTrackStudioPreferences(rawData.trackStudio),
+      exercisePrefs: normalizeExercisePreferences(rawData.exercisePrefs),
     };
   }, [rawData]);
+
+  const latestDataRef = useRef(data);
+  useEffect(() => {
+    latestDataRef.current = data;
+  }, [data]);
 
   // On Desktop, hydrate from portable practice.json (or migrate existing WebView storage to disk on first launch)
   useEffect(() => {
@@ -92,9 +121,26 @@ export function PracticeProvider({ children }: { children: ReactNode }) {
     if (!isTauriRuntime() || !desktopHydratedRef.current) return;
     const timer = window.setTimeout(() => {
       void writeDesktopDocument('practice', JSON.stringify(data)).catch(() => {});
-    }, 220);
+    }, 180);
     return () => window.clearTimeout(timer);
   }, [data]);
+
+  // Flush the latest snapshot immediately if the window closes before the debounce fires
+  useEffect(() => {
+    const flushNow = () => {
+      const snapshot = latestDataRef.current;
+      savePracticeData(snapshot);
+      if (isTauriRuntime() && desktopHydratedRef.current) {
+        void writeDesktopDocument('practice', JSON.stringify(snapshot)).catch(() => {});
+      }
+    };
+    window.addEventListener('pagehide', flushNow);
+    window.addEventListener('beforeunload', flushNow);
+    return () => {
+      window.removeEventListener('pagehide', flushNow);
+      window.removeEventListener('beforeunload', flushNow);
+    };
+  }, []);
 
   // Automatically migrate any legacy practice.json tabSongs into the unified Tabs → Songs folder
   useEffect(() => {
@@ -144,6 +190,52 @@ export function PracticeProvider({ children }: { children: ReactNode }) {
   const setMetronomeSound = useCallback((metronomeSound: MetronomeSound) => {
     setData((prev) => ({ ...prev, metronomeSound }));
   }, []);
+
+  const setMetronomeSubdivision = useCallback((subdivision: Subdivision) => {
+    const normalized = normalizeSubdivision(subdivision, 1);
+    setData((prev) => {
+      if (prev.metronomeSubdivision === normalized) return prev;
+      return {
+        ...prev,
+        metronomeSubdivision: normalized,
+        trackStudio: {
+          ...prev.trackStudio,
+          smartMetronomeSubdivision: normalized,
+        },
+      };
+    });
+  }, []);
+
+  const rememberExerciseSubdivision = useCallback((exerciseId: string, subdivision: Subdivision) => {
+    const normalized = normalizeSubdivision(subdivision, 1);
+    setData((prev) => ({
+      ...prev,
+      metronomeSubdivision: normalized,
+      lastSubdivisionByExercise: {
+        ...(prev.lastSubdivisionByExercise ?? {}),
+        [exerciseId]: normalized,
+      },
+    }));
+  }, []);
+
+  const updateExercisePrefs = useCallback(
+    <K extends ExercisePrefsSection>(section: K, patch: Partial<ExercisePreferences[K]>) => {
+      setData((prev) => {
+        const current = normalizeExercisePreferences(prev.exercisePrefs);
+        return {
+          ...prev,
+          exercisePrefs: normalizeExercisePreferences({
+            ...current,
+            [section]: {
+              ...current[section],
+              ...patch,
+            },
+          }),
+        };
+      });
+    },
+    [],
+  );
 
   const setGuitarTuning = useCallback((guitarTuning: GuitarTuningConfig) => {
     setData((prev) => ({ ...prev, guitarTuning: normalizeGuitarTuning(guitarTuning) }));
@@ -425,6 +517,9 @@ export function PracticeProvider({ children }: { children: ReactNode }) {
       setActiveSong,
       setRoutineLength,
       setMetronomeSound,
+      setMetronomeSubdivision,
+      rememberExerciseSubdivision,
+      updateExercisePrefs,
       setGuitarTuning,
       setCountInEnabled,
       updateTrackStudioPrefs,
@@ -457,6 +552,9 @@ export function PracticeProvider({ children }: { children: ReactNode }) {
       setActiveSong,
       setRoutineLength,
       setMetronomeSound,
+      setMetronomeSubdivision,
+      rememberExerciseSubdivision,
+      updateExercisePrefs,
       setGuitarTuning,
       setCountInEnabled,
       updateTrackStudioPrefs,

@@ -22,19 +22,38 @@ export interface TunerSnapshot {
   activeDeviceLabel: string | null;
   detectedChannelCount: number;
   channelMode: WebInputChannelMode;
+  inputLevel: number;
   pitch: TunerPitch | null;
 }
 
 export type TunerOnsetListener = (atMs: number, strength: number) => void;
 
 const STORAGE_CHANNEL_MODE = 'gt_tuner_channel_mode';
+const STORAGE_DEVICE_ID = 'gt_tuner_device_id';
 const MAX_ANALYSED_CHANNELS = 4;
 const ANALYSER_FFT_SIZE = 2048;
-const MIN_RMS = 0.014;
-const MIN_CLARITY = 0.8;
+const MIN_RMS = 0.012;
+const MIN_CLARITY = 0.78;
 const ONSET_MIN_RMS = 0.032;
 const ONSET_RATIO = 1.65;
 const ONSET_DEBOUNCE_MS = 55;
+
+function readSavedDeviceId(): string {
+  try {
+    return window.localStorage.getItem(STORAGE_DEVICE_ID) ?? '';
+  } catch {
+    return '';
+  }
+}
+
+function saveDeviceId(deviceId: string): void {
+  try {
+    if (deviceId) window.localStorage.setItem(STORAGE_DEVICE_ID, deviceId);
+    else window.localStorage.removeItem(STORAGE_DEVICE_ID);
+  } catch {
+    // Storage failures fail gracefully.
+  }
+}
 
 function readSavedChannelMode(): WebInputChannelMode {
   try {
@@ -84,10 +103,11 @@ export class TunerEngine {
     status: 'idle',
     error: null,
     devices: [],
-    selectedDeviceId: '',
+    selectedDeviceId: readSavedDeviceId(),
     activeDeviceLabel: null,
     detectedChannelCount: 1,
     channelMode: readSavedChannelMode(),
+    inputLevel: 0,
     pitch: null,
   };
   private listeners = new Set<() => void>();
@@ -131,10 +151,16 @@ export class TunerEngine {
   public async connect(deviceId = this.snapshot.selectedDeviceId): Promise<void> {
     if (this.snapshot.status === 'connecting') return;
     const ctx = getSharedAudioContext();
-    if (ctx.state === 'suspended') void ctx.resume();
+    if (ctx.state === 'suspended') {
+      try {
+        await ctx.resume();
+      } catch {
+        // Continue; getUserMedia grant may still allow resume below.
+      }
+    }
 
     this.teardown();
-    this.update({ status: 'connecting', error: null });
+    this.update({ status: 'connecting', error: null, inputLevel: 0 });
 
     try {
       if (!navigator.mediaDevices?.getUserMedia) throw new Error('unsupported');
@@ -177,12 +203,17 @@ export class TunerEngine {
       );
       this.attachChannelAnalysers(ctx, detectedChannelCount);
 
+      if (ctx.state === 'suspended') {
+        void ctx.resume().catch(() => {});
+      }
+
       this.update({
         status: 'connected',
         devices: inputs,
         selectedDeviceId: activeId,
         activeDeviceLabel,
         detectedChannelCount,
+        inputLevel: 0,
       });
       this.startLoop(ctx);
     } catch (err) {
@@ -193,6 +224,7 @@ export class TunerEngine {
         pitch: null,
         activeDeviceLabel: null,
         detectedChannelCount: 1,
+        inputLevel: 0,
       });
     }
   }
@@ -205,12 +237,14 @@ export class TunerEngine {
       error: null,
       activeDeviceLabel: null,
       detectedChannelCount: 1,
+      inputLevel: 0,
     });
   }
 
   public selectDevice(deviceId: string): void {
+    saveDeviceId(deviceId);
     this.update({ selectedDeviceId: deviceId });
-    if (this.snapshot.status === 'connected') {
+    if (this.snapshot.status === 'connected' || this.snapshot.status === 'error') {
       void this.connect(deviceId);
     }
   }
@@ -248,6 +282,7 @@ export class TunerEngine {
     );
     let emaRms = 0;
     let lastOnsetMs = -Infinity;
+    let lastLevelEmitMs = 0;
 
     const tick = () => {
       this.rafId = window.requestAnimationFrame(tick);
@@ -266,6 +301,7 @@ export class TunerEngine {
         if (abs > peak) peak = abs;
       }
       const rms = Math.sqrt(sumSq / Math.max(1, buffer.length));
+      const normalizedLevel = Math.min(1, Math.round((peak / 0.18) * 100) / 100);
 
       const nowMs = performance.now();
       if (
@@ -287,8 +323,11 @@ export class TunerEngine {
         }
       }
 
-      if (pitch || this.snapshot.pitch) {
-        this.update({ pitch });
+      const levelChanged =
+        nowMs - lastLevelEmitMs >= 80 && Math.abs(normalizedLevel - this.snapshot.inputLevel) >= 0.03;
+      if (pitch || this.snapshot.pitch || levelChanged) {
+        if (levelChanged) lastLevelEmitMs = nowMs;
+        this.update({ pitch, inputLevel: normalizedLevel });
       }
     };
     tick();

@@ -45,17 +45,29 @@ interface RhythmSyncMonitorProps {
 }
 
 /** Interactive guitar-to-metronome rhythm synchronization trainer (Gallop, Downpicking, 16ths). */
-export function RhythmSyncMonitor({ initialPatternId = 'gallop', initialBpm }: RhythmSyncMonitorProps) {
-  const { data, logBpm, rememberExerciseBpm, setMetronomeSound } = usePractice();
+export function RhythmSyncMonitor({ initialPatternId, initialBpm }: RhythmSyncMonitorProps) {
+  const {
+    data,
+    logBpm,
+    rememberExerciseBpm,
+    setMetronomeSound,
+    setMetronomeSubdivision,
+    updateExercisePrefs,
+  } = usePractice();
+  const savedGallop = data.exercisePrefs.gallop;
   const inputSnap = useSyncExternalStore(rhythmInput.subscribe, rhythmInput.getSnapshot);
 
-  const [patternId, setPatternId] = useState<RhythmPatternId>(initialPatternId);
+  const [patternId, setPatternId] = useState<RhythmPatternId>(
+    () => initialPatternId ?? savedGallop.patternId,
+  );
   const pattern = getRhythmPattern(patternId);
 
   const [bpm, setBpm] = useState<number>(
     () => initialBpm ?? data.lastBpmByExercise[pattern.linkedExerciseId] ?? pattern.defaultBpm,
   );
-  const [clickSubdivision, setClickSubdivision] = useState<ClickSubdivision>('1/4');
+  const [clickSubdivision, setClickSubdivision] = useState<ClickSubdivision>(
+    savedGallop.clickSubdivision,
+  );
   const [isPlaying, setIsPlaying] = useState(false);
   const [activeSlot, setActiveSlot] = useState<number>(-1);
   const [slotGrades, setSlotGrades] = useState<Record<number, HitJudgment['grade']>>({});
@@ -262,6 +274,7 @@ export function RhythmSyncMonitor({ initialPatternId = 'gallop', initialBpm }: R
   const handleSelectPattern = (nextId: RhythmPatternId) => {
     const nextPattern = getRhythmPattern(nextId);
     setPatternId(nextId);
+    updateExercisePrefs('gallop', { patternId: nextId });
     const nextBpm = data.lastBpmByExercise[nextPattern.linkedExerciseId] ?? nextPattern.defaultBpm;
     setBpm(nextBpm);
     setJudgments([]);
@@ -270,6 +283,14 @@ export function RhythmSyncMonitor({ initialPatternId = 'gallop', initialBpm }: R
     scheduledTargetsRef.current = [];
     consumedTargetIdsRef.current.clear();
     canvasStateRef.current.markers = [];
+  };
+
+  const handleClickSubdivisionChange = (nextSub: ClickSubdivision) => {
+    setClickSubdivision(nextSub);
+    updateExercisePrefs('gallop', { clickSubdivision: nextSub });
+    if (nextSub === '1/4') setMetronomeSubdivision(1);
+    else if (nextSub === '1/8') setMetronomeSubdivision(2);
+    else if (nextSub === '1/16') setMetronomeSubdivision(4);
   };
 
   const togglePlay = useCallback(() => {
@@ -553,7 +574,7 @@ export function RhythmSyncMonitor({ initialPatternId = 'gallop', initialBpm }: R
                   role="radio"
                   aria-checked={clickSubdivision === sub.value}
                   className={`${styles.soundChip} ${clickSubdivision === sub.value ? styles.soundChipActive : ''}`}
-                  onClick={() => setClickSubdivision(sub.value)}
+                  onClick={() => handleClickSubdivisionChange(sub.value)}
                 >
                   {sub.label}
                 </button>

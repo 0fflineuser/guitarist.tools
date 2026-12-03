@@ -1,3 +1,5 @@
+import type { Subdivision } from './types';
+
 export type TrackGuitarMixPreference = 'split' | 'combined';
 
 export interface TrackMixPreset {
@@ -31,10 +33,25 @@ export interface TrackStudioPreferences {
   readonly recordedGuitarGain: number;
   readonly recordedBackingGain: number;
   readonly smartMetronomeVolume: number;
+  readonly smartMetronomeEnabled: boolean;
+  readonly smartMetronomeSubdivision: Subdivision;
+  readonly smartMetronomeAccentDownbeat: boolean;
   /** Width fraction allocated to the right-side Video Recorder pane (default 0.30 = 70% song / 30% video). */
   readonly recorderSplitRatio: number;
-  /** Global zoom scale for synced tabs in Song mode (0.75–1.8, default 1.0). */
+  /** Global zoom scale for synced tabs & Tab Player (0.75–2.0, default 1.0). */
   readonly syncedTabZoom: number;
+  /** Remember whether user closed (`false`) or opened (`true`) Synced Tabs; `undefined` auto-opens on match. */
+  readonly syncedTabsOpen?: boolean;
+  /** Remember whether Synced Tabs is expanded or in compact 3-row mode. */
+  readonly syncedTabsExpanded: boolean;
+  /** Remember Snap Bars toggle for loop selection. */
+  readonly snapToBars: boolean;
+  /** Remember Follow Playhead toggle when zoomed in on the timeline. */
+  readonly followPlayhead: boolean;
+  /** Per-song Synced Tab timing nudge offset in seconds. */
+  readonly syncedTabOffsetByJobId: Readonly<Record<string, number>>;
+  /** Per-song manually selected tab source key. */
+  readonly syncedTabKeyByJobId: Readonly<Record<string, string>>;
   readonly trackMixByJobId: Readonly<Record<string, TrackMixPreset>>;
 }
 
@@ -43,8 +60,17 @@ export const DEFAULT_TRACK_STUDIO_PREFS: TrackStudioPreferences = {
   recordedGuitarGain: 0.7,
   recordedBackingGain: 1.0,
   smartMetronomeVolume: 1.0,
+  smartMetronomeEnabled: false,
+  smartMetronomeSubdivision: 1,
+  smartMetronomeAccentDownbeat: true,
   recorderSplitRatio: DEFAULT_RECORDER_SPLIT_RATIO,
   syncedTabZoom: DEFAULT_SYNCED_TAB_ZOOM,
+  syncedTabsOpen: undefined,
+  syncedTabsExpanded: false,
+  snapToBars: true,
+  followPlayhead: true,
+  syncedTabOffsetByJobId: {},
+  syncedTabKeyByJobId: {},
   trackMixByJobId: {},
 };
 
@@ -102,7 +128,12 @@ export function normalizeTrackMixPreset(raw: unknown): TrackMixPreset | null {
 
 export function normalizeTrackStudioPreferences(raw: unknown): TrackStudioPreferences {
   if (!raw || typeof raw !== 'object') {
-    return { ...DEFAULT_TRACK_STUDIO_PREFS, trackMixByJobId: {} };
+    return {
+      ...DEFAULT_TRACK_STUDIO_PREFS,
+      syncedTabOffsetByJobId: {},
+      syncedTabKeyByJobId: {},
+      trackMixByJobId: {},
+    };
   }
   const candidate = raw as Partial<TrackStudioPreferences>;
   const trackMixByJobId: Record<string, TrackMixPreset> = {};
@@ -114,6 +145,28 @@ export function normalizeTrackStudioPreferences(raw: unknown): TrackStudioPrefer
       }
     }
   }
+  const syncedTabOffsetByJobId: Record<string, number> = {};
+  if (candidate.syncedTabOffsetByJobId && typeof candidate.syncedTabOffsetByJobId === 'object') {
+    for (const [jobId, offset] of Object.entries(candidate.syncedTabOffsetByJobId)) {
+      if (typeof offset === 'number' && Number.isFinite(offset)) {
+        syncedTabOffsetByJobId[jobId] = Math.max(-2, Math.min(2, Math.round(offset * 1000) / 1000));
+      }
+    }
+  }
+  const syncedTabKeyByJobId: Record<string, string> = {};
+  if (candidate.syncedTabKeyByJobId && typeof candidate.syncedTabKeyByJobId === 'object') {
+    for (const [jobId, key] of Object.entries(candidate.syncedTabKeyByJobId)) {
+      if (typeof key === 'string' && key.trim().length > 0) {
+        syncedTabKeyByJobId[jobId] = key;
+      }
+    }
+  }
+
+  const rawSub = candidate.smartMetronomeSubdivision;
+  const smartMetronomeSubdivision: Subdivision =
+    rawSub === 1 || rawSub === 2 || rawSub === 3 || rawSub === 4
+      ? rawSub
+      : DEFAULT_TRACK_STUDIO_PREFS.smartMetronomeSubdivision;
 
   return {
     countInEnabled:
@@ -138,6 +191,15 @@ export function normalizeTrackStudioPreferences(raw: unknown): TrackStudioPrefer
       2.0,
       DEFAULT_TRACK_STUDIO_PREFS.smartMetronomeVolume,
     ),
+    smartMetronomeEnabled:
+      typeof candidate.smartMetronomeEnabled === 'boolean'
+        ? candidate.smartMetronomeEnabled
+        : DEFAULT_TRACK_STUDIO_PREFS.smartMetronomeEnabled,
+    smartMetronomeSubdivision,
+    smartMetronomeAccentDownbeat:
+      typeof candidate.smartMetronomeAccentDownbeat === 'boolean'
+        ? candidate.smartMetronomeAccentDownbeat
+        : DEFAULT_TRACK_STUDIO_PREFS.smartMetronomeAccentDownbeat,
     recorderSplitRatio: clampFinite(
       candidate.recorderSplitRatio,
       MIN_RECORDER_SPLIT_RATIO,
@@ -145,6 +207,23 @@ export function normalizeTrackStudioPreferences(raw: unknown): TrackStudioPrefer
       DEFAULT_TRACK_STUDIO_PREFS.recorderSplitRatio,
     ),
     syncedTabZoom: clampSyncedTabZoom(candidate.syncedTabZoom ?? DEFAULT_SYNCED_TAB_ZOOM),
+    ...(typeof candidate.syncedTabsOpen === 'boolean'
+      ? { syncedTabsOpen: candidate.syncedTabsOpen }
+      : {}),
+    syncedTabsExpanded:
+      typeof candidate.syncedTabsExpanded === 'boolean'
+        ? candidate.syncedTabsExpanded
+        : DEFAULT_TRACK_STUDIO_PREFS.syncedTabsExpanded,
+    snapToBars:
+      typeof candidate.snapToBars === 'boolean'
+        ? candidate.snapToBars
+        : DEFAULT_TRACK_STUDIO_PREFS.snapToBars,
+    followPlayhead:
+      typeof candidate.followPlayhead === 'boolean'
+        ? candidate.followPlayhead
+        : DEFAULT_TRACK_STUDIO_PREFS.followPlayhead,
+    syncedTabOffsetByJobId,
+    syncedTabKeyByJobId,
     trackMixByJobId,
   };
 }

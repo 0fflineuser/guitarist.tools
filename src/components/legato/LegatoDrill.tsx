@@ -13,7 +13,7 @@ import { getSharedAudioContext } from '../../audio/audioContext';
 import { getGuitarDiSampleBank } from '../../audio/guitarSampleBank';
 import { synthesizeGuitarPluckBuffer } from '../../audio/pedalboardGraph';
 import { getRuntimeCapabilities } from '../../audio/runtimeCapabilities';
-import { useLivePitch } from '../../state/useLivePitch';
+import { primeLivePitchAudioContext, useLivePitch } from '../../state/useLivePitch';
 import { usePractice } from '../../state/store';
 import { Badge, Card } from '../ui/Primitives';
 import { LegatoTabSheet } from './LegatoTabSheet';
@@ -140,16 +140,19 @@ export interface LegatoDrillProps {
  * while auditing pick-discipline via sub-ms CoreAudio pick onset detection.
  */
 export function LegatoDrill({
-  initialDrillId = 'hammer-climb',
-  initialBaseFret = 7,
-  initialStringIndex = 2,
+  initialDrillId,
+  initialBaseFret,
+  initialStringIndex,
 }: LegatoDrillProps = {}) {
-  const { data } = usePractice();
+  const { data, updateExercisePrefs } = usePractice();
+  const savedLegato = data.exercisePrefs.legato;
   const guitarTuning = data.guitarTuning;
   const stringLabels = useMemo(() => getTuningStringLabels(guitarTuning), [guitarTuning]);
-  const [drillId, setDrillId] = useState<LegatoDrillId>(initialDrillId);
-  const [baseFret, setBaseFret] = useState<number>(initialBaseFret);
-  const [singleStringIdx, setSingleStringIdx] = useState<number>(initialStringIndex);
+  const [drillId, setDrillId] = useState<LegatoDrillId>(initialDrillId ?? savedLegato.drillId);
+  const [baseFret, setBaseFret] = useState<number>(initialBaseFret ?? savedLegato.baseFret);
+  const [singleStringIdx, setSingleStringIdx] = useState<number>(
+    initialStringIndex ?? savedLegato.stringIndex,
+  );
   const [listenEnabled, setListenEnabled] = useState<boolean>(false);
   const [progress, setProgress] = useState<LegatoProgressSnapshot>(INITIAL_PROGRESS);
   const [announcement, setAnnouncement] = useState('');
@@ -176,16 +179,19 @@ export function LegatoDrill({
 
   const handleSelectDrill = (nextId: LegatoDrillId) => {
     setDrillId(nextId);
+    updateExercisePrefs('legato', { drillId: nextId });
     setProgress(INITIAL_PROGRESS);
   };
 
   const handleChangeFret = (nextFret: number) => {
     setBaseFret(nextFret);
+    updateExercisePrefs('legato', { baseFret: nextFret });
     setProgress(INITIAL_PROGRESS);
   };
 
   const handleChangeString = (nextStr: number) => {
     setSingleStringIdx(nextStr);
+    updateExercisePrefs('legato', { stringIndex: nextStr });
     setProgress(INITIAL_PROGRESS);
   };
 
@@ -234,6 +240,7 @@ export function LegatoDrill({
               className={`${styles.toolBtn} ${listenEnabled ? styles.toolBtnPrimary : ''}`}
               aria-pressed={listenEnabled}
               onClick={() => {
+                primeLivePitchAudioContext();
                 setListenEnabled((v) => !v);
                 handleReset();
               }}

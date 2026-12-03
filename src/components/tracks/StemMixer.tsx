@@ -82,14 +82,6 @@ interface StemMixerProps {
   readonly onBeatMapDetected?: (jobId: string, beatMap: BeatMap) => void;
 }
 
-const DEFAULT_METRONOME_SETTINGS: SmartMetronomeSettings = {
-  enabled: false,
-  volume: 1.0,
-  soundType: 'woodblock',
-  subdivision: 1,
-  accentDownbeat: true,
-};
-
 const FULL_VIEW_WINDOW: TimelineViewportWindow = { startRatio: 0, endRatio: 1, spanRatio: 1 };
 const DEFAULT_STEM_MIX_STATE = { volume: 1, isMuted: false, isSolo: false } as const;
 const QUICK_LOOP_SPAN_SEC = 8;
@@ -120,6 +112,8 @@ export function StemMixer({
   const {
     data: practiceData,
     setCountInEnabled,
+    setMetronomeSound,
+    setMetronomeSubdivision,
     updateTrackStudioPrefs,
     saveTrackMixPreset,
   } = usePractice();
@@ -135,10 +129,22 @@ export function StemMixer({
     };
   }, [initialPlaybackRate, job.id, trackPrefs.trackMixByJobId]);
 
-  const [metronomeSettings, setMetronomeSettings] = useState<SmartMetronomeSettings>(() => ({
-    ...DEFAULT_METRONOME_SETTINGS,
-    volume: trackPrefs.smartMetronomeVolume,
-  }));
+  const metronomeSettings = useMemo<SmartMetronomeSettings>(
+    () => ({
+      enabled: trackPrefs.smartMetronomeEnabled,
+      volume: trackPrefs.smartMetronomeVolume,
+      soundType: practiceData.metronomeSound,
+      subdivision: trackPrefs.smartMetronomeSubdivision,
+      accentDownbeat: trackPrefs.smartMetronomeAccentDownbeat,
+    }),
+    [
+      practiceData.metronomeSound,
+      trackPrefs.smartMetronomeAccentDownbeat,
+      trackPrefs.smartMetronomeEnabled,
+      trackPrefs.smartMetronomeSubdivision,
+      trackPrefs.smartMetronomeVolume,
+    ],
+  );
   const [loopEnabled, setLoopEnabled] = useState(false);
   const [loopRange, setLoopRange] = useState<TrackLoopRange | null>(null);
   const [draftLoop, setDraftLoop] = useState<TrackLoopRange | null>(null);
@@ -146,11 +152,9 @@ export function StemMixer({
   const speedSliderId = useId();
   const { library: tabLibrary } = useTabLibrary();
 
-  const [snapToBars, setSnapToBars] = useState(true);
+  const snapToBars = trackPrefs.snapToBars;
   const countInBars = trackPrefs.countInEnabled ? 1 : 0;
   const [isRecorderOpen, setIsRecorderOpen] = useState(false);
-  const [syncedTabOpenOverride, setSyncedTabOpenOverride] = useState<boolean | null>(null);
-  const [selectedTabKeyOverride, setSelectedTabKeyOverride] = useState<string | null>(null);
   const [resolvedSection, setResolvedSection] = useState<ResolvedSongSection | null>(null);
   const sectionAppliedSourceRef = useRef<'none' | 'fallback' | 'tab'>('none');
   const sectionZoomKeyRef = useRef<string | null>(null);
@@ -165,7 +169,7 @@ export function StemMixer({
 
   // Full-song zoom & horizontal scroll viewport state (shared across Master Timeline & all Stems)
   const [zoom, setZoom] = useState(1);
-  const [followPlayhead, setFollowPlayhead] = useState(true);
+  const followPlayhead = trackPrefs.followPlayhead;
   const [viewWindow, setViewWindow] = useState<TimelineViewportWindow>(FULL_VIEW_WINDOW);
   const scrollViewportRef = useRef<HTMLDivElement | null>(null);
   const pendingScrollLeftRef = useRef<number | null>(null);
@@ -222,13 +226,48 @@ export function StemMixer({
       ),
     [displayMeta.title, displayMeta.artist, job.original_filename, tabCandidates, initialSectionQuery],
   );
-  const selectedTabKey = selectedTabKeyOverride ?? autoTabMatch?.candidate.key ?? '';
-  const isSyncedTabOpen = syncedTabOpenOverride ?? Boolean(autoTabMatch);
+  const savedTabKey = trackPrefs.syncedTabKeyByJobId[job.id];
+  const selectedTabKey =
+    (savedTabKey && tabCandidates.some((c) => c.key === savedTabKey) ? savedTabKey : null) ??
+    autoTabMatch?.candidate.key ??
+    '';
+  const isSyncedTabOpen =
+    trackPrefs.syncedTabsOpen !== undefined ? trackPrefs.syncedTabsOpen : Boolean(autoTabMatch);
+  const savedTabOffsetSec = trackPrefs.syncedTabOffsetByJobId[job.id] ?? 0;
 
   const handleRecorderStopPlayback = useCallback(() => stopAudio(), [stopAudio]);
 
-  const handleCloseSyncedTab = useCallback(() => setSyncedTabOpenOverride(false), []);
-  const handleSelectSyncedTabKey = useCallback((nextKey: string) => setSelectedTabKeyOverride(nextKey), []);
+  const handleCloseSyncedTab = useCallback(() => {
+    updateTrackStudioPrefs({ syncedTabsOpen: false });
+  }, [updateTrackStudioPrefs]);
+  const handleSelectSyncedTabKey = useCallback(
+    (nextKey: string) => {
+      updateTrackStudioPrefs({
+        syncedTabKeyByJobId: {
+          ...trackPrefs.syncedTabKeyByJobId,
+          [job.id]: nextKey,
+        },
+      });
+    },
+    [job.id, trackPrefs.syncedTabKeyByJobId, updateTrackStudioPrefs],
+  );
+  const handleSyncedTabOffsetChange = useCallback(
+    (nextOffsetSec: number) => {
+      updateTrackStudioPrefs({
+        syncedTabOffsetByJobId: {
+          ...trackPrefs.syncedTabOffsetByJobId,
+          [job.id]: nextOffsetSec,
+        },
+      });
+    },
+    [job.id, trackPrefs.syncedTabOffsetByJobId, updateTrackStudioPrefs],
+  );
+  const handleSyncedTabExpandedChange = useCallback(
+    (expanded: boolean) => {
+      updateTrackStudioPrefs({ syncedTabsExpanded: expanded });
+    },
+    [updateTrackStudioPrefs],
+  );
   const handleSyncedTabZoomChange = useCallback(
     (nextZoom: number) => {
       updateTrackStudioPrefs({ syncedTabZoom: clampSyncedTabZoom(nextZoom) });
@@ -508,12 +547,12 @@ export function StemMixer({
   }, [syncViewportWindow]);
 
   const handleToggleFollowPlayhead = useCallback(() => {
-    setFollowPlayhead((prev) => !prev);
-  }, []);
+    updateTrackStudioPrefs({ followPlayhead: !followPlayhead });
+  }, [followPlayhead, updateTrackStudioPrefs]);
 
   const handleToggleSnapToBars = useCallback(() => {
-    setSnapToBars((prev) => !prev);
-  }, []);
+    updateTrackStudioPrefs({ snapToBars: !snapToBars });
+  }, [snapToBars, updateTrackStudioPrefs]);
 
   const handleClearLoopRange = useCallback(() => {
     setLoopRange(null);
@@ -790,12 +829,27 @@ export function StemMixer({
 
   const handleMetronomeSettingsChange = useCallback(
     (patch: Partial<SmartMetronomeSettings>) => {
-      setMetronomeSettings((prev) => ({ ...prev, ...patch }));
-      if (typeof patch.volume === 'number' && Number.isFinite(patch.volume)) {
-        updateTrackStudioPrefs({ smartMetronomeVolume: patch.volume });
+      if (patch.soundType) {
+        setMetronomeSound(patch.soundType);
+      }
+      if (patch.subdivision !== undefined) {
+        setMetronomeSubdivision(patch.subdivision);
+      }
+      const studioPatch = {
+        ...(typeof patch.volume === 'number' && Number.isFinite(patch.volume)
+          ? { smartMetronomeVolume: patch.volume }
+          : {}),
+        ...(typeof patch.enabled === 'boolean' ? { smartMetronomeEnabled: patch.enabled } : {}),
+        ...(patch.subdivision !== undefined ? { smartMetronomeSubdivision: patch.subdivision } : {}),
+        ...(typeof patch.accentDownbeat === 'boolean'
+          ? { smartMetronomeAccentDownbeat: patch.accentDownbeat }
+          : {}),
+      };
+      if (Object.keys(studioPatch).length > 0) {
+        updateTrackStudioPrefs(studioPatch);
       }
     },
-    [updateTrackStudioPrefs],
+    [setMetronomeSound, setMetronomeSubdivision, updateTrackStudioPrefs],
   );
 
   const { analyzeNow: analyzeBeatMapNow } = beatState;
@@ -804,10 +858,10 @@ export function StemMixer({
     async (force = false) => {
       const detected = await analyzeBeatMapNow(force);
       if (detected && detected.beats.length > 0) {
-        setMetronomeSettings((prev) => ({ ...prev, enabled: true }));
+        updateTrackStudioPrefs({ smartMetronomeEnabled: true });
       }
     },
-    [analyzeBeatMapNow],
+    [analyzeBeatMapNow, updateTrackStudioPrefs],
   );
 
   const handleWaveformSeek = useCallback(
@@ -953,7 +1007,7 @@ export function StemMixer({
                   ? `Synchronize & preview "${autoTabMatch.candidate.title}" tabs along with this song`
                   : 'Synchronize & preview an existing tab along with this song'
               }
-              onClick={() => setSyncedTabOpenOverride(!isSyncedTabOpen)}
+              onClick={() => updateTrackStudioPrefs({ syncedTabsOpen: !isSyncedTabOpen })}
             >
               {autoTabMatch ? 'Synced Tabs · Match' : 'Synced Tabs'}
             </Button>
@@ -992,7 +1046,11 @@ export function StemMixer({
           subscribeTime={subscribeAudioTime}
           isPlaying={audio.isPlaying}
           tabZoom={clampSyncedTabZoom(trackPrefs.syncedTabZoom)}
+          expanded={trackPrefs.syncedTabsExpanded}
+          userOffsetSec={savedTabOffsetSec}
           onTabZoomChange={handleSyncedTabZoomChange}
+          onExpandedChange={handleSyncedTabExpandedChange}
+          onUserOffsetSecChange={handleSyncedTabOffsetChange}
           onSelectKey={handleSelectSyncedTabKey}
           onSeekSong={handleSongSeek}
           onClose={handleCloseSyncedTab}

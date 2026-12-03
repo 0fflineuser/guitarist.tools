@@ -20,7 +20,7 @@ import {
   buildScaleHeatmapSnapshot,
   createScaleHeatmapNoteGetter,
 } from '../../domain/scaleHeatmap';
-import { useLivePitch } from '../../state/useLivePitch';
+import { primeLivePitchAudioContext, useLivePitch } from '../../state/useLivePitch';
 import { usePractice } from '../../state/store';
 import { Badge, Button, SegmentedControl } from '../ui/Primitives';
 import { Fretboard, FretboardHeatmapLegend, FretboardLegend } from './Fretboard';
@@ -55,23 +55,24 @@ export function CagedStepper({
   hideModeSwitch = false,
   onAllShapesCompleted,
 }: CagedStepperProps) {
-  const { data } = usePractice();
+  const { data, updateExercisePrefs } = usePractice();
+  const savedCaged = data.exercisePrefs.caged;
   const guitarTuning = data.guitarTuning;
   const shapes = config.shapes.length > 0 ? config.shapes : [...SHAPES];
 
   const [drillMode, setDrillMode] = useState<CagedDrillMode>(initialDrillMode);
   const [shapeIdx, setShapeIdx] = useState(0);
-  const [heatmapScope, setHeatmapScope] = useState<CagedShape | 'ALL'>('ALL');
+  const [heatmapScope, setHeatmapScope] = useState<CagedShape | 'ALL'>(savedCaged.heatmapScope);
   const [completed, setCompleted] = useState<Set<CagedShape>>(() => new Set());
   const [keyIndex, setKeyIndex] = useState(config.keyIndex);
   const [scaleType, setScaleType] = useState<ScaleType>(config.scaleType);
-  const [labelMode, setLabelMode] = useState<'notes' | 'intervals'>('notes');
+  const [labelMode, setLabelMode] = useState<'notes' | 'intervals'>(savedCaged.labelMode);
   const [showPentatonic, setShowPentatonic] = useState(config.showPentatonic);
   const [showChord, setShowChord] = useState(config.showChord);
   const [showBluesNote, setShowBluesNote] = useState(config.showBluesNote);
 
   const [listenEnabled, setListenEnabled] = useState(autoListen);
-  const [autoAdvance, setAutoAdvance] = useState(false);
+  const [autoAdvance, setAutoAdvance] = useState(savedCaged.autoAdvance);
   const [playedMidi, setPlayedMidi] = useState<Set<number>>(() => new Set());
   const [playedCanonical, setPlayedCanonical] = useState<Set<number>>(() => new Set());
 
@@ -362,7 +363,10 @@ export function CagedStepper({
                   role="radio"
                   aria-checked={heatmapScope === scope}
                   className={`${styles.shapeBtn} ${heatmapScope === scope ? styles.shapeCurrent : ''}`}
-                  onClick={() => setHeatmapScope(scope)}
+                  onClick={() => {
+                    setHeatmapScope(scope);
+                    updateExercisePrefs('caged', { heatmapScope: scope });
+                  }}
                 >
                   {scope === 'ALL' ? 'All' : scope}
                 </button>
@@ -379,6 +383,7 @@ export function CagedStepper({
             size="sm"
             icon={listenEnabled ? 'mic' : 'mic_off'}
             onClick={() => {
+              primeLivePitchAudioContext();
               setListenEnabled((v) => !v);
               stablePitchRef.current = { midi: null, streak: 0 };
             }}
@@ -434,7 +439,11 @@ export function CagedStepper({
                 type="button"
                 className={`${styles.toggleChip} ${autoAdvance ? styles.chipOn : ''}`}
                 aria-pressed={autoAdvance}
-                onClick={() => setAutoAdvance((v) => !v)}
+                onClick={() => {
+                  const next = !autoAdvance;
+                  setAutoAdvance(next);
+                  updateExercisePrefs('caged', { autoAdvance: next });
+                }}
               >
                 Auto-Next Shape
               </button>
@@ -482,7 +491,9 @@ export function CagedStepper({
             <select
               value={keyIndex}
               onChange={(e) => {
-                setKeyIndex(Number(e.target.value));
+                const next = Number(e.target.value);
+                setKeyIndex(next);
+                updateExercisePrefs('caged', { keyIndex: next });
                 resetPlayed();
               }}
             >
@@ -499,7 +510,9 @@ export function CagedStepper({
             <select
               value={scaleType}
               onChange={(e) => {
-                setScaleType(e.target.value as ScaleType);
+                const next = e.target.value as ScaleType;
+                setScaleType(next);
+                updateExercisePrefs('caged', { scaleType: next });
                 resetPlayed();
               }}
             >
@@ -514,7 +527,11 @@ export function CagedStepper({
           <button
             type="button"
             className={`${styles.toggleChip} ${labelMode === 'intervals' ? styles.chipOn : ''}`}
-            onClick={() => setLabelMode((m) => (m === 'notes' ? 'intervals' : 'notes'))}
+            onClick={() => {
+              const next = labelMode === 'notes' ? 'intervals' : 'notes';
+              setLabelMode(next);
+              updateExercisePrefs('caged', { labelMode: next });
+            }}
           >
             {labelMode === 'notes' ? 'Notes' : 'Intervals'}
           </button>
@@ -524,7 +541,11 @@ export function CagedStepper({
               <button
                 type="button"
                 className={`${styles.toggleChip} ${showPentatonic ? styles.chipOn : ''}`}
-                onClick={() => setShowPentatonic((v) => !v)}
+                onClick={() => {
+                  const next = !showPentatonic;
+                  setShowPentatonic(next);
+                  updateExercisePrefs('caged', { showPentatonic: next });
+                }}
               >
                 Pentatonic
               </button>
@@ -532,7 +553,11 @@ export function CagedStepper({
               <button
                 type="button"
                 className={`${styles.toggleChip} ${showChord ? styles.chipOn : ''}`}
-                onClick={() => setShowChord((v) => !v)}
+                onClick={() => {
+                  const next = !showChord;
+                  setShowChord(next);
+                  updateExercisePrefs('caged', { showChord: next });
+                }}
               >
                 Triads
               </button>
@@ -542,7 +567,11 @@ export function CagedStepper({
           <button
             type="button"
             className={`${styles.toggleChip} ${showBluesNote ? styles.chipOn : ''}`}
-            onClick={() => setShowBluesNote((v) => !v)}
+            onClick={() => {
+              const next = !showBluesNote;
+              setShowBluesNote(next);
+              updateExercisePrefs('caged', { showBluesNote: next });
+            }}
           >
             b5 Blue
           </button>
