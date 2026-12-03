@@ -1,6 +1,7 @@
 mod audio;
 mod audio_decode;
 mod models_manager;
+mod python_env;
 mod recording;
 mod runtime_pack;
 mod sidecars;
