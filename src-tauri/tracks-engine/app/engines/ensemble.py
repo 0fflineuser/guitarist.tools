@@ -16,6 +16,7 @@ from app.engines.progress_capture import (
     interpolate_progress,
     torch_cancellation_guard,
 )
+from app.engines.torch_runtime import load_torch
 from app.errors import JobCancelledError, SeparationError
 from app.models import JobStatus, SeparationMode, SeparationRequest
 
@@ -247,6 +248,7 @@ class OpenSourceEnsembleSeparator:
         output_dir.mkdir(parents=True, exist_ok=True)
         check_job_cancelled()
         try:
+            load_torch()
             from audio_separator.separator import Separator
 
             separator = Separator(

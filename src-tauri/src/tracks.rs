@@ -482,8 +482,9 @@ fn probe_python_capabilities(python: &Path) -> PythonCapabilities {
     let expr = concat!(
         "import importlib.util as u; ",
         "has = lambda m: u.find_spec(m) is not None; ",
-        "t = all(has(m) for m in ('fastapi','uvicorn','multipart','audio_separator','demucs','soundfile','scipy','librosa','onnxruntime')); ",
-        "b = has('beat_this'); ",
+        "t = all(has(m) for m in ('fastapi','uvicorn','multipart','torch','audio_separator','demucs','soundfile','scipy','librosa','onnxruntime')); ",
+        "exec(\"if t:\\n try:\\n  import torch\\n  assert hasattr(torch, 'Tensor')\\n except Exception:\\n  t = False\\n\"); ",
+        "b = has('beat_this') and t; ",
         "s = all(has(m) for m in ('fastapi','uvicorn','multipart','soundfile','scipy','faster_whisper')); ",
         "print(f'{int(t)}{int(b)}{int(s)}')"
     );
@@ -709,7 +710,56 @@ fn wait_for_port_ready(child: &mut Child, port: u16, log_path: &Path) -> Result<
 fn is_healthy_python_env(python: &Path) -> bool {
     probe_python_expr(
         python,
-        "import encodings, sys; assert (3, 11) <= sys.version_info[:2] < (3, 14)",
+        concat!(
+            "import encodings, importlib.util as u, sys; ",
+            "assert (3, 11) <= sys.version_info[:2] < (3, 14); ",
+            "assert (u.find_spec('torch') is None) or hasattr(__import__('torch'), 'Tensor')"
+        ),
+    )
+}
+
+/// Returns true on Linux systems without an NVIDIA GPU device node (e.g. AMD Radeon / Intel / CPU-only)
+/// so fallback `uv`/`pip` provisioning installs the portable CPU PyTorch wheel instead of ~3.5 GB CUDA wheels.
+fn should_force_linux_cpu_torch() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        !Path::new("/dev/nvidiactl").exists() && !Path::new("/dev/nvidia0").exists()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        false
+    }
+}
+
+fn build_uv_tracks_install_args<'a>(
+    target: &'a str,
+    use_requirements_file: bool,
+    force_cpu_torch: bool,
+    is_macos_x86_64: bool,
+) -> Vec<&'a str> {
+    let mut args = Vec::new();
+    if force_cpu_torch {
+        args.push("--torch-backend=cpu");
+    }
+    if is_macos_x86_64 {
+        args.push("numpy>=1.26.0,<2");
+    }
+    if use_requirements_file {
+        args.push("-r");
+    }
+    args.push(target);
+    args
+}
+
+fn verify_torch_import(python: &Path, cwd: &Path) -> Result<(), String> {
+    run_checked_step(
+        python,
+        &[
+            "-c",
+            "import torch; assert torch.zeros(1).item() == 0.0",
+        ],
+        cwd,
+        "PyTorch failed runtime self-check after installation",
     )
 }
 
@@ -816,24 +866,28 @@ fn run_venv_setup(
 
     // Prefer installing from requirements.txt so read-only app bundles never receive *.egg-info writes
     let req_file = engine_dir.join("requirements.txt");
+    let force_cpu_torch = should_force_linux_cpu_torch();
+    let is_macos_x86_64 = cfg!(all(target_os = "macos", target_arch = "x86_64"));
     if let Some(uv) = uv_bin {
         if req_file.is_file() {
             let req_str = req_file.to_string_lossy().to_string();
+            let args = build_uv_tracks_install_args(&req_str, true, force_cpu_torch, is_macos_x86_64);
             uv_bootstrap::uv_pip_install(
                 &uv,
                 &venv_python,
                 storage,
-                &["-r", &req_str],
+                &args,
                 &venv_dir,
                 &path_env,
                 "Installing Track Extraction dependencies failed",
             )?;
         } else {
+            let args = build_uv_tracks_install_args(".", false, force_cpu_torch, is_macos_x86_64);
             uv_bootstrap::uv_pip_install(
                 &uv,
                 &venv_python,
                 storage,
-                &["."],
+                &args,
                 engine_dir,
                 &path_env,
                 "Installing Track Extraction dependencies failed",
@@ -846,6 +900,21 @@ fn run_venv_setup(
             &venv_dir,
             "Upgrading pip failed",
         )?;
+        if force_cpu_torch {
+            run_checked_step(
+                &venv_python,
+                &[
+                    "-m",
+                    "pip",
+                    "install",
+                    "--index-url",
+                    "https://download.pytorch.org/whl/cpu",
+                    "torch",
+                ],
+                &venv_dir,
+                "Installing CPU PyTorch failed",
+            )?;
+        }
         if req_file.is_file() {
             let req_str = req_file.to_string_lossy().to_string();
             run_checked_step(
@@ -864,6 +933,7 @@ fn run_venv_setup(
         }
     }
 
+    verify_torch_import(&venv_python, &venv_dir)?;
     let _ = app.emit("tracks:setup-log", "Extraction engine ready — starting service...");
     Ok(())
 }
@@ -941,5 +1011,17 @@ mod tests {
                 && !pyproject.contains("python-multipart>=0.12."),
             "pyproject.toml must pin valid python-multipart>=0.0.x"
         );
+    }
+
+    #[test]
+    fn builds_cpu_torch_uv_args_for_non_nvidia_linux_and_numpy_pin_for_intel_mac() {
+        let linux_cpu = build_uv_tracks_install_args("requirements.txt", true, true, false);
+        assert_eq!(linux_cpu, vec!["--torch-backend=cpu", "-r", "requirements.txt"]);
+
+        let intel_mac = build_uv_tracks_install_args(".", false, false, true);
+        assert_eq!(intel_mac, vec!["numpy>=1.26.0,<2", "."]);
+
+        let default_args = build_uv_tracks_install_args("requirements.txt", true, false, false);
+        assert_eq!(default_args, vec!["-r", "requirements.txt"]);
     }
 }

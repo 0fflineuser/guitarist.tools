@@ -8,6 +8,7 @@ import time
 from dataclasses import dataclass
 from typing import Callable, Iterator
 
+from app.engines.torch_runtime import get_loaded_torch
 from app.errors import JobCancelledError
 
 DEFAULT_MIN_EMIT_INTERVAL_SEC = 0.4
@@ -95,6 +96,9 @@ def torch_cancellation_guard() -> Iterator[None]:
         return
 
     job_id, cancel_event = entry
+    if get_loaded_torch() is None:
+        yield
+        return
     try:
         import torch.nn.modules.module as torch_module
     except Exception:

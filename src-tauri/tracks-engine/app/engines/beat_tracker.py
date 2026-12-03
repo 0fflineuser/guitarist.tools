@@ -14,6 +14,7 @@ import soundfile as sf
 from scipy import signal as sp_signal
 
 from app.engines.beat_postprocess import build_beat_map
+from app.engines.torch_runtime import load_torch
 from app.errors import BeatAnalysisError
 from app.models import BeatMap
 
@@ -94,7 +95,7 @@ class BeatThisTracker:
         if self._runner is not None:
             return self._runner
 
-        import torch  # type: ignore[import-not-found]
+        torch = load_torch()
         from beat_this.inference import Audio2Beats  # type: ignore[import-not-found]
 
         device = _select_torch_device(torch) if prefer_accelerator else "cpu"

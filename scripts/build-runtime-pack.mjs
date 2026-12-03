@@ -32,7 +32,7 @@ const ROOT_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const REQUIREMENTS_FILE = resolve(ROOT_DIR, 'src-tauri/tracks-engine/requirements.txt');
 const MANAGED_PYTHON_VERSION = '3.12';
 const SMOKE_IMPORTS =
-  'import fastapi, uvicorn, multipart, audio_separator, demucs, beat_this, soundfile, scipy, librosa, onnxruntime; print("Relocated runtime pack smoke test passed!")';
+  'import torch; assert torch.zeros(1).item() == 0.0; import fastapi, uvicorn, multipart, audio_separator, demucs, beat_this, soundfile, scipy, librosa, onnxruntime; print("Relocated runtime pack smoke test passed!")';
 
 function detectOs() {
   if (process.platform === 'darwin') return 'macos';

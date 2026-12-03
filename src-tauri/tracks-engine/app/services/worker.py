@@ -19,6 +19,7 @@ from app.engines.progress_capture import (
     job_cancellation_scope,
     torch_cancellation_guard,
 )
+from app.engines.torch_runtime import get_loaded_torch
 from app.errors import BeatAnalysisError, JobCancelledError, JobNotFoundError, TracksError
 from app.models import (
     BeatMap,
@@ -89,9 +90,10 @@ class EventBroker:
 def _release_accelerator_memory() -> None:
     """Best-effort memory cleanup after cancelling a neural separation job."""
     gc.collect()
+    torch = get_loaded_torch()
+    if torch is None:
+        return
     try:
-        import torch
-
         if hasattr(torch, "mps") and torch.backends.mps.is_available():
             torch.mps.empty_cache()
         elif torch.cuda.is_available():

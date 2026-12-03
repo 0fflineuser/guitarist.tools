@@ -15,6 +15,7 @@ from pydantic import BaseModel, ConfigDict
 from app.config import AppSettings
 from app.engines.beat_tracker import BeatTracker
 from app.engines.tab_extractor.types import ExtractionStrategy
+from app.engines.torch_runtime import detect_accelerator_label
 from app.errors import FileTooLargeError
 from app.models import (
     BeatMap,
@@ -286,15 +287,4 @@ def _format_sse(record: JobRecord) -> str:
 
 
 def _detect_accelerator_label() -> str:
-    import platform
-
-    if platform.system() == "Darwin" and platform.machine() == "arm64":
-        return "MPS · CoreML"
-    try:
-        import torch  # type: ignore[import-not-found]
-
-        if torch.cuda.is_available():
-            return "CUDA GPU"
-    except Exception:
-        pass
-    return "CPU"
+    return detect_accelerator_label()
