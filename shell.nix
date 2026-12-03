@@ -165,8 +165,6 @@ let
       export ALSA_LIB_DIR="${pkgs.alsa-lib.out}/lib"
       export GCC_LIB_DIR="${pkgs.stdenv.cc.cc.lib}/lib"
       export GPG_ERROR_LIB_DIR="${pkgs.libgpg-error.out}/lib"
-      export GBM_LIB_DIR="${pkgs.libgbm}/lib"
-      export DRM_LIB_DIR="${pkgs.libdrm}/lib"
       export GST_CODECPARSERS_LIB="${gst.gst-plugins-bad.out}/lib"
 
       # Tauri's GStreamer plugin copies these files with plain `cp`, which
