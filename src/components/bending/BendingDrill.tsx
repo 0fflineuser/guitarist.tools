@@ -883,7 +883,7 @@ export function BendingDrill({
                 {prompt.mode === 'unison'
                   ? 'Unison Double-Stop Bend'
                   : prompt.mode === 'curve'
-                    ? `Continuous Bend Curve · ${getBendCurveShapeSpec(curveShape).label}`
+                    ? `Bend Curve · ${getBendCurveShapeSpec(curveShape).label}`
                     : 'Single-String Bend'}{' '}
                 · {prompt.interval.label} (+{prompt.targetCents}¢)
               </span>
