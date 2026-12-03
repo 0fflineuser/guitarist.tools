@@ -68,8 +68,6 @@ const libraries = [
   ["libstdc++.so.6", process.env.GCC_LIB_DIR],
   ["libgcc_s.so.1", process.env.GCC_LIB_DIR],
   ["libgpg-error.so.0", process.env.GPG_ERROR_LIB_DIR],
-  ["libgbm.so.1", process.env.GBM_LIB_DIR],
-  ["libdrm.so.2", process.env.DRM_LIB_DIR],
   ["libgstcodecparsers-1.0.so.0", process.env.GST_CODECPARSERS_LIB],
 ];
 
