@@ -358,6 +358,7 @@ fn is_windows_store_stub(path: &Path) -> bool {
 #[cfg(target_os = "windows")]
 fn resolve_windows_py_launcher(ver_flag: &str) -> Option<PathBuf> {
     let mut cmd = Command::new("py");
+    uv_bootstrap::sanitize_child_env(&mut cmd);
     cmd.args([ver_flag, "-c", "import sys; print(sys.executable)"])
         .env("PATH", augmented_path_env())
         .stdout(Stdio::piped())
@@ -454,6 +455,7 @@ fn probe_python_expr(python: &Path, expr: &str) -> bool {
         return false;
     }
     let mut cmd = Command::new(python);
+    uv_bootstrap::sanitize_child_env(&mut cmd);
     cmd.args(["-c", expr])
         .env("PATH", augmented_path_env())
         .stdout(Stdio::null())
@@ -486,6 +488,7 @@ fn probe_python_capabilities(python: &Path) -> PythonCapabilities {
         "print(f'{int(t)}{int(b)}{int(s)}')"
     );
     let mut cmd = Command::new(python);
+    uv_bootstrap::sanitize_child_env(&mut cmd);
     cmd.args(["-c", expr])
         .env("PATH", augmented_path_env())
         .stdout(Stdio::piped())
@@ -530,6 +533,7 @@ fn find_base_python() -> Option<PathBuf> {
 fn has_ffmpeg_in_path(path_env: &str) -> bool {
     let check = |bin: &str| {
         let mut cmd = Command::new(bin);
+        uv_bootstrap::sanitize_child_env(&mut cmd);
         cmd.arg("-version")
             .env("PATH", path_env)
             .stdout(Stdio::null())
@@ -640,6 +644,7 @@ fn spawn_uvicorn(
         .unwrap_or_else(|_| Stdio::null());
 
     let mut cmd = Command::new(python_path);
+    uv_bootstrap::sanitize_child_env(&mut cmd);
     cmd.args([
         "-m",
         "uvicorn",
@@ -701,11 +706,33 @@ fn wait_for_port_ready(child: &mut Child, port: u16, log_path: &Path) -> Result<
     ))
 }
 
+fn is_healthy_python_env(python: &Path) -> bool {
+    probe_python_expr(
+        python,
+        "import encodings, sys; assert (3, 11) <= sys.version_info[:2] < (3, 14)",
+    )
+}
+
 fn ensure_venv_created(app: &AppHandle, storage: &DesktopStorage) -> Result<PathBuf, String> {
     let venv_dir = storage.tracks_venv_dir();
     let venv_python = venv_python_path(&venv_dir);
 
-    if !venv_python.is_file() {
+    let needs_create = if venv_python.is_file() {
+        if is_healthy_python_env(&venv_python) {
+            false
+        } else {
+            let _ = app.emit(
+                "tracks:setup-log",
+                "Detected damaged local Python environment; recreating cleanly...",
+            );
+            let _ = std::fs::remove_dir_all(&venv_dir);
+            true
+        }
+    } else {
+        true
+    };
+
+    if needs_create {
         let path_env = augmented_path_env();
         // Self-contained first: auto-provision Astral `uv` + relocatable Python 3.12 (zero prerequisites!)
         let uv_attempt = uv_bootstrap::ensure_uv_binary(app, storage, &path_env)
@@ -848,6 +875,7 @@ fn run_checked_step(
     error_prefix: &str,
 ) -> Result<(), String> {
     let mut cmd = Command::new(bin);
+    uv_bootstrap::sanitize_child_env(&mut cmd);
     cmd.args(args)
         .current_dir(cwd)
         .env("PATH", augmented_path_env());
@@ -859,11 +887,7 @@ fn run_checked_step(
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
-        let detail = stderr
-            .lines()
-            .rev()
-            .find(|l| !l.trim().is_empty())
-            .unwrap_or("unknown error");
+        let detail = uv_bootstrap::extract_concise_stderr(&stderr);
         return Err(format!("{error_prefix}: {detail}"));
     }
     Ok(())

@@ -63,11 +63,15 @@ function parseArgs(argv) {
   return { outDir, osName, arch, smokeOnly };
 }
 
-function run(cmd, args, env = {}) {
+function run(cmd, args, env = {}, removeEnvKeys = []) {
   console.log(`  $ ${cmd} ${args.join(' ')}`);
+  const mergedEnv = { ...process.env, ...env };
+  for (const key of removeEnvKeys) {
+    delete mergedEnv[key];
+  }
   execFileSync(cmd, args, {
     cwd: ROOT_DIR,
-    env: { ...process.env, ...env },
+    env: mergedEnv,
     stdio: 'inherit',
   });
 }
@@ -108,7 +112,12 @@ function verifyRelocatedArchive(archivePath, osName, smokeExpr) {
     if (!existsSync(relocatedPython)) {
       throw new Error(`Relocated Python binary missing at ${relocatedPython}`);
     }
-    run(relocatedPython, ['-c', smokeExpr]);
+    run(
+      relocatedPython,
+      ['-c', smokeExpr],
+      { PYTHONNOUSERSITE: '1' },
+      ['PYTHONHOME', 'PYTHONPATH', 'VIRTUAL_ENV'],
+    );
   } finally {
     rmSync(verifyDir, { recursive: true, force: true });
   }
@@ -144,9 +153,22 @@ function main() {
   // 2. Install dependencies directly into the standalone Python's site-packages (zero pyvenv.cfg paths!)
   const pipBaseArgs = ['pip', 'install', '--python', standalonePython, '--system', '--break-system-packages'];
   if (smokeOnly) {
-    run('uv', [...pipBaseArgs, 'fastapi', 'uvicorn'], uvEnv);
+    run('uv', [...pipBaseArgs, 'fastapi', 'uvicorn'], uvEnv, ['PYTHONHOME', 'PYTHONPATH', 'VIRTUAL_ENV']);
   } else {
-    run('uv', [...pipBaseArgs, '-r', REQUIREMENTS_FILE], uvEnv);
+    const platformArgs = [];
+    if (osName === 'linux') {
+      // Avoid bundling ~3.5 GB of NVIDIA CUDA wheels into the portable Linux runtime pack
+      platformArgs.push('--torch-backend=cpu');
+    } else if (osName === 'macos' && arch === 'x86_64') {
+      // PyTorch 2.2.2 (final macOS Intel x86_64 wheel) was compiled against NumPy 1.x C-API
+      platformArgs.push('numpy>=1.26.0,<2');
+    }
+    run(
+      'uv',
+      [...pipBaseArgs, ...platformArgs, '-r', REQUIREMENTS_FILE],
+      uvEnv,
+      ['PYTHONHOME', 'PYTHONPATH', 'VIRTUAL_ENV'],
+    );
   }
 
   // 3. Write manifest metadata + requirements snapshot

@@ -152,6 +152,118 @@ pub fn ensure_uv_binary(
     Ok(target)
 }
 
+/// Strips AppImage-mounted directories from a `:`-delimited library search path (`LD_LIBRARY_PATH`).
+/// Returns `None` when no non-AppImage entries remain so the variable can be removed completely.
+pub fn strip_appdir_from_path_list(raw: &str, appdir: &str) -> Option<String> {
+    let trimmed_appdir = appdir.trim().trim_end_matches('/');
+    if trimmed_appdir.is_empty() {
+        return (!raw.trim().is_empty()).then(|| raw.to_string());
+    }
+    let kept: Vec<&str> = raw
+        .split(':')
+        .map(str::trim)
+        .filter(|seg| {
+            if seg.is_empty() {
+                return false;
+            }
+            let norm = seg.trim_end_matches('/');
+            norm != trimmed_appdir && !norm.starts_with(&format!("{trimmed_appdir}/"))
+        })
+        .collect();
+    if kept.is_empty() {
+        None
+    } else {
+        Some(kept.join(":"))
+    }
+}
+
+/// Sanitizes child process environments before spawning `uv`, `python`, or `ffmpeg`.
+///
+/// Linux `.AppImage` launchers (`AppRun`) inject `PYTHONHOME`, `PYTHONPATH`, and `LD_LIBRARY_PATH`
+/// pointing into `/tmp/.mount_*`. Inheriting those breaks Astral's standalone Python 3.12 and
+/// `uv` PEP 517 build-isolation subprocesses with `ModuleNotFoundError: No module named 'encodings'`.
+pub fn sanitize_child_env(cmd: &mut Command) {
+    for var in [
+        "PYTHONHOME",
+        "PYTHONPATH",
+        "PYTHONSTARTUP",
+        "PYTHONUSERBASE",
+        "PYTHONEXECUTABLE",
+        "VIRTUAL_ENV",
+        "CONDA_PREFIX",
+        "UV_PYTHON",
+        "UV_SYSTEM_PYTHON",
+        "PYENV_VERSION",
+    ] {
+        cmd.env_remove(var);
+    }
+    cmd.env("PYTHONNOUSERSITE", "1");
+
+    if let Ok(appdir) = std::env::var("APPDIR") {
+        if !appdir.trim().is_empty() {
+            if let Ok(ld_path) = std::env::var("LD_LIBRARY_PATH") {
+                match strip_appdir_from_path_list(&ld_path, &appdir) {
+                    Some(cleaned) => {
+                        cmd.env("LD_LIBRARY_PATH", cleaned);
+                    }
+                    None => {
+                        cmd.env_remove("LD_LIBRARY_PATH");
+                    }
+                }
+            }
+            if let Ok(ld_preload) = std::env::var("LD_PRELOAD") {
+                if ld_preload.contains(appdir.trim()) {
+                    cmd.env_remove("LD_PRELOAD");
+                }
+            }
+        }
+    }
+}
+
+/// Extracts a concise, diagnostic error snippet from `uv`/`pip` stderr rather than returning
+/// only a truncated trailing continuation line (such as `or uv pip install ...`).
+pub fn extract_concise_stderr(stderr: &str) -> String {
+    let non_empty: Vec<&str> = stderr
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    if non_empty.is_empty() {
+        return "unknown error".to_string();
+    }
+
+    // Prefer root-cause lines (Python fatal errors, ModuleNotFoundError, uv `error:` / `cause:`)
+    let priority: Vec<&str> = non_empty
+        .iter()
+        .copied()
+        .filter(|line| {
+            line.starts_with("error:")
+                || line.starts_with("× ")
+                || line.starts_with("cause:")
+                || line.starts_with("Caused by:")
+                || line.contains("Fatal Python error")
+                || line.contains("ModuleNotFoundError:")
+                || line.contains("ERROR:")
+        })
+        .collect();
+
+    let chosen = if !priority.is_empty() {
+        let start = priority.len().saturating_sub(2);
+        priority[start..].join(" | ")
+    } else {
+        let start = non_empty.len().saturating_sub(3);
+        non_empty[start..].join(" ")
+    };
+
+    const MAX_LEN: usize = 320;
+    if chosen.chars().count() > MAX_LEN {
+        let truncated: String = chosen.chars().take(MAX_LEN).collect();
+        format!("{truncated}…")
+    } else {
+        chosen
+    }
+}
+
 /// Creates a self-contained virtual environment using Astral's managed Python 3.12 runtime.
 pub fn create_managed_venv(
     app: &AppHandle,
@@ -173,8 +285,10 @@ pub fn create_managed_venv(
     );
 
     let mut cmd = Command::new(uv_bin);
+    sanitize_child_env(&mut cmd);
     cmd.args([
         "venv",
+        "--clear",
         "--python",
         MANAGED_PYTHON_VERSION,
         "--managed-python",
@@ -190,11 +304,7 @@ pub fn create_managed_venv(
         .map_err(|e| format!("Running uv venv failed: {e}"))?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
-        let detail = stderr
-            .lines()
-            .rev()
-            .find(|l| !l.trim().is_empty())
-            .unwrap_or("unknown uv error");
+        let detail = extract_concise_stderr(&stderr);
         return Err(format!("uv venv provisioning failed: {detail}"));
     }
     Ok(())
@@ -211,6 +321,7 @@ pub fn uv_pip_install(
     error_prefix: &str,
 ) -> Result<(), String> {
     let mut cmd = Command::new(uv_bin);
+    sanitize_child_env(&mut cmd);
     cmd.args(["pip", "install", "--python", &venv_python.to_string_lossy()])
         .args(extra_args)
         .current_dir(cwd)
@@ -223,11 +334,7 @@ pub fn uv_pip_install(
         .map_err(|e| format!("{error_prefix}: {e}"))?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
-        let detail = stderr
-            .lines()
-            .rev()
-            .find(|l| !l.trim().is_empty())
-            .unwrap_or("unknown error");
+        let detail = extract_concise_stderr(&stderr);
         return Err(format!("{error_prefix}: {detail}"));
     }
     Ok(())
@@ -235,6 +342,7 @@ pub fn uv_pip_install(
 
 fn probe_uv(bin: &Path, path_env: &str) -> bool {
     let mut cmd = Command::new(bin);
+    sanitize_child_env(&mut cmd);
     cmd.arg("--version")
         .env("PATH", path_env)
         .stdout(Stdio::null())
@@ -383,5 +491,40 @@ mod tests {
         assert!(err.contains("Rejected unsafe zip entry"));
 
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn strips_appimage_mount_paths_from_ld_library_path() {
+        let appdir = "/tmp/.mount_GuitarABC123";
+        assert_eq!(
+            strip_appdir_from_path_list(
+                "/tmp/.mount_GuitarABC123/usr/lib:/tmp/.mount_GuitarABC123/usr/lib/x86_64-linux-gnu",
+                appdir
+            ),
+            None
+        );
+        assert_eq!(
+            strip_appdir_from_path_list(
+                "/tmp/.mount_GuitarABC123/usr/lib:/usr/local/cuda/lib64:/opt/custom/lib",
+                appdir
+            )
+            .as_deref(),
+            Some("/usr/local/cuda/lib64:/opt/custom/lib")
+        );
+    }
+
+    #[test]
+    fn extracts_root_cause_stderr_over_trailing_uv_hint() {
+        let sample = "\
+  × Failed to build `julius==0.2.7`
+  ├─▶ The build backend returned an error
+  ╰─▶ Call to `setuptools.build_meta:__legacy__.build_wheel` failed (exit status: 1)
+      Fatal Python error: init_fs_encoding: failed to get the Python codec
+      ModuleNotFoundError: No module named 'encodings'
+  hint: This usually indicates a problem with the package or the build environment.
+  or `uv pip install encodings` into the environment and re-run with `--no-build-isolation`.";
+        let summary = extract_concise_stderr(sample);
+        assert!(summary.contains("ModuleNotFoundError: No module named 'encodings'"));
+        assert!(!summary.contains("uv pip install encodings"));
     }
 }
