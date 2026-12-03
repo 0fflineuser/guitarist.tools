@@ -34,6 +34,7 @@ import { fileURLToPath } from 'node:url';
 const ROOT_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const REQUIREMENTS_FILE = resolve(ROOT_DIR, 'src-tauri/tracks-engine/requirements.txt');
 const MANAGED_PYTHON_VERSION = '3.12';
+const MAX_RELEASE_ASSET_BYTES = 2 * 1024 * 1024 * 1024;
 const SMOKE_IMPORTS =
   'import fastapi, uvicorn, multipart, audio_separator, demucs, beat_this, soundfile, scipy, librosa, onnxruntime; print("Relocated runtime pack smoke test passed!")';
 
@@ -185,6 +186,14 @@ function main() {
   rmSync(archivePath, { force: true });
   run('tar', ['-czf', archivePath, '-C', stageDir, '.']);
   rmSync(stageDir, { recursive: true, force: true });
+
+  const archiveBytes = statSync(archivePath).size;
+  if (archiveBytes > MAX_RELEASE_ASSET_BYTES) {
+    throw new Error(
+      `Runtime pack ${packName} is ${(archiveBytes / (1024 ** 3)).toFixed(2)} GiB, over GitHub's 2 GiB release-asset limit. ` +
+        'Reduce dependencies or split the pack per accelerator backend before publishing.',
+    );
+  }
 
   // 5. True post-relocation smoke test in an unrelated temp directory
   const smokeExpr = smokeOnly
