@@ -201,6 +201,29 @@ pub fn create_managed_venv(
     Ok(())
 }
 
+/// Returns the user-selected PyTorch backend, if any. An explicit choice always
+/// wins over automatic detection.
+fn explicit_torch_backend() -> Option<String> {
+    pick_torch_backend(std::env::var("UV_TORCH_BACKEND").ok())
+}
+
+fn pick_torch_backend(uv: Option<String>) -> Option<String> {
+    uv.map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+}
+
+/// True when the user explicitly selected the CPU PyTorch backend. Linux uses
+/// this to opt into the CPU-only pre-built runtime pack.
+pub fn explicit_cpu_backend() -> bool {
+    is_cpu_backend(std::env::var("UV_TORCH_BACKEND").ok().as_deref())
+}
+
+fn is_cpu_backend(value: Option<&str>) -> bool {
+    value
+        .map(str::trim)
+        .is_some_and(|value| value.eq_ignore_ascii_case("cpu"))
+}
+
 /// Installs packages or a requirements file into `venv_python` using `uv pip install`.
 pub fn uv_pip_install(
     uv_bin: &Path,
@@ -217,6 +240,17 @@ pub fn uv_pip_install(
         .current_dir(cwd)
         .env("PATH", path_env)
         .env("UV_PYTHON_INSTALL_DIR", managed_python_dir(storage));
+
+    // `auto` asks uv to query the installed GPU driver and fall back to CPU
+    // when no compatible accelerator is present. macOS keeps its default PyPI
+    // wheel unless the user explicitly selects a backend.
+    let explicit_backend = explicit_torch_backend();
+    if explicit_backend.is_some() || cfg!(any(target_os = "linux", target_os = "windows")) {
+        cmd.env(
+            "UV_TORCH_BACKEND",
+            explicit_backend.as_deref().unwrap_or("auto"),
+        );
+    }
     apply_no_window(&mut cmd);
 
     let output = cmd
@@ -330,6 +364,24 @@ fn apply_no_window(cmd: &mut Command) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn trims_and_ignores_blank_torch_backend() {
+        assert_eq!(
+            pick_torch_backend(Some(" cpu ".into())),
+            Some("cpu".to_string())
+        );
+        assert_eq!(pick_torch_backend(Some("  ".into())), None);
+        assert_eq!(pick_torch_backend(None), None);
+    }
+
+    #[test]
+    fn detects_explicit_cpu_backend() {
+        assert!(is_cpu_backend(Some(" CPU ")));
+        assert!(!is_cpu_backend(Some("cu130")));
+        assert!(!is_cpu_backend(Some("  ")));
+        assert!(!is_cpu_backend(None));
+    }
 
     #[test]
     fn resolves_uv_assets_for_all_desktop_platforms() {
