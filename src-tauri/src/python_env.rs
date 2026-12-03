@@ -7,7 +7,7 @@
 //! AppImage, and native tools such as ffmpeg would load incompatible copies of
 //! system libraries.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// Removes launcher environment variables that would poison app-managed runtimes.
@@ -37,6 +37,43 @@ pub fn python_command(bin: &Path) -> Command {
     let mut cmd = Command::new(bin);
     sanitize(&mut cmd);
     cmd
+}
+
+/// Finds the certifi CA bundle inside an app-managed Python environment.
+///
+/// AppImage runtimes cannot always resolve the host's OpenSSL CA paths, which
+/// breaks `urllib`/`torch.hub` downloads used by the Beat This model. Pointing
+/// Python's TLS environment at the venv's certifi bundle keeps model downloads
+/// working without changing the host system.
+pub fn ca_bundle_for_python(python: &Path) -> Option<PathBuf> {
+    let environment_root = python.parent()?.parent()?;
+    let mut site_packages_dirs: Vec<PathBuf> = Vec::new();
+
+    // Windows virtualenvs keep packages under Lib\site-packages.
+    site_packages_dirs.push(environment_root.join("Lib").join("site-packages"));
+
+    // Unix virtualenvs use lib[64]/python3.X/site-packages.
+    for library_dir_name in ["lib", "lib64"] {
+        let library_dir = environment_root.join(library_dir_name);
+        let Ok(entries) = std::fs::read_dir(&library_dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let is_python_dir = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with("python3"));
+            if is_python_dir {
+                site_packages_dirs.push(path.join("site-packages"));
+            }
+        }
+    }
+
+    site_packages_dirs
+        .into_iter()
+        .map(|site_packages| site_packages.join("certifi").join("cacert.pem"))
+        .find(|bundle| bundle.is_file())
 }
 
 /// Drops `LD_LIBRARY_PATH` entries that live under the AppImage mount.
@@ -73,6 +110,46 @@ mod tests {
 
         assert!(removed.iter().any(|key| key == "PYTHONHOME"));
         assert!(removed.iter().any(|key| key == "PYTHONPATH"));
+    }
+
+    #[test]
+    fn finds_certifi_bundle_in_virtualenv() {
+        let root = std::env::temp_dir().join(format!(
+            "guitarist-ca-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let site_packages = root.join("lib").join("python3.12").join("site-packages");
+        let certifi_dir = site_packages.join("certifi");
+        std::fs::create_dir_all(&certifi_dir).unwrap();
+        let bundle = certifi_dir.join("cacert.pem");
+        std::fs::write(&bundle, "test bundle").unwrap();
+
+        let found = ca_bundle_for_python(&root.join("bin").join("python"));
+        assert_eq!(found, Some(bundle));
+
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn returns_none_when_virtualenv_has_no_certifi() {
+        let root = std::env::temp_dir().join(format!(
+            "guitarist-ca-empty-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(root.join("bin")).unwrap();
+        std::fs::create_dir_all(root.join("lib").join("python3.12").join("site-packages")).unwrap();
+
+        assert_eq!(ca_bundle_for_python(&root.join("bin").join("python")), None);
+
+        std::fs::remove_dir_all(&root).ok();
     }
 
     #[cfg(target_os = "linux")]
