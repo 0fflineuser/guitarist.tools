@@ -2,6 +2,7 @@ import { useState, type ReactNode } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { getRuntimeCapabilities } from '../audio/runtimeCapabilities';
 import { BendingDrill } from '../components/bending/BendingDrill';
+import { OpenChordProgressionsDrill } from '../components/chords/OpenChordProgressionsDrill';
 import { CagedStepper, type CagedDrillMode } from '../components/fretboard/CagedStepper';
 import { LegatoDrill } from '../components/legato/LegatoDrill';
 import { MetronomeDeck } from '../components/metronome/MetronomeDeck';
@@ -121,6 +122,7 @@ export default function ExercisesPage() {
         <RhythmSyncMonitor initialPatternId={initialPattern} />
       ),
     'call-response': () => <CallResponseDrill />,
+    'open-chords': () => <OpenChordProgressionsDrill />,
     bending: () => <BendingDrill />,
     legato: () => <LegatoDrill />,
     'caged-shapes': () => <CagedExercisePanel drillMode="shapes" />,

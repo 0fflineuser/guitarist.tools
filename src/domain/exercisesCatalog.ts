@@ -3,6 +3,7 @@ import type { RhythmPatternId } from './rhythm';
 export type ExerciseTabId =
   | 'gallop-sync'
   | 'call-response'
+  | 'open-chords'
   | 'bending'
   | 'legato'
   | 'caged-shapes'
@@ -32,6 +33,12 @@ export const INTERACTIVE_EXERCISES: readonly InteractiveExerciseSpec[] = [
     label: 'Call & Response',
     icon: 'hearing',
     description: 'Listen to a 1–2 bar rhythmic guitar motif and echo it back with millisecond timing grading.',
+  },
+  {
+    id: 'open-chords',
+    label: 'Open Chords',
+    icon: 'music_note',
+    description: 'Minimalistic open-chord progressions in beat with a metronome, live fretboard feedback, and auto-speed ramp.',
   },
   {
     id: 'bending',
@@ -66,6 +73,9 @@ const EXERCISE_TAB_ALIASES: Readonly<Record<string, ExerciseTabId>> = {
   'call-response': 'call-response',
   'call-and-response': 'call-response',
   call: 'call-response',
+  'open-chords': 'open-chords',
+  chords: 'open-chords',
+  'chord-progressions': 'open-chords',
   bending: 'bending',
   bend: 'bending',
   legato: 'legato',

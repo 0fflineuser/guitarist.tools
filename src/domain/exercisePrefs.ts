@@ -7,6 +7,10 @@ import type {
 } from './bending';
 import { LEGATO_DRILLS, type LegatoDrillId } from './legato';
 import { SCALE_DEFINITIONS } from './music';
+import {
+  DEFAULT_OPEN_CHORD_PROGRESSION_ID,
+  OPEN_CHORD_PROGRESSIONS,
+} from './openChords';
 import { RHYTHM_PATTERNS, type RhythmPatternId } from './rhythm';
 import type { CagedShape, ScaleType, Subdivision } from './types';
 
@@ -72,8 +76,19 @@ export interface TabPlayerPreferences {
   readonly loopEnabled: boolean;
 }
 
+export interface OpenChordsExercisePrefs {
+  readonly progressionId: string;
+  readonly bpm: number;
+  readonly beatsPerChord: 1 | 2 | 4;
+  readonly autoRampEnabled: boolean;
+  readonly rampTargetBpm: number;
+  readonly rampStepBpm: number;
+  readonly rampPassesPerStep: number;
+}
+
 export interface ExercisePreferences {
   readonly gallop: GallopExercisePrefs;
+  readonly openChords: OpenChordsExercisePrefs;
   readonly bending: BendingExercisePrefs;
   readonly legato: LegatoExercisePrefs;
   readonly caged: CagedExercisePrefs;
@@ -90,6 +105,15 @@ export const DEFAULT_EXERCISE_PREFS: ExercisePreferences = {
     threshold: 0.015,
     fineTrimMs: 0,
     bufferFrames: 64,
+  },
+  openChords: {
+    progressionId: DEFAULT_OPEN_CHORD_PROGRESSION_ID,
+    bpm: 72,
+    beatsPerChord: 4,
+    autoRampEnabled: false,
+    rampTargetBpm: 120,
+    rampStepBpm: 5,
+    rampPassesPerStep: 2,
   },
   bending: {
     mode: 'regular',
@@ -145,6 +169,9 @@ const VALID_CLICK_SUBDIVISIONS: ReadonlySet<string> = new Set<ClickSubdivision>(
   '1/16',
 ]);
 const VALID_PATTERN_IDS: ReadonlySet<string> = new Set(RHYTHM_PATTERNS.map((p) => p.id));
+const VALID_OPEN_CHORD_PROG_IDS: ReadonlySet<string> = new Set(
+  OPEN_CHORD_PROGRESSIONS.map((p) => p.id),
+);
 const VALID_LEGATO_IDS: ReadonlySet<string> = new Set(LEGATO_DRILLS.map((d) => d.id));
 const VALID_SCALE_TYPES: ReadonlySet<string> = new Set(Object.keys(SCALE_DEFINITIONS));
 const VALID_CAGED_SCOPES: ReadonlySet<string> = new Set(['ALL', 'C', 'A', 'G', 'E', 'D']);
@@ -180,6 +207,8 @@ export function normalizeExercisePreferences(raw: unknown): ExercisePreferences 
   const src = raw && typeof raw === 'object' ? (raw as Partial<ExercisePreferences>) : {};
   const g: Partial<GallopExercisePrefs> =
     src.gallop && typeof src.gallop === 'object' ? src.gallop : {};
+  const oc: Partial<OpenChordsExercisePrefs> =
+    src.openChords && typeof src.openChords === 'object' ? src.openChords : {};
   const b: Partial<BendingExercisePrefs> =
     src.bending && typeof src.bending === 'object' ? src.bending : {};
   const l: Partial<LegatoExercisePrefs> =
@@ -208,6 +237,35 @@ export function normalizeExercisePreferences(raw: unknown): ExercisePreferences 
       bufferFrames: [32, 64, 128, 256, 512].includes(Number(g.bufferFrames))
         ? Number(g.bufferFrames)
         : DEFAULT_EXERCISE_PREFS.gallop.bufferFrames,
+    },
+    openChords: {
+      progressionId:
+        typeof oc.progressionId === 'string' && VALID_OPEN_CHORD_PROG_IDS.has(oc.progressionId)
+          ? oc.progressionId
+          : DEFAULT_EXERCISE_PREFS.openChords.progressionId,
+      bpm: Math.round(clampFinite(oc.bpm, 40, 200, DEFAULT_EXERCISE_PREFS.openChords.bpm)),
+      beatsPerChord:
+        oc.beatsPerChord === 1 || oc.beatsPerChord === 2 || oc.beatsPerChord === 4
+          ? oc.beatsPerChord
+          : DEFAULT_EXERCISE_PREFS.openChords.beatsPerChord,
+      autoRampEnabled:
+        typeof oc.autoRampEnabled === 'boolean'
+          ? oc.autoRampEnabled
+          : DEFAULT_EXERCISE_PREFS.openChords.autoRampEnabled,
+      rampTargetBpm: Math.round(
+        clampFinite(oc.rampTargetBpm, 40, 240, DEFAULT_EXERCISE_PREFS.openChords.rampTargetBpm),
+      ),
+      rampStepBpm: Math.round(
+        clampFinite(oc.rampStepBpm, 1, 30, DEFAULT_EXERCISE_PREFS.openChords.rampStepBpm),
+      ),
+      rampPassesPerStep: Math.round(
+        clampFinite(
+          oc.rampPassesPerStep,
+          1,
+          32,
+          DEFAULT_EXERCISE_PREFS.openChords.rampPassesPerStep,
+        ),
+      ),
     },
     bending: {
       mode: b.mode === 'unison' ? 'unison' : b.mode === 'curve' ? 'curve' : 'regular',

@@ -7,12 +7,13 @@ import {
 } from './exercisesCatalog';
 
 describe('exercisesCatalog', () => {
-  it('should expose all six standalone interactive exercises with unique ids', () => {
+  it('should expose all seven standalone interactive exercises with unique ids', () => {
     const ids = INTERACTIVE_EXERCISES.map((ex) => ex.id);
 
     expect(ids).toEqual([
       'gallop-sync',
       'call-response',
+      'open-chords',
       'bending',
       'legato',
       'caged-shapes',
@@ -25,6 +26,8 @@ describe('exercisesCatalog', () => {
     expect(parseExerciseTabParam('gallop-sync')).toBe('gallop-sync');
     expect(parseExerciseTabParam('call-response')).toBe('call-response');
     expect(parseExerciseTabParam('call-and-response')).toBe('call-response');
+    expect(parseExerciseTabParam('open-chords')).toBe('open-chords');
+    expect(parseExerciseTabParam('chords')).toBe('open-chords');
     expect(parseExerciseTabParam('bending')).toBe('bending');
     expect(parseExerciseTabParam('legato')).toBe('legato');
     expect(parseExerciseTabParam('caged-shapes')).toBe('caged-shapes');

@@ -1,0 +1,664 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { getSharedAudioContext } from '../../audio/audioContext';
+import { triggerMetronomeClick } from '../../audio/clickSynth';
+import { getRuntimeCapabilities } from '../../audio/runtimeCapabilities';
+import { NOTES } from '../../domain/music';
+import {
+  advanceOpenChordCycle,
+  evaluateOpenChordAudioFrame,
+  evaluatePlayedMidiAgainstOpenChord,
+  findOpenPositionForMidi,
+  getChordStringTargets,
+  getOpenChordProgression,
+  OPEN_CHORD_PROGRESSIONS,
+  OPEN_CHORDS,
+  type OpenChordId,
+} from '../../domain/openChords';
+import {
+  advanceSpeedRampOnPass,
+  createDefaultBpmRampConfig,
+  createInitialSpeedRampState,
+  GALLOP_BPM_RAMP_BOUNDS,
+  type SpeedRampConfig,
+  type SpeedRampState,
+} from '../../domain/speedRamp';
+import { primeLivePitchAudioContext, useLivePitch } from '../../state/useLivePitch';
+import { usePractice } from '../../state/store';
+import { Button } from '../ui/Primitives';
+import { SpeedRampControl } from '../ui/SpeedRampControl';
+import { OpenChordFretboard, type PlayedWrongNote } from './OpenChordFretboard';
+import styles from './OpenChordProgressionsDrill.module.css';
+
+const BEATS_PER_CHORD_OPTIONS = [1, 2, 4] as const;
+const MIN_BPM = 40;
+const MAX_BPM = 200;
+const LOOKAHEAD_SEC = 0.1;
+const SCHEDULER_INTERVAL_MS = 25;
+
+/**
+ * Minimalistic Open Chord Progressions trainer:
+ * - 16 most popular open-chord progressions ordered by popularity (~95% of open-chord repertoire)
+ * - Live open-position fretboard with real-time polyphonic + pitch green/red feedback
+ * - Metronome beat loop that advances cleanly on beat when each chord is played right
+ * - Toggleable Auto-Speed Ramp that increments BPM after each completed cycle
+ */
+export function OpenChordProgressionsDrill() {
+  const { data, updateExercisePrefs } = usePractice();
+  const saved = data.exercisePrefs.openChords;
+  const tuning = data.guitarTuning;
+  const { inputShortLabel } = getRuntimeCapabilities();
+
+  const [progressionId, setProgressionId] = useState<string>(saved.progressionId);
+  const [bpm, setBpm] = useState<number>(saved.bpm);
+  const [beatsPerChord, setBeatsPerChord] = useState<1 | 2 | 4>(saved.beatsPerChord);
+  const [isRunning, setIsRunning] = useState<boolean>(false);
+
+  const [chordIndex, setChordIndex] = useState<number>(0);
+  const [activeBeat, setActiveBeat] = useState<number>(0); // 1..beatsPerChord while running, 0 when stopped
+  const [chordStatus, setChordStatus] = useState<'idle' | 'correct' | 'wrong'>('idle');
+  const [matchedStrings, setMatchedStrings] = useState<ReadonlySet<number>>(() => new Set());
+  const [wrongNotes, setWrongNotes] = useState<readonly PlayedWrongNote[]>([]);
+  const [completedCycles, setCompletedCycles] = useState<number>(0);
+  const [detectedNoteLabel, setDetectedNoteLabel] = useState<string | null>(null);
+
+  const [speedRampConfig, setSpeedRampConfig] = useState<SpeedRampConfig>(() => {
+    const base = createDefaultBpmRampConfig(saved.bpm, GALLOP_BPM_RAMP_BOUNDS);
+    return {
+      ...base,
+      enabled: saved.autoRampEnabled,
+      startValue: saved.bpm,
+      targetValue: Math.max(saved.bpm + 20, saved.rampTargetBpm),
+      stepValue: saved.rampStepBpm,
+      passesPerStep: saved.rampPassesPerStep,
+    };
+  });
+  const [speedRampState, setSpeedRampState] = useState<SpeedRampState>(() =>
+    createInitialSpeedRampState(speedRampConfig, GALLOP_BPM_RAMP_BOUNDS),
+  );
+
+  const progression = useMemo(() => getOpenChordProgression(progressionId), [progressionId]);
+  const currentChordId: OpenChordId = progression.chords[chordIndex] ?? progression.chords[0]!;
+  const nextChordId: OpenChordId =
+    progression.chords[(chordIndex + 1) % progression.chords.length] ?? currentChordId;
+
+  // Refs for jitter-free Web Audio scheduler + real-time audio callbacks
+  const bpmRef = useRef(bpm);
+  const beatsPerChordRef = useRef(beatsPerChord);
+  const soundRef = useRef(data.metronomeSound);
+  const progressionRef = useRef(progression);
+  const chordIndexRef = useRef(chordIndex);
+  const chordMatchedRef = useRef(false);
+  const chordWrongSeenRef = useRef(false);
+  const tuningRef = useRef(tuning);
+  const speedRampConfigRef = useRef(speedRampConfig);
+  const speedRampStateRef = useRef(speedRampState);
+  const hasAudioFramesRef = useRef(false);
+  const lastAudioEvalMsRef = useRef(0);
+  const desktopPitchHitsRef = useRef<Set<number>>(new Set());
+  const desktopGoodStreakRef = useRef(0);
+  const lastWrongClearAtRef = useRef(0);
+
+  const schedulerTimerRef = useRef<number | null>(null);
+  const uiTimersRef = useRef<Set<number>>(new Set());
+  const nextBeatTimeRef = useRef(0);
+  const scheduledBeatRef = useRef(0); // 0..beatsPerChord-1
+
+  useEffect(() => {
+    bpmRef.current = bpm;
+    beatsPerChordRef.current = beatsPerChord;
+    soundRef.current = data.metronomeSound;
+    progressionRef.current = progression;
+    chordIndexRef.current = chordIndex;
+    tuningRef.current = tuning;
+    speedRampConfigRef.current = speedRampConfig;
+    speedRampStateRef.current = speedRampState;
+  });
+
+  const resetChordAttempt = useCallback(() => {
+    chordMatchedRef.current = false;
+    chordWrongSeenRef.current = false;
+    desktopPitchHitsRef.current.clear();
+    desktopGoodStreakRef.current = 0;
+    setChordStatus('idle');
+    setMatchedStrings(new Set());
+    setWrongNotes([]);
+  }, []);
+
+  const updateBpm = useCallback(
+    (nextRaw: number) => {
+      const clamped = Math.max(MIN_BPM, Math.min(MAX_BPM, Math.round(nextRaw)));
+      setBpm(clamped);
+      bpmRef.current = clamped;
+      updateExercisePrefs('openChords', { bpm: clamped });
+      setSpeedRampState((prev) => {
+        const nextState: SpeedRampState = {
+          ...prev,
+          currentValue: clamped,
+          reachedTarget: clamped >= speedRampConfigRef.current.targetValue,
+        };
+        speedRampStateRef.current = nextState;
+        return nextState;
+      });
+    },
+    [updateExercisePrefs],
+  );
+
+  const handleChangeSpeedRamp = useCallback(
+    (next: SpeedRampConfig) => {
+      const wasEnabled = speedRampConfigRef.current.enabled;
+      const startChanged = next.startValue !== speedRampConfigRef.current.startValue;
+      setSpeedRampConfig(next);
+      speedRampConfigRef.current = next;
+      updateExercisePrefs('openChords', {
+        autoRampEnabled: next.enabled,
+        rampTargetBpm: next.targetValue,
+        rampStepBpm: next.stepValue,
+        rampPassesPerStep: next.passesPerStep,
+      });
+      if (next.enabled && (!wasEnabled || startChanged)) {
+        const fresh = createInitialSpeedRampState(next, GALLOP_BPM_RAMP_BOUNDS);
+        setSpeedRampState(fresh);
+        speedRampStateRef.current = fresh;
+        updateBpm(next.startValue);
+      }
+    },
+    [updateBpm, updateExercisePrefs],
+  );
+
+  const handleToggleAutoRamp = useCallback(() => {
+    const cur = speedRampConfigRef.current;
+    handleChangeSpeedRamp({
+      ...cur,
+      enabled: !cur.enabled,
+      startValue: bpmRef.current,
+      targetValue: Math.max(bpmRef.current + 15, cur.targetValue),
+    });
+  }, [handleChangeSpeedRamp]);
+
+  const handleResetRamp = useCallback(() => {
+    const fresh = createInitialSpeedRampState(speedRampConfigRef.current, GALLOP_BPM_RAMP_BOUNDS);
+    setSpeedRampState(fresh);
+    speedRampStateRef.current = fresh;
+    updateBpm(speedRampConfigRef.current.startValue);
+  }, [updateBpm]);
+
+  const clearMetronomeTimers = useCallback(() => {
+    if (schedulerTimerRef.current !== null) {
+      window.clearTimeout(schedulerTimerRef.current);
+      schedulerTimerRef.current = null;
+    }
+    uiTimersRef.current.forEach((id) => window.clearTimeout(id));
+    uiTimersRef.current.clear();
+  }, []);
+
+  const handleStop = useCallback(() => {
+    clearMetronomeTimers();
+    setActiveBeat(0);
+    setIsRunning(false);
+    resetChordAttempt();
+  }, [clearMetronomeTimers, resetChordAttempt]);
+
+  const handleBeatBoundary = useCallback(
+    (beatInChord: number) => {
+      setActiveBeat(beatInChord);
+      // On beat 1 of a new chord bar, advance ONLY if the player nailed the current chord!
+      if (beatInChord === 1) {
+        if (chordMatchedRef.current) {
+          const prog = progressionRef.current;
+          const { nextIndex, completedCycle } = advanceOpenChordCycle(
+            chordIndexRef.current,
+            prog.chords.length,
+          );
+          chordIndexRef.current = nextIndex;
+          setChordIndex(nextIndex);
+          resetChordAttempt();
+
+          if (completedCycle) {
+            setCompletedCycles((c) => c + 1);
+            if (speedRampConfigRef.current.enabled) {
+              const rampRes = advanceSpeedRampOnPass(
+                speedRampConfigRef.current,
+                speedRampStateRef.current,
+                GALLOP_BPM_RAMP_BOUNDS,
+                100,
+              );
+              speedRampStateRef.current = rampRes.state;
+              setSpeedRampState(rampRes.state);
+              if (rampRes.stepped) {
+                updateBpm(rampRes.nextValue);
+              }
+            }
+          }
+        } else if (chordWrongSeenRef.current) {
+          // Keep red feedback visible until corrected, then reset wrong flag for next attempt
+          chordWrongSeenRef.current = false;
+        }
+      }
+    },
+    [resetChordAttempt, updateBpm],
+  );
+
+  // Lookahead Web Audio metronome scheduler synced to current BPM & beats-per-chord
+  useEffect(() => {
+    if (!isRunning) {
+      clearMetronomeTimers();
+      return;
+    }
+
+    let cancelled = false;
+    const ctx = getSharedAudioContext();
+    if (ctx.state === 'suspended') {
+      void ctx.resume().catch(() => {});
+    }
+
+    scheduledBeatRef.current = 0;
+    nextBeatTimeRef.current = ctx.currentTime + 0.06;
+
+    const tick = () => {
+      if (cancelled) return;
+      while (nextBeatTimeRef.current < ctx.currentTime + LOOKAHEAD_SEC) {
+        const beatTime = nextBeatTimeRef.current;
+        const totalBeats = beatsPerChordRef.current;
+        const beatNum = (scheduledBeatRef.current % totalBeats) + 1;
+        const isAccent = beatNum === 1;
+
+        triggerMetronomeClick(
+          ctx,
+          ctx.destination,
+          beatTime,
+          isAccent ? 0.62 : 0.4,
+          soundRef.current,
+          isAccent,
+          true,
+        );
+
+        const delayMs = Math.max(0, (beatTime - ctx.currentTime) * 1000);
+        const timerId = window.setTimeout(() => {
+          uiTimersRef.current.delete(timerId);
+          if (!cancelled) {
+            handleBeatBoundary(beatNum);
+          }
+        }, delayMs);
+        uiTimersRef.current.add(timerId);
+
+        const beatDurationSec = 60 / Math.max(MIN_BPM, bpmRef.current);
+        nextBeatTimeRef.current += beatDurationSec;
+        scheduledBeatRef.current = (scheduledBeatRef.current + 1) % totalBeats;
+      }
+      schedulerTimerRef.current = window.setTimeout(tick, SCHEDULER_INTERVAL_MS);
+    };
+
+    tick();
+
+    return () => {
+      cancelled = true;
+      clearMetronomeTimers();
+    };
+  }, [clearMetronomeTimers, handleBeatBoundary, isRunning]);
+
+  // Live guitar input: polyphonic FFT harmonic-comb on Web + low-latency pitch matcher on Desktop
+  const pitch = useLivePitch(isRunning, {
+    onAudioFrame: (samples, sampleRate, nowMs) => {
+      hasAudioFramesRef.current = true;
+      if (nowMs - lastAudioEvalMsRef.current < 55) return;
+      lastAudioEvalMsRef.current = nowMs;
+      if (chordMatchedRef.current) return;
+
+      const activeId = progressionRef.current.chords[chordIndexRef.current];
+      if (!activeId) return;
+      const result = evaluateOpenChordAudioFrame(samples, sampleRate, activeId, tuningRef.current);
+
+      if (result.status === 'idle') {
+        if (nowMs - lastWrongClearAtRef.current > 450 && chordWrongSeenRef.current) {
+          setWrongNotes([]);
+        }
+        return;
+      }
+
+      if (result.status === 'correct') {
+        chordMatchedRef.current = true;
+        chordWrongSeenRef.current = false;
+        const allStrings = new Set(getChordStringTargets(activeId, tuningRef.current).map((t) => t.stringIndex));
+        setMatchedStrings(allStrings);
+        setWrongNotes([]);
+        setChordStatus('correct');
+        return;
+      }
+
+      chordWrongSeenRef.current = true;
+      lastWrongClearAtRef.current = nowMs;
+      setMatchedStrings(new Set(result.matchedStrings));
+      const mappedWrong: PlayedWrongNote[] = [];
+      for (const pc of result.wrongPitchClasses.slice(0, 2)) {
+        // Place wrong pitch class at its lowest open-position fret (MIDI 40..64)
+        for (let midi = 40; midi <= 64; midi += 1) {
+          if (((midi % 12) + 12) % 12 !== pc) continue;
+          const pos = findOpenPositionForMidi(midi, tuningRef.current);
+          if (pos) {
+            mappedWrong.push({ ...pos, noteName: NOTES[pc] ?? '' });
+            break;
+          }
+        }
+      }
+      setWrongNotes(mappedWrong);
+      setChordStatus('wrong');
+    },
+    onPitchSample: (midiNote, nowMs) => {
+      const pc = ((Math.round(midiNote) % 12) + 12) % 12;
+      setDetectedNoteLabel(NOTES[pc] ?? null);
+      if (chordMatchedRef.current) return;
+
+      const activeId = progressionRef.current.chords[chordIndexRef.current];
+      if (!activeId) return;
+      const evalRes = evaluatePlayedMidiAgainstOpenChord(midiNote, activeId, tuningRef.current);
+
+      // On Desktop native audio (where raw PCM frames are not streamed over IPC),
+      // use live pitch samples to light strings green/red and confirm the chord cleanly.
+      if (!hasAudioFramesRef.current) {
+        if (evalRes.isChordTone) {
+          desktopGoodStreakRef.current += 1;
+          desktopPitchHitsRef.current.add(evalRes.pitchClass);
+          setMatchedStrings((prev) => {
+            const next = new Set(prev);
+            for (const s of evalRes.matchingStrings) next.add(s);
+            return next;
+          });
+          setWrongNotes([]);
+
+          const neededPcs = Math.min(2, OPEN_CHORDS[activeId].pitchClasses.length);
+          if (
+            desktopPitchHitsRef.current.size >= neededPcs ||
+            desktopGoodStreakRef.current >= 4
+          ) {
+            chordMatchedRef.current = true;
+            chordWrongSeenRef.current = false;
+            const allStrings = new Set(
+              getChordStringTargets(activeId, tuningRef.current).map((t) => t.stringIndex),
+            );
+            setMatchedStrings(allStrings);
+            setChordStatus('correct');
+          }
+        } else {
+          desktopGoodStreakRef.current = 0;
+          chordWrongSeenRef.current = true;
+          lastWrongClearAtRef.current = nowMs;
+          setChordStatus('wrong');
+          if (evalRes.openPosition) {
+            setWrongNotes([
+              {
+                ...evalRes.openPosition,
+                noteName: NOTES[evalRes.pitchClass] ?? '',
+              },
+            ]);
+          }
+        }
+      } else if (!evalRes.isChordTone && evalRes.openPosition) {
+        // Complement Web FFT detection with exact live wrong-note position
+        setWrongNotes([
+          {
+            ...evalRes.openPosition,
+            noteName: NOTES[evalRes.pitchClass] ?? '',
+          },
+        ]);
+      }
+    },
+  });
+
+  const handleToggleStart = () => {
+    if (isRunning) {
+      handleStop();
+      return;
+    }
+    primeLivePitchAudioContext();
+    hasAudioFramesRef.current = false;
+    setChordIndex(0);
+    chordIndexRef.current = 0;
+    setCompletedCycles(0);
+    resetChordAttempt();
+    if (speedRampConfig.enabled) {
+      const fresh = createInitialSpeedRampState(speedRampConfig, GALLOP_BPM_RAMP_BOUNDS);
+      setSpeedRampState(fresh);
+      speedRampStateRef.current = fresh;
+      updateBpm(speedRampConfig.startValue);
+    }
+    setIsRunning(true);
+  };
+
+  const handleSelectProgression = (nextId: string) => {
+    setProgressionId(nextId);
+    updateExercisePrefs('openChords', { progressionId: nextId });
+    setChordIndex(0);
+    chordIndexRef.current = 0;
+    setCompletedCycles(0);
+    resetChordAttempt();
+  };
+
+  const handleChangeBeatsPerChord = (nextBeats: 1 | 2 | 4) => {
+    setBeatsPerChord(nextBeats);
+    beatsPerChordRef.current = nextBeats;
+    updateExercisePrefs('openChords', { beatsPerChord: nextBeats });
+  };
+
+  return (
+    <section className={styles.stage} aria-label="Open chord progressions practice">
+      {/* Minimalistic top control bar */}
+      <div className={styles.controlBar}>
+        <label className={styles.progressionPicker}>
+          <span className="sr-only">Chord progression</span>
+          <select
+            value={progressionId}
+            onChange={(e) => handleSelectProgression(e.target.value)}
+            aria-label="Open chord progression ordered by popularity"
+          >
+            {OPEN_CHORD_PROGRESSIONS.map((prog) => (
+              <option key={prog.id} value={prog.id}>
+                {prog.rank}. {prog.chords.join(' – ')} · {prog.roman} ({prog.feel})
+              </option>
+            ))}
+          </select>
+        </label>
+
+        <div className={styles.transportGroup}>
+          <Button
+            variant={isRunning ? 'secondary' : 'primary'}
+            size="sm"
+            icon={isRunning ? 'stop' : 'play_arrow'}
+            onClick={handleToggleStart}
+          >
+            {isRunning ? 'Stop' : 'Start'}
+          </Button>
+
+          <div className={styles.bpmControl} role="group" aria-label="Metronome tempo">
+            <button
+              type="button"
+              className={styles.stepBtn}
+              onClick={() => updateBpm(bpm - 5)}
+              aria-label="Decrease tempo by 5 BPM"
+            >
+              −
+            </button>
+            <span className={`${styles.bpmReadout} mono-tabular`}>{bpm} BPM</span>
+            <button
+              type="button"
+              className={styles.stepBtn}
+              onClick={() => updateBpm(bpm + 5)}
+              aria-label="Increase tempo by 5 BPM"
+            >
+              +
+            </button>
+          </div>
+
+          <div className={styles.beatsGroup} role="group" aria-label="Beats per chord">
+            {BEATS_PER_CHORD_OPTIONS.map((b) => (
+              <button
+                key={b}
+                type="button"
+                className={`${styles.beatPill} mono-tabular`}
+                aria-pressed={beatsPerChord === b}
+                onClick={() => handleChangeBeatsPerChord(b)}
+                title={`${b} ${b === 1 ? 'beat' : 'beats'} per chord`}
+              >
+                {b}b
+              </button>
+            ))}
+          </div>
+
+          <button
+            type="button"
+            className={`${styles.autoRampToggle} ${speedRampConfig.enabled ? styles.autoRampToggleOn : ''}`}
+            aria-pressed={speedRampConfig.enabled}
+            onClick={handleToggleAutoRamp}
+            title="Automatically increase BPM after each completed cycle"
+          >
+            <span className="material-symbols-outlined" aria-hidden="true">
+              trending_up
+            </span>
+            <span>Auto Speed</span>
+          </button>
+
+          <SpeedRampControl
+            config={speedRampConfig}
+            state={speedRampState}
+            bounds={GALLOP_BPM_RAMP_BOUNDS}
+            passNoun="loops"
+            onChangeConfig={handleChangeSpeedRamp}
+            onResetRamp={handleResetRamp}
+          />
+        </div>
+      </div>
+
+      {/* Focused Chord Header right on top of the Fretboard */}
+      <div className={styles.chordHeader}>
+        <div className={styles.chordIdentity}>
+          <span
+            className={[
+              styles.activeChordTitle,
+              chordStatus === 'correct' ? styles.chordTitleCorrect : '',
+              chordStatus === 'wrong' ? styles.chordTitleWrong : '',
+            ]
+              .filter(Boolean)
+              .join(' ')}
+            aria-live="polite"
+          >
+            {OPEN_CHORDS[currentChordId].name}
+          </span>
+          <span className={styles.nextChordHint}>
+            Next: <strong>{OPEN_CHORDS[nextChordId].name}</strong>
+          </span>
+        </div>
+
+        {/* Circular progression cycle strip */}
+        <div className={styles.cycleStrip} role="list" aria-label="Chord progression cycle">
+          {progression.chords.map((cId, idx) => {
+            const isActive = idx === chordIndex;
+            return (
+              <span key={`${cId}-${idx}`} className={styles.cycleEntry} role="listitem">
+                <button
+                  type="button"
+                  className={[
+                    styles.cycleChip,
+                    isActive ? styles.cycleChipActive : '',
+                    isActive && chordStatus === 'correct' ? styles.cycleChipCorrect : '',
+                    isActive && chordStatus === 'wrong' ? styles.cycleChipWrong : '',
+                  ]
+                    .filter(Boolean)
+                    .join(' ')}
+                  onClick={() => {
+                    setChordIndex(idx);
+                    chordIndexRef.current = idx;
+                    resetChordAttempt();
+                  }}
+                >
+                  {OPEN_CHORDS[cId].name}
+                </button>
+                {idx < progression.chords.length - 1 && (
+                  <span className={styles.cycleArrow} aria-hidden="true">
+                    →
+                  </span>
+                )}
+              </span>
+            );
+          })}
+          <span className={styles.cycleLoopIcon} title="Loops continuously" aria-hidden="true">
+            ↻
+          </span>
+        </div>
+
+        {/* Minimal beat pulse + cycle counter */}
+        <div className={styles.beatStrip} aria-hidden="true">
+          <div className={styles.beatDots}>
+            {Array.from({ length: beatsPerChord }, (_, idx) => {
+              const beatNum = idx + 1;
+              const isNow = isRunning && activeBeat === beatNum;
+              return (
+                <span
+                  key={beatNum}
+                  className={[
+                    styles.beatDot,
+                    beatNum === 1 ? styles.beatDotAccent : '',
+                    isNow ? styles.beatDotActive : '',
+                  ]
+                    .filter(Boolean)
+                    .join(' ')}
+                />
+              );
+            })}
+          </div>
+          {completedCycles > 0 && (
+            <span className={`${styles.cycleCount} mono-tabular`}>
+              {completedCycles} {completedCycles === 1 ? 'cycle' : 'cycles'}
+            </span>
+          )}
+        </div>
+      </div>
+
+      {/* Minimalistic Open-Position Fretboard */}
+      <OpenChordFretboard
+        chordId={currentChordId}
+        tuning={tuning}
+        status={chordStatus}
+        matchedStrings={matchedStrings}
+        wrongNotes={wrongNotes}
+      />
+
+      {/* Quiet single-line input footer */}
+      <div className={styles.footerRow}>
+        <span className={styles.inputStatus}>
+          <span
+            className={`${styles.inputDot} ${pitch.isListening ? styles.inputDotLive : ''}`}
+            aria-hidden="true"
+          />
+          {pitch.error ? (
+            <span className={styles.errorText}>{pitch.error}</span>
+          ) : isRunning ? (
+            pitch.isConnecting ? (
+              `Connecting ${inputShortLabel}…`
+            ) : (
+              <>
+                {pitch.driverLabel ?? `Listening (${inputShortLabel})`}
+                {detectedNoteLabel ? ` · Hearing ${detectedNoteLabel}` : ''}
+              </>
+            )
+          ) : (
+            `Press Start to play in beat with the metronome`
+          )}
+        </span>
+
+        {pitch.devices.length > 1 && (
+          <select
+            className={styles.deviceSelect}
+            value={pitch.selectedDeviceId}
+            onChange={(e) => pitch.selectDevice(e.target.value)}
+            aria-label="Audio input device"
+          >
+            {pitch.devices.map((d) => (
+              <option key={d.id} value={d.id}>
+                {d.label}
+              </option>
+            ))}
+          </select>
+        )}
+      </div>
+    </section>
+  );
+}
