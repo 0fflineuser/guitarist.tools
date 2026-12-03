@@ -10,22 +10,31 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+/// Libraries kept in a dedicated directory so app-managed runtimes can fall
+/// back to them without exposing the AppImage's libssl/libstdc++ copies.
+#[cfg(target_os = "linux")]
+const APPIMAGE_RUNTIME_LIBS_SUBDIR: &str = "usr/lib/guitarist-runtime-libs";
+
 /// Removes launcher environment variables that would poison app-managed runtimes.
 pub fn sanitize(cmd: &mut Command) {
     cmd.env_remove("PYTHONHOME").env_remove("PYTHONPATH");
 
     #[cfg(target_os = "linux")]
     if let Some(app_dir) = std::env::var_os("APPDIR") {
-        if let Some(library_path) = std::env::var_os("LD_LIBRARY_PATH") {
-            let app_dir = Path::new(&app_dir);
-            let filtered = filter_appimage_library_path(app_dir, &library_path.to_string_lossy());
-            match filtered {
-                Some(filtered) => {
-                    cmd.env("LD_LIBRARY_PATH", filtered);
-                }
-                None => {
-                    cmd.env_remove("LD_LIBRARY_PATH");
-                }
+        let app_dir = Path::new(&app_dir);
+        let fallback_dir = app_dir.join(APPIMAGE_RUNTIME_LIBS_SUBDIR);
+        let fallback = fallback_dir.is_dir().then_some(fallback_dir.as_path());
+        let library_path = std::env::var_os("LD_LIBRARY_PATH");
+        let library_path = library_path
+            .as_deref()
+            .map(|value| value.to_string_lossy());
+        let filtered = sanitize_library_path(app_dir, library_path.as_deref(), fallback);
+        match filtered {
+            Some(filtered) => {
+                cmd.env("LD_LIBRARY_PATH", filtered);
+            }
+            None => {
+                cmd.env_remove("LD_LIBRARY_PATH");
             }
         }
     }
@@ -76,17 +85,32 @@ pub fn ca_bundle_for_python(python: &Path) -> Option<PathBuf> {
         .find(|bundle| bundle.is_file())
 }
 
-/// Drops `LD_LIBRARY_PATH` entries that live under the AppImage mount.
+/// Drops `LD_LIBRARY_PATH` entries that live under the AppImage mount while
+/// keeping a curated fallback directory for libraries the host may not have.
 ///
 /// Nix and system entries are kept; only the AppImage's bundled copies are
-/// removed. Returns `None` when no usable entries remain.
+/// removed. The fallback directory is appended so host entries stay first.
+/// Returns `None` when no usable entries remain.
 #[cfg(target_os = "linux")]
-fn filter_appimage_library_path(app_dir: &Path, value: &str) -> Option<String> {
-    let kept: Vec<&str> = value
-        .split(':')
-        .filter(|entry| !entry.is_empty())
-        .filter(|entry| !Path::new(entry).starts_with(app_dir))
-        .collect();
+fn sanitize_library_path(
+    app_dir: &Path,
+    value: Option<&str>,
+    fallback_dir: Option<&Path>,
+) -> Option<String> {
+    let mut kept: Vec<String> = value
+        .map(|value| {
+            value
+                .split(':')
+                .filter(|entry| !entry.is_empty())
+                .filter(|entry| !Path::new(entry).starts_with(app_dir))
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+
+    if let Some(fallback_dir) = fallback_dir {
+        kept.push(fallback_dir.to_string_lossy().into_owned());
+    }
 
     if kept.is_empty() {
         None
@@ -156,6 +180,9 @@ mod tests {
     mod appimage_library_path {
         use super::*;
 
+        const APP_DIR: &str = "/tmp/.mount_Guitarist";
+        const FALLBACK: &str = "/tmp/.mount_Guitarist/usr/lib/guitarist-runtime-libs";
+
         #[test]
         fn keeps_system_entries_and_drops_appimage_entries() {
             let app_dir = Path::new("/tmp/.mount_Guitarist/");
@@ -167,35 +194,70 @@ mod tests {
             );
 
             assert_eq!(
-                filter_appimage_library_path(app_dir, value).as_deref(),
+                sanitize_library_path(app_dir, Some(value), None).as_deref(),
                 Some("/nix/store/gcc/lib:/usr/lib")
             );
         }
 
         #[test]
-        fn drops_everything_when_only_appimage_entries_remain() {
-            let app_dir = Path::new("/tmp/.mount_Guitarist");
+        fn appends_the_curated_fallback_after_host_entries() {
+            let app_dir = Path::new(APP_DIR);
+            let value = concat!(
+                "/tmp/.mount_Guitarist/usr/lib:",
+                "/nix/store/gcc/lib:",
+                "/usr/lib"
+            );
+
+            assert_eq!(
+                sanitize_library_path(app_dir, Some(value), Some(Path::new(FALLBACK))).as_deref(),
+                Some("/nix/store/gcc/lib:/usr/lib:/tmp/.mount_Guitarist/usr/lib/guitarist-runtime-libs")
+            );
+        }
+
+        #[test]
+        fn uses_the_fallback_when_only_appimage_entries_remain() {
+            let app_dir = Path::new(APP_DIR);
             let value = "/tmp/.mount_Guitarist/usr/lib:/tmp/.mount_Guitarist/lib";
 
-            assert_eq!(filter_appimage_library_path(app_dir, value), None);
+            assert_eq!(
+                sanitize_library_path(app_dir, Some(value), Some(Path::new(FALLBACK))).as_deref(),
+                Some(FALLBACK)
+            );
+        }
+
+        #[test]
+        fn drops_everything_when_no_fallback_remains() {
+            let app_dir = Path::new(APP_DIR);
+            let value = "/tmp/.mount_Guitarist/usr/lib:/tmp/.mount_Guitarist/lib";
+
+            assert_eq!(sanitize_library_path(app_dir, Some(value), None), None);
         }
 
         #[test]
         fn keeps_entries_that_only_share_a_name_prefix() {
-            let app_dir = Path::new("/tmp/.mount_Guitarist");
+            let app_dir = Path::new(APP_DIR);
             let value = "/tmp/.mount_Guitarist-old/lib:/usr/lib";
 
             assert_eq!(
-                filter_appimage_library_path(app_dir, value).as_deref(),
+                sanitize_library_path(app_dir, Some(value), None).as_deref(),
                 Some("/tmp/.mount_Guitarist-old/lib:/usr/lib")
             );
         }
 
         #[test]
-        fn returns_none_for_empty_path() {
+        fn returns_none_for_empty_path_and_no_fallback() {
             assert_eq!(
-                filter_appimage_library_path(Path::new("/tmp/.mount_Guitarist"), ""),
+                sanitize_library_path(Path::new(APP_DIR), Some(""), None),
                 None
+            );
+        }
+
+        #[test]
+        fn uses_the_fallback_when_the_launcher_path_is_unset() {
+            assert_eq!(
+                sanitize_library_path(Path::new(APP_DIR), None, Some(Path::new(FALLBACK)))
+                    .as_deref(),
+                Some(FALLBACK)
             );
         }
     }
