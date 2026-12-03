@@ -78,7 +78,7 @@ guitarist.tools/
 ### Prerequisites
 - **Node.js 20+** and **npm** (required for all web & desktop work)
 - **Rust stable toolchain** via [rustup](https://rustup.rs) (required for Tauri desktop builds)
-  - **Linux desktop builds** also require Tauri's system libraries (`libwebkit2gtk-4.1-dev`, `libasound2-dev`, `libssl-dev`, `libgtk-3-dev`, `libayatana-appindicator3-dev`, `librsvg2-dev`) and the GStreamer development packages (`libgstreamer1.0-dev`, `libgstreamer-plugins-base1.0-dev`, `libgstreamer-plugins-bad1.0-dev`).
+  - **Linux desktop builds** also require Tauri's system libraries (`libwebkit2gtk-4.1-dev`, `libasound2-dev`, `libssl-dev`, `libgtk-3-dev`, `libayatana-appindicator3-dev`, `librsvg2-dev`) and the GStreamer runtime plugins (`gstreamer1.0-plugins-base`, `gstreamer1.0-plugins-good`, `gstreamer1.0-plugins-bad`, `gstreamer1.0-plugins-ugly`, `gstreamer1.0-libav`) used when bundling the AppImage.
 - **Python 3.12** & **FFmpeg** *(optional — only needed if developing `src-tauri/tracks-engine`)*
 
 ### Running Locally
