@@ -535,6 +535,7 @@ fn find_base_python() -> Option<PathBuf> {
 fn has_ffmpeg_in_path(path_env: &str) -> bool {
     let check = |bin: &str| {
         let mut cmd = Command::new(bin);
+        python_env::sanitize(&mut cmd);
         cmd.arg("-version")
             .env("PATH", path_env)
             .stdout(Stdio::null())
