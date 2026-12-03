@@ -226,7 +226,16 @@ jobs:
       - name: Install Astral uv
         uses: astral-sh/setup-uv@v5
 
-      - name: Build & smoke-test standalone Python/AI runtime pack
+      - name: Build & smoke-test standalone CPU runtime pack (Linux)
+        if: matrix.os == 'linux'
+        env:
+          # The Linux pack is CPU-only so it stays under GitHub's 2 GiB asset limit.
+          # GPU users are provisioned through uv's auto-detected backend instead.
+          UV_TORCH_BACKEND: cpu
+        run: node scripts/build-runtime-pack.mjs --out-dir dist-runtime --os ${{ matrix.os }} --arch ${{ matrix.arch }}
+
+      - name: Build & smoke-test standalone Python/AI runtime pack (macOS, Windows)
+        if: matrix.os != 'linux'
         run: node scripts/build-runtime-pack.mjs --out-dir dist-runtime --os ${{ matrix.os }} --arch ${{ matrix.arch }}
 
       - name: Upload verified runtime pack & SHA-256 manifest to GitHub Release
