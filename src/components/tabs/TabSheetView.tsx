@@ -194,12 +194,34 @@ const TabMeasureView = memo(function TabMeasureView({
     if (spanStart >= 0) spans.push({ start: spanStart, end: spanEnd });
     return spans;
   }, [bar.columns]);
+  const barGeom = useMemo(
+    () =>
+      computeBarColumnGeometry(
+        bar.columns,
+        Math.max(40, barWidthPx - SHEET_STAFF_PADDING_X_PX * 2),
+      ),
+    [bar.columns, barWidthPx],
+  );
   const colGridStyle = useMemo(
     () => ({
-      gridTemplateColumns: computeBarColumnGeometry(bar.columns, Math.max(40, barWidthPx - SHEET_STAFF_PADDING_X_PX * 2))
-        .gridTemplateColumns,
+      gridTemplateColumns: barGeom.gridTemplateColumns,
     }),
-    [bar.columns, barWidthPx],
+    [barGeom.gridTemplateColumns],
+  );
+
+  const resolveStepFromClientX = useCallback(
+    (clientX: number, targetEl: HTMLElement): number => {
+      if (bar.columns.length === 0) return 0;
+      const rect = targetEl.getBoundingClientRect();
+      if (rect.width <= 0) return bar.columns[0]?.stepInBar ?? 0;
+      const ratio = Math.max(0, Math.min(0.9999, (clientX - rect.left) / rect.width));
+      const colIdx =
+        barGeom.normalizedEdges.length > 0
+          ? resolveColumnIndexFromRatio(barGeom.normalizedEdges, ratio)
+          : Math.min(bar.columns.length - 1, Math.floor(ratio * bar.columns.length));
+      return bar.columns[colIdx]?.stepInBar ?? bar.columns[0]?.stepInBar ?? 0;
+    },
+    [bar.columns, barGeom.normalizedEdges],
   );
 
   return (
@@ -213,11 +235,22 @@ const TabMeasureView = memo(function TabMeasureView({
         .filter(Boolean)
         .join(' ')}
     >
-      <div className={styles.measureMetaRow}>
+      <div
+        className={styles.measureMetaRow}
+        onClick={() => onJumpToPos({ bar: bar.index, step: bar.columns[0]?.stepInBar ?? 0 })}
+        title={
+          isPlaying
+            ? `Jump playback to measure ${bar.barNumber ?? bar.index + 1}`
+            : `Move cursor to measure ${bar.barNumber ?? bar.index + 1}`
+        }
+      >
         <button
           type="button"
           className={`${styles.measureNumBtn} mono-tabular`}
-          onClick={() => onJumpToPos({ bar: bar.index, step: 0 })}
+          onClick={(e) => {
+            e.stopPropagation();
+            onJumpToPos({ bar: bar.index, step: bar.columns[0]?.stepInBar ?? 0 });
+          }}
           title={
             isPlaying
               ? `Jump playback to measure ${bar.barNumber ?? bar.index + 1}`
@@ -248,9 +281,14 @@ const TabMeasureView = memo(function TabMeasureView({
       {systemHasArticulations && <div className={styles.measureArtBand} aria-hidden="true" />}
 
       <div
-        className={styles.measureStaff}
+        className={`${styles.measureStaff} ${activeStep >= 0 && bar.columns.length === 0 ? styles.measureStaffActive : ''}`}
         data-measure-bar={bar.index}
         data-measure-steps={bar.columns.length}
+        onClick={(e) => {
+          if (loopEnabled) return;
+          const step = resolveStepFromClientX(e.clientX, e.currentTarget);
+          onJumpToPos({ bar: bar.index, step });
+        }}
       >
         <TabArticulationOverlay
           bar={bar}
@@ -294,8 +332,9 @@ const TabMeasureView = memo(function TabMeasureView({
                   e.preventDefault();
                   onStartNewDrag({ bar: bar.index, step: col.stepInBar }, e.clientX, e.clientY);
                 }}
-                onClick={() => {
+                onClick={(e) => {
                   if (!loopEnabled) {
+                    e.stopPropagation();
                     onJumpToPos({ bar: bar.index, step: col.stepInBar });
                   }
                 }}
@@ -370,7 +409,14 @@ const TabMeasureView = memo(function TabMeasureView({
         ))}
       </div>
 
-      <div className={styles.measureFooter}>
+      <div
+        className={styles.measureFooter}
+        onClick={(e) => {
+          if (loopEnabled) return;
+          const step = resolveStepFromClientX(e.clientX, e.currentTarget);
+          onJumpToPos({ bar: bar.index, step });
+        }}
+      >
         <TabRhythmSvg
           columns={bar.columns}
           stepsPerBar={bar.stepsPerBar}
@@ -649,6 +695,11 @@ export const TabSheetView = memo(function TabSheetView({
     [barToSystemIdx, activeBarIdx],
   );
 
+  const isPlayingRef = useRef(isPlaying);
+  useEffect(() => {
+    isPlayingRef.current = isPlaying;
+  }, [isPlaying]);
+
   // Imperative zero-React-render cursor highlighting when `subscribeCursor` is provided
   useEffect(() => {
     if (!subscribeCursor) return;
@@ -672,10 +723,12 @@ export const TabSheetView = memo(function TabSheetView({
     const scroller = root.closest('[data-tab-scroll-viewport]') as HTMLElement | null;
     let activeLanes: HTMLElement[] = [];
     let activeFrets: HTMLElement[] = [];
+    let activeStaffs: HTMLElement[] = [];
     let lastSysIdx = -1;
 
     const laneActiveClass = styles.colLaneActive ?? '';
     const fretActiveClass = styles.fretActive ?? '';
+    const staffActiveClass = styles.measureStaffActive ?? '';
 
     const clearHighlight = () => {
       if (laneActiveClass) {
@@ -684,8 +737,12 @@ export const TabSheetView = memo(function TabSheetView({
       if (fretActiveClass) {
         for (const el of activeFrets) el.classList.remove(fretActiveClass);
       }
+      if (staffActiveClass) {
+        for (const el of activeStaffs) el.classList.remove(staffActiveClass);
+      }
       activeLanes = [];
       activeFrets = [];
+      activeStaffs = [];
     };
 
     const unsub = subscribeCursor((pos) => {
@@ -701,6 +758,10 @@ export const TabSheetView = memo(function TabSheetView({
         if (lane && laneActiveClass) {
           lane.classList.add(laneActiveClass);
           activeLanes.push(lane);
+        } else if (staffActiveClass) {
+          // Empty/rest bar (or bar without a matching column lane): highlight the measure staff cleanly
+          measureEl.classList.add(staffActiveClass);
+          activeStaffs.push(measureEl);
         }
         if (fretActiveClass) {
           const frets = measureEl.querySelectorAll<HTMLElement>(`[data-fret-step="${pos.step}"]`);
@@ -719,14 +780,20 @@ export const TabSheetView = memo(function TabSheetView({
           const sysEl = systemElByIdx.get(nextSysIdx);
           if (sysEl) {
             if (autoScrollMode === 'container-top' && scroller) {
+              const sysRect = sysEl.getBoundingClientRect();
+              const scrollerRect = scroller.getBoundingClientRect();
+              const isAlreadyVisible =
+                sysRect.top >= scrollerRect.top - 4 && sysRect.bottom <= scrollerRect.bottom + 4;
+              // When paused and clicking a visible bar, keep scroll position steady under the pointer
+              if (!isPlayingRef.current && isAlreadyVisible) {
+                return;
+              }
               const targetTop =
                 sysEl.offsetParent === scroller
                   ? Math.max(0, sysEl.offsetTop - 8)
                   : Math.max(
                       0,
-                      scroller.scrollTop +
-                        (sysEl.getBoundingClientRect().top - scroller.getBoundingClientRect().top) -
-                        8,
+                      scroller.scrollTop + (sysRect.top - scrollerRect.top) - 8,
                     );
               if (Math.abs(scroller.scrollTop - targetTop) >= 4) {
                 scroller.scrollTop = targetTop;

@@ -15,24 +15,27 @@ import json
 from pathlib import Path
 from typing import Any
 
-import librosa
 import numpy as np
 
 from app.engines.tab_extractor.tab_sync_features import (
     HSMM_HOP,
     HSMM_SR,
+    apply_beat_map_overrides,
     extract_multistem_sync_features,
     sanitize_beat_grid,
     split_mix_into_virtual_stems,
 )
-from app.engines.tab_extractor.tab_sync_hsmm import align_bar_locked_hsmm
+from app.engines.tab_extractor.tab_sync_hsmm import (
+    align_bar_locked_hsmm,
+    align_measure_anchored_hsmm,
+)
 
 SYNC_SR = 22050
 SYNC_HOP = 1024  # ~46.4 ms per frame (used by legacy/no-beat fallback DTW)
 SYNC_FPS = SYNC_SR / SYNC_HOP
 BEAT_SNAP_TOLERANCE_SEC = 0.075
 MIN_BAR_DURATION_SEC = 0.08
-CACHE_VERSION = "v3_multistem_hsmm"
+CACHE_VERSION = "v4_measure_locked_hsmm"
 
 
 @dataclass(frozen=True)
@@ -56,6 +59,11 @@ class TabSyncResult:
     bars: tuple[SyncedBarTiming, ...]
     tuning_cents: float = 0.0
     semitone_shift: int = 0
+    beat_grid_scale: float = 1.0
+    alignment_mode: str = "measure_locked"
+    tab_bars_count: int = 0
+    song_measures_count: int = 0
+    alignment_warnings: tuple[str, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -66,6 +74,11 @@ class TabSyncResult:
             "audio_duration_sec": round(self.audio_duration_sec, 4),
             "tuning_cents": round(self.tuning_cents, 1),
             "semitone_shift": int(self.semitone_shift),
+            "beat_grid_scale": float(self.beat_grid_scale),
+            "alignment_mode": self.alignment_mode,
+            "tab_bars_count": int(self.tab_bars_count or len(self.bars)),
+            "song_measures_count": int(self.song_measures_count),
+            "alignment_warnings": list(self.alignment_warnings),
             "bars": [
                 {
                     "bar_index": b.bar_index,
@@ -118,6 +131,8 @@ def extract_audio_sync_features(
     hop_length: int = SYNC_HOP,
 ) -> np.ndarray:
     """Compute (13, T) L2-normalized guitar-range CQT chroma + RMS activity (fallback DTW helper)."""
+    import librosa
+
     if len(mono_audio) < hop_length:
         return np.zeros((13, 1), dtype=np.float32)
 
@@ -224,6 +239,8 @@ def align_features_with_dtw(
     fps: float = SYNC_FPS,
 ) -> tuple[tuple[SyncedBarTiming, ...], float]:
     """Fallback frame-level slope-constrained DTW when no beat grid is available."""
+    import librosa
+
     n_tab, n_audio = tab_features.shape[1], audio_features.shape[1]
     if n_tab == 0 or n_audio == 0 or not bar_spans:
         return (), 0.0
@@ -315,23 +332,113 @@ def align_beat_synchronous_dtw(
     return _finalize_monotonic_timings(pairs, audio_duration_sec), conf
 
 
-def _load_beat_map_beats(track_dir: Path) -> list[dict[str, Any]]:
+def expand_tab_playback_order(bars: list[dict[str, Any]], max_bars: int = 4096) -> list[int]:
+    """
+    Expands written tab bars into playback bar indices honoring repeat barlines
+    (`repeatStart`, `repeatEnd >= 2`) and alternate endings (`volta` 1 / 2).
+    """
+    n_written = len(bars)
+    if n_written == 0:
+        return []
+
+    order: list[int] = []
+    pass_count_by_end: dict[int, int] = {}
+    repeat_anchor = 0
+    i = 0
+
+    while i < n_written and len(order) < max_bars:
+        bar = bars[i]
+        if bar.get("repeatStart"):
+            repeat_anchor = i
+
+        upcoming_end = -1
+        for k in range(i, n_written):
+            if k > i and bars[k].get("repeatStart"):
+                break
+            rep_end = bars[k].get("repeatEnd")
+            if rep_end is not None and int(rep_end) >= 2:
+                upcoming_end = k
+                break
+
+        current_pass = (pass_count_by_end.get(upcoming_end, 0) + 1) if upcoming_end >= 0 else 1
+        volta = bar.get("volta")
+        if volta == 1 and current_pass > 1 and upcoming_end >= i:
+            next_after = upcoming_end + 1
+            if next_after < n_written and bars[next_after].get("volta") == 2:
+                i = next_after
+                continue
+
+        order.append(i)
+
+        rep_end = bar.get("repeatEnd")
+        if rep_end is not None and int(rep_end) >= 2:
+            completed = pass_count_by_end.get(i, 0) + 1
+            pass_count_by_end[i] = completed
+            if completed < int(rep_end):
+                i = repeat_anchor
+                continue
+            repeat_anchor = i + 1
+
+        i += 1
+
+    return order
+
+
+def _collapse_expanded_timings_to_written(
+    expanded_order: list[int],
+    expanded_pairs: list[tuple[float, float]],
+    written_count: int,
+) -> list[tuple[float, float]]:
+    """Maps expanded repeat-order timings back to 1-to-1 written bar indices (primary occurrence)."""
+    primary: dict[int, tuple[float, float]] = {}
+    for written_idx, timing in zip(expanded_order, expanded_pairs):
+        if written_idx not in primary:
+            primary[written_idx] = timing
+
+    collapsed: list[tuple[float, float]] = []
+    for idx in range(written_count):
+        if idx in primary:
+            collapsed.append(primary[idx])
+        elif collapsed:
+            prev_end = collapsed[-1][1]
+            collapsed.append((prev_end, prev_end + MIN_BAR_DURATION_SEC))
+        else:
+            collapsed.append((0.0, MIN_BAR_DURATION_SEC))
+    return collapsed
+
+
+def _load_beat_map_payload(track_dir: Path) -> tuple[list[dict[str, Any]], dict[str, Any], int]:
     beat_path = track_dir / "beat_map.json"
     if not beat_path.is_file():
-        return []
+        return [], {}, 4
     try:
         payload = json.loads(beat_path.read_text(encoding="utf-8"))
-        return [b for b in payload.get("beats", []) if isinstance(b, dict) and "time" in b]
+        beats = [b for b in payload.get("beats", []) if isinstance(b, dict) and "time" in b]
+        overrides = payload.get("overrides") if isinstance(payload.get("overrides"), dict) else {}
+        dominant_bpb = max(1, int(payload.get("dominant_beats_per_bar") or 4))
+        return beats, overrides, dominant_bpb
     except Exception:
-        return []
+        return [], {}, 4
+
+
+def _load_beat_map_beats(track_dir: Path) -> list[dict[str, Any]]:
+    beats, overrides, dominant_bpb = _load_beat_map_payload(track_dir)
+    return apply_beat_map_overrides(beats, overrides, dominant_beats_per_bar=dominant_bpb)
 
 
 def _compute_tab_fingerprint(
-    bars: list[dict[str, Any]], default_bpm: float, preferred_role: str
+    bars: list[dict[str, Any]],
+    default_bpm: float,
+    preferred_role: str,
+    beat_overrides: dict[str, Any] | None = None,
+    beat_count: int = 0,
 ) -> str:
     digest = hashlib.sha256()
+    ov_str = json.dumps(beat_overrides or {}, sort_keys=True)
     digest.update(
-        f"{CACHE_VERSION}:{preferred_role}:{round(float(default_bpm), 2)}:{len(bars)}:".encode("utf-8")
+        f"{CACHE_VERSION}:{preferred_role}:{round(float(default_bpm), 2)}:{len(bars)}:{beat_count}:{ov_str}:".encode(
+            "utf-8"
+        )
     )
     for idx in sorted({0, len(bars) // 2, max(0, len(bars) - 1)}):
         if 0 <= idx < len(bars):
@@ -354,6 +461,11 @@ def _load_cached_result(cache_path: Path, fingerprint: str, expected_bars: int) 
             audio_duration_sec=float(cached.get("audio_duration_sec", 0.0)),
             tuning_cents=float(cached.get("tuning_cents", 0.0)),
             semitone_shift=int(cached.get("semitone_shift", 0)),
+            beat_grid_scale=float(cached.get("beat_grid_scale", 1.0)),
+            alignment_mode=str(cached.get("alignment_mode", "measure_locked")),
+            tab_bars_count=int(cached.get("tab_bars_count", expected_bars)),
+            song_measures_count=int(cached.get("song_measures_count", 0)),
+            alignment_warnings=tuple(str(w) for w in cached.get("alignment_warnings", [])),
             bars=tuple(
                 SyncedBarTiming(int(b["bar_index"]), float(b["start_sec"]), float(b["end_sec"]))
                 for b in cached["bars"]
@@ -370,12 +482,21 @@ def sync_tab_to_track_dir(
     preferred_role: str = "rhythm",
     force: bool = False,
 ) -> TabSyncResult:
-    """Synchronize existing TabBar[] JSON to a track directory using Multi-Stem Bar-Locked HSMM."""
+    """Synchronize existing TabBar[] JSON to a track directory using Measure-Locked & Bar-Locked HSMM."""
+    import librosa
+
     if not bars:
         return TabSyncResult("multistem_bar_hsmm", "none", 0.0, 0.0, 0.0, ())
 
+    raw_beat_map, beat_overrides, dominant_bpb = _load_beat_map_payload(track_dir)
     cache_path = track_dir / "tab_sync_cache.json"
-    fingerprint = _compute_tab_fingerprint(bars, default_bpm, preferred_role)
+    fingerprint = _compute_tab_fingerprint(
+        bars,
+        default_bpm,
+        preferred_role,
+        beat_overrides=beat_overrides,
+        beat_count=len(raw_beat_map),
+    )
     if not force:
         cached = _load_cached_result(cache_path, fingerprint, len(bars))
         if cached is not None:
@@ -407,37 +528,86 @@ def sync_tab_to_track_dir(
         stem_label = f"{stem_used}+bass" if y_bass is not None else stem_used
 
     feats = extract_multistem_sync_features(y_guitar, y_bass, y_rhythm, sr=HSMM_SR, hop=HSMM_HOP)
-    raw_beats = _load_beat_map_beats(track_dir)
+    warnings: list[str] = []
+
+    raw_beats = apply_beat_map_overrides(
+        raw_beat_map,
+        beat_overrides,
+        dominant_beats_per_bar=dominant_bpb,
+        audio_duration_sec=audio_dur,
+    )
     if len(raw_beats) < 12:
-        # Pure-DSP fallback beat grid when beat_map.json isn't generated yet
+        warnings.append("Beat map not ready; used fallback onset beat grid.")
         _, beat_frames = librosa.beat.beat_track(
             onset_envelope=feats["onset_env"], sr=HSMM_SR, hop_length=HSMM_HOP,
             start_bpm=max(50.0, min(220.0, float(default_bpm or 120.0))), trim=False,
         )
         raw_beats = [{"time": float(t), "is_downbeat": False} for t in librosa.frames_to_time(beat_frames, sr=HSMM_SR, hop_length=HSMM_HOP)]
 
+    expanded_order = expand_tab_playback_order(bars)
+    has_repeats = len(expanded_order) > len(bars)
+    alignment_bars = [bars[idx] for idx in expanded_order] if has_repeats else bars
+    if has_repeats:
+        warnings.append(
+            f"Tab uses repeat signs ({len(bars)} written bars -> {len(alignment_bars)} played bars); aligned with expanded repeats."
+        )
+
     beat_times, is_db = sanitize_beat_grid(raw_beats, audio_dur)
     timings: tuple[SyncedBarTiming, ...] = ()
     confidence = 0.0
     semitone_shift = 0
+    beat_grid_scale = 1.0
+    alignment_mode = "measure_locked"
+    song_measures_count = max(1, int(np.sum(is_db))) if len(is_db) else 0
 
     if len(beat_times) >= 8:
-        pairs, confidence, semitone_shift = align_bar_locked_hsmm(
-            bars=bars,
+        outcome = align_measure_anchored_hsmm(
+            bars=alignment_bars,
             feats=feats,
             beat_times=beat_times,
             is_downbeat=is_db,
             use_bass=y_bass is not None,
             sub_per_beat=2,
             allow_bar_skips=True,
+            dominant_beats_per_bar=dominant_bpb,
+            try_grid_scales=True,
         )
-        timings = _finalize_monotonic_timings(pairs, audio_dur)
+        confidence = outcome.confidence
+        semitone_shift = outcome.semitone_shift
+        beat_grid_scale = outcome.beat_grid_scale
+        alignment_mode = outcome.alignment_mode
+        song_measures_count = outcome.song_measures_count
+        if outcome.timings:
+            mapped_pairs = (
+                _collapse_expanded_timings_to_written(expanded_order, outcome.timings, len(bars))
+                if has_repeats
+                else outcome.timings
+            )
+            timings = _finalize_monotonic_timings(mapped_pairs, audio_dur)
+
+        if abs(beat_grid_scale - 1.0) > 1e-6:
+            warnings.append(f"Auto-scaled metronome beat grid by {beat_grid_scale:g}x to match tab meter.")
+        if song_measures_count > 0:
+            bar_ratio = len(alignment_bars) / float(song_measures_count)
+            if bar_ratio < 0.78:
+                warnings.append(
+                    f"Tab has fewer measures ({len(alignment_bars)}) than song ({song_measures_count}); may omit intro/outro or repeat sections."
+                )
+            elif bar_ratio > 1.25:
+                warnings.append(
+                    f"Tab has more measures ({len(alignment_bars)}) than detected song measures ({song_measures_count})."
+                )
 
     if not timings:
         strategy = "guitar_chroma_dtw"
+        alignment_mode = "chroma_dtw"
+        warnings.append("Beat-locked alignment could not fit; fell back to beat-free chroma DTW.")
         af = extract_audio_sync_features(y_guitar, sr=SYNC_SR, hop_length=SYNC_HOP)
         tf, spans = synthesize_tab_sync_features(bars, default_bpm=default_bpm, fps=SYNC_FPS)
         timings, confidence = align_features_with_dtw(tf, af, spans, audio_dur, fps=SYNC_FPS)
+
+    if confidence < 0.45:
+        warnings.append("Low harmonic match confidence; tab tuning or song version may differ from audio.")
 
     result = TabSyncResult(
         strategy=strategy,
@@ -448,6 +618,11 @@ def sync_tab_to_track_dir(
         bars=timings,
         tuning_cents=float(feats.get("tuning_cents", 0.0)),
         semitone_shift=semitone_shift,
+        beat_grid_scale=beat_grid_scale,
+        alignment_mode=alignment_mode,
+        tab_bars_count=len(alignment_bars),
+        song_measures_count=song_measures_count,
+        alignment_warnings=tuple(warnings),
     )
 
     try:

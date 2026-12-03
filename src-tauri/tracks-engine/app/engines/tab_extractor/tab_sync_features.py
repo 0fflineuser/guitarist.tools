@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from typing import Any
 
-import librosa
 import numpy as np
 from scipy.signal import butter, sosfilt
 
@@ -72,6 +71,110 @@ def _fill_dead_beat_gaps(
     return clean_t, clean_db, med_dt
 
 
+def apply_beat_map_overrides(
+    beats_raw: list[dict[str, Any]],
+    overrides: dict[str, Any] | None = None,
+    dominant_beats_per_bar: int = 4,
+    audio_duration_sec: float | None = None,
+) -> list[dict[str, Any]]:
+    """Applies user BeatMapOverrides (offset_ms, downbeat_shift, tempo_multiplier) to raw beat markers."""
+    valid = [
+        {"time": float(b["time"]), "is_downbeat": bool(b.get("is_downbeat"))}
+        for b in beats_raw
+        if isinstance(b, dict) and "time" in b
+    ]
+    valid.sort(key=lambda b: b["time"])
+    if not valid:
+        return []
+
+    ov = overrides or {}
+    offset_sec = float(ov.get("offset_ms") or 0.0) / 1000.0
+    shift = max(0, int(ov.get("downbeat_shift") or 0))
+    mult = float(ov.get("tempo_multiplier") or 1.0)
+    bpb = max(1, int(dominant_beats_per_bar or 4))
+
+    shifted: list[dict[str, Any]] = []
+    for b in valid:
+        t = max(0.0, b["time"] + offset_sec)
+        if audio_duration_sec is not None and t > audio_duration_sec:
+            continue
+        shifted.append({"time": t, "is_downbeat": b["is_downbeat"]})
+
+    if not shifted:
+        return []
+
+    first_db = next((i for i, b in enumerate(shifted) if b["is_downbeat"]), 0)
+    if shift > 0:
+        for i, b in enumerate(shifted):
+            b["is_downbeat"] = ((i - first_db - shift) % bpb) == 0
+        first_db = next((i for i, b in enumerate(shifted) if b["is_downbeat"]), 0)
+
+    if abs(mult - 0.5) < 1e-6:
+        halved: list[dict[str, Any]] = []
+        for i, b in enumerate(shifted):
+            if ((i - first_db) % 2) == 0:
+                halved.append(b)
+        return halved
+
+    if abs(mult - 2.0) < 1e-6:
+        doubled: list[dict[str, Any]] = []
+        for i, b in enumerate(shifted):
+            doubled.append({"time": b["time"], "is_downbeat": b["is_downbeat"]})
+            if i + 1 < len(shifted):
+                mid = 0.5 * (b["time"] + shifted[i + 1]["time"])
+                if mid > b["time"] + 0.03:
+                    doubled.append({"time": mid, "is_downbeat": False})
+        return doubled
+
+    return shifted
+
+
+def rescale_beat_grid(
+    beat_times: np.ndarray,
+    is_downbeat: np.ndarray,
+    scale: float,
+    dominant_beats_per_bar: int = 4,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Rescales a sanitized beat grid by 0.5x (half-time) or 2.0x (double-time) for meter matching."""
+    n = len(beat_times)
+    if n < 4 or abs(scale - 1.0) < 1e-6:
+        return beat_times, is_downbeat
+
+    bpb = max(1, int(dominant_beats_per_bar or 4))
+    db_indices = np.nonzero(is_downbeat)[0]
+    anchor = int(db_indices[0]) if len(db_indices) > 0 else 0
+
+    if abs(scale - 0.5) < 1e-6:
+        parity = anchor % 2
+        idx = np.arange(parity, n, 2)
+        if len(idx) < 4:
+            return beat_times, is_downbeat
+        new_t = beat_times[idx]
+        # Preserve original downbeats even if they fell on the dropped odd beat immediately adjacent
+        new_db = np.zeros(len(idx), dtype=bool)
+        for out_k, src_i in enumerate(idx):
+            prev_db = bool(is_downbeat[src_i - 1]) if src_i > 0 else False
+            new_db[out_k] = bool(is_downbeat[src_i]) or prev_db
+        if not np.any(new_db):
+            new_db[::bpb] = True
+        return new_t, new_db
+
+    if abs(scale - 2.0) < 1e-6:
+        out_t: list[float] = []
+        out_db: list[bool] = []
+        for i in range(n):
+            out_t.append(float(beat_times[i]))
+            out_db.append(bool(is_downbeat[i]))
+            if i + 1 < n:
+                mid = 0.5 * (float(beat_times[i]) + float(beat_times[i + 1]))
+                if mid - float(beat_times[i]) > 0.04:
+                    out_t.append(mid)
+                    out_db.append(False)
+        return np.asarray(out_t, dtype=np.float64), np.asarray(out_db, dtype=bool)
+
+    return beat_times, is_downbeat
+
+
 def sanitize_beat_grid(
     beats_raw: list[dict[str, Any]],
     audio_duration_sec: float,
@@ -136,6 +239,8 @@ def _extract_log_cqt_chroma(
     log_scale: float,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Computes log-compressed CQT folded to 12 pitch classes alongside normalized RMS activity."""
+    import librosa
+
     cqt = np.abs(
         librosa.cqt(
             y=y.astype(np.float32),
@@ -166,6 +271,8 @@ def extract_multistem_sync_features(
     hop: int = HSMM_HOP,
 ) -> dict[str, Any]:
     """Extracts 4 complementary distortion-proof feature streams (~43 Hz) with auto fine-tuning."""
+    import librosa
+
     if len(y_guitar) < hop:
         return {
             "guitar_chroma": np.zeros((12, 1), dtype=np.float32),

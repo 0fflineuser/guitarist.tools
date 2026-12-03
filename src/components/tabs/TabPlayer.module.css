@@ -510,6 +510,7 @@
     block-size: calc(1rem * var(--tab-zoom, 1));
     padding-inline-start: 0.1rem;
     padding-block-end: 0.06rem;
+    cursor: pointer;
   }
 
   .measureNumBtn {
@@ -557,6 +558,12 @@
     flex-direction: column;
     block-size: calc(var(--string-count, 6) * var(--staff-row));
     padding-inline: 0.12rem;
+    cursor: pointer;
+  }
+
+  .measureStaffActive {
+    background: color-mix(in oklab, var(--accent-primary) 16%, transparent);
+    box-shadow: inset 2.5px 0 0 var(--accent-primary);
   }
 
   /* Authentic inset vertical barline: strictly from center of string 1 to center of string 6 */
@@ -610,7 +617,7 @@
 
   .columnOverlayGrid {
     position: absolute;
-    inset-block: var(--staff-inset);
+    inset-block: 0;
     inset-inline: 0.12rem;
     display: grid;
     pointer-events: none;
@@ -682,8 +689,8 @@
   }
 
   .colLaneActive {
-    background: color-mix(in oklab, var(--accent-primary) 18%, transparent);
-    box-shadow: inset 2px 0 0 var(--accent-primary);
+    background: color-mix(in oklab, var(--accent-primary) 20%, transparent);
+    box-shadow: inset 2.5px 0 0 var(--accent-primary);
   }
 
   .colLaneHit {

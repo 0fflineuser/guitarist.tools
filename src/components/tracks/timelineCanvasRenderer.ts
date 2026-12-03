@@ -22,14 +22,15 @@ export interface MinimapCache {
   readonly base: HTMLCanvasElement;
 }
 
-/** Pre-renders the static full-song overview minimap (peaks, loop shade, zoom frame) once per layout/zoom change. */
+/** Pre-renders the static full-song overview minimap (peaks, loop/chapter shades, chapter dividers, zoom frame). */
 export function buildMinimapStaticLayer(
   width: number,
   height: number,
   dpr: number,
   peaks: Float32Array | undefined,
-  loopRatios: readonly [number, number] | null,
+  highlightRatios: readonly (readonly [number, number])[],
   viewWindow: TimelineViewportWindow,
+  chapterDividerRatios?: readonly number[],
 ): MinimapCache | null {
   const pxW = Math.max(1, Math.round(width * dpr));
   const pxH = Math.max(1, Math.round(height * dpr));
@@ -63,11 +64,19 @@ export function buildMinimapStaticLayer(
     ctx.fillRect(i * slot, midY - barH / 2, Math.max(1, slot - 0.8), barH);
   }
 
-  if (loopRatios) {
-    const [s, e] = loopRatios;
+  for (const [s, e] of highlightRatios) {
     ctx.fillStyle = '#7a85ff';
-    ctx.globalAlpha = 0.28;
+    ctx.globalAlpha = 0.3;
     ctx.fillRect(s * width, 0, Math.max(2, (e - s) * width), height);
+  }
+
+  if (chapterDividerRatios && chapterDividerRatios.length > 0) {
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.22)';
+    for (const ratio of chapterDividerRatios) {
+      if (ratio <= 0.002 || ratio >= 0.998) continue;
+      ctx.fillRect(Math.round(ratio * width), 0, 1, height);
+    }
   }
 
   const vx = viewWindow.startRatio * width;

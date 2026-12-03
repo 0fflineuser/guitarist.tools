@@ -32,8 +32,12 @@ import {
   type TabSyncResult,
 } from '../../tracks/tabSyncMath';
 import {
+  estimateBarTimingsFromBeatMap,
   estimateSongSectionFallback,
+  extractSongChaptersFromTab,
   resolveSectionFromSyncedTab,
+  resolveSelectedChapterRanges,
+  toggleChapterSelection,
   type ResolvedSongSection,
 } from '../../tracks/songSectionMath';
 import { getTrackDisplayMetadata } from '../../tracks/trackMetadata';
@@ -59,6 +63,7 @@ import type {
 } from '../../tracks/types';
 import { useMultiTrackAudio } from '../../tracks/useMultiTrackAudio';
 import { usePlayAlongRecorder } from '../../tracks/usePlayAlongRecorder';
+import { useSyncedTabAlignment } from '../../tracks/useSyncedTabAlignment';
 import { useTrackBeatMap } from '../../tracks/useTrackBeatMap';
 import { Badge, Button, Card, SegmentedControl } from '../ui/Primitives';
 import { SmartMetronomeBar } from './SmartMetronomeBar';
@@ -148,6 +153,12 @@ export function StemMixer({
   const [loopEnabled, setLoopEnabled] = useState(false);
   const [loopRange, setLoopRange] = useState<TrackLoopRange | null>(null);
   const [draftLoop, setDraftLoop] = useState<TrackLoopRange | null>(null);
+  const [chapterSelectState, setChapterSelectState] = useState<{
+    readonly contextKey: string;
+    readonly ids: readonly string[];
+    readonly anchorId: string | null;
+  }>({ contextKey: '', ids: [], anchorId: null });
+  const lastDisjointJumpAtRef = useRef(0);
   const masterVolumeId = useId();
   const speedSliderId = useId();
   const { library: tabLibrary } = useTabLibrary();
@@ -180,7 +191,131 @@ export function StemMixer({
   );
 
   const beatState = useTrackBeatMap(apiBaseUrl, job.id, job.beat_map_status, handleBeatMapReady);
-  const activeLoopRange = loopEnabled ? loopRange : null;
+
+  const displayMeta = getTrackDisplayMetadata(job);
+  const tabCandidates = useMemo(
+    () => collectAvailableTabCandidates(practiceData.tabSongs, tabLibrary.tabs),
+    [practiceData.tabSongs, tabLibrary.tabs],
+  );
+  const autoTabMatch = useMemo(
+    () =>
+      findBestMatchingTabCandidate(
+        `${displayMeta.title} ${job.original_filename}`,
+        displayMeta.artist ?? '',
+        tabCandidates,
+        0.62,
+        initialSectionQuery,
+      ),
+    [displayMeta.title, displayMeta.artist, job.original_filename, tabCandidates, initialSectionQuery],
+  );
+  const savedTabKey = trackPrefs.syncedTabKeyByJobId[job.id];
+  const selectedTabKey =
+    (savedTabKey && tabCandidates.some((c) => c.key === savedTabKey) ? savedTabKey : null) ??
+    autoTabMatch?.candidate.key ??
+    '';
+  const selectedTab = useMemo(
+    () => tabCandidates.find((c) => c.key === selectedTabKey) ?? null,
+    [tabCandidates, selectedTabKey],
+  );
+  const isSyncedTabOpen =
+    trackPrefs.syncedTabsOpen !== undefined ? trackPrefs.syncedTabsOpen : Boolean(autoTabMatch);
+  const savedTabOffsetSec = trackPrefs.syncedTabOffsetByJobId[job.id] ?? 0;
+
+  const chapterContextKey = `${job.id}:${selectedTabKey}`;
+  const selectedChapterIds = useMemo(
+    () => (chapterSelectState.contextKey === chapterContextKey ? chapterSelectState.ids : []),
+    [chapterSelectState, chapterContextKey],
+  );
+  const chapterAnchorId =
+    chapterSelectState.contextKey === chapterContextKey ? chapterSelectState.anchorId : null;
+
+  const clearChapterSelection = useCallback(() => {
+    setChapterSelectState({ contextKey: '', ids: [], anchorId: null });
+  }, []);
+
+  const beatGridSignature = useMemo(() => {
+    const bm = beatState.beatMap;
+    if (!bm) return 'none';
+    const ov = bm.overrides;
+    return `${bm.beats.length}:${ov.tempo_multiplier}:${ov.downbeat_shift}:${ov.offset_ms}`;
+  }, [beatState.beatMap]);
+
+  const onSyncCompleteRef = useRef<(sync: TabSyncResult, tab: SyncedTabCandidate) => void>(() => {});
+  const handleSyncCompleteProxy = useCallback(
+    (sync: TabSyncResult, tab: SyncedTabCandidate) => {
+      onSyncCompleteRef.current(sync, tab);
+    },
+    [],
+  );
+
+  const tabAlignment = useSyncedTabAlignment({
+    apiBaseUrl,
+    jobId: job.id,
+    selectedTab,
+    beatGridSignature,
+    onSyncComplete: handleSyncCompleteProxy,
+  });
+
+  // Compute chapters and derived chapter loop range BEFORE useMultiTrackAudio so audio looping
+  // always reflects the latest refined synced timings without needing any setState-in-effect.
+  const durationHint =
+    tabAlignment.activeSync?.audio_duration_sec ??
+    beatState.beatMap?.duration_seconds ??
+    job.duration_seconds ??
+    0;
+
+  const estimatedBarTimings = useMemo(() => {
+    if (!selectedTab || durationHint <= 0 || beatState.effectiveBeats.length < 4) return [];
+    return estimateBarTimingsFromBeatMap(
+      selectedTab.bars,
+      beatState.effectiveBeats,
+      durationHint,
+    );
+  }, [selectedTab, durationHint, beatState.effectiveBeats]);
+
+  const songChapters = useMemo(() => {
+    if (!selectedTab || durationHint <= 0) return [];
+    if (tabAlignment.activeSync && tabAlignment.activeSync.bars.length > 0) {
+      return extractSongChaptersFromTab(
+        selectedTab.bars,
+        tabAlignment.activeSync.bars,
+        durationHint,
+        'synced-tab',
+        savedTabOffsetSec,
+      );
+    }
+    if (estimatedBarTimings.length > 0) {
+      return extractSongChaptersFromTab(
+        selectedTab.bars,
+        estimatedBarTimings,
+        durationHint,
+        'beat-map-estimate',
+        savedTabOffsetSec,
+      );
+    }
+    return [];
+  }, [
+    selectedTab,
+    durationHint,
+    tabAlignment.activeSync,
+    estimatedBarTimings,
+    savedTabOffsetSec,
+  ]);
+
+  const chapterSelection = useMemo(
+    () => resolveSelectedChapterRanges(songChapters, selectedChapterIds, durationHint),
+    [songChapters, selectedChapterIds, durationHint],
+  );
+
+  const chapterDrivenLoopRange =
+    selectedChapterIds.length > 0
+      ? chapterSelection.isDisjoint
+        ? chapterSelection.boundingRange
+        : (chapterSelection.segments[0] ?? null)
+      : null;
+  const effectiveLoopRange = chapterDrivenLoopRange ?? loopRange;
+  const activeLoopRange = loopEnabled ? effectiveLoopRange : null;
+
   const audio = useMultiTrackAudio(
     apiBaseUrl,
     job.id,
@@ -210,30 +345,43 @@ export function StemMixer({
     ensureAudioOutputBus,
   } = audio;
 
-  const displayMeta = getTrackDisplayMetadata(job);
-  const tabCandidates = useMemo(
-    () => collectAvailableTabCandidates(practiceData.tabSongs, tabLibrary.tabs),
-    [practiceData.tabSongs, tabLibrary.tabs],
-  );
-  const autoTabMatch = useMemo(
-    () =>
-      findBestMatchingTabCandidate(
-        `${displayMeta.title} ${job.original_filename}`,
-        displayMeta.artist ?? '',
-        tabCandidates,
-        0.62,
-        initialSectionQuery,
-      ),
-    [displayMeta.title, displayMeta.artist, job.original_filename, tabCandidates, initialSectionQuery],
-  );
-  const savedTabKey = trackPrefs.syncedTabKeyByJobId[job.id];
-  const selectedTabKey =
-    (savedTabKey && tabCandidates.some((c) => c.key === savedTabKey) ? savedTabKey : null) ??
-    autoTabMatch?.candidate.key ??
-    '';
-  const isSyncedTabOpen =
-    trackPrefs.syncedTabsOpen !== undefined ? trackPrefs.syncedTabsOpen : Boolean(autoTabMatch);
-  const savedTabOffsetSec = trackPrefs.syncedTabOffsetByJobId[job.id] ?? 0;
+  const effectiveTimelineDuration = audio.duration > 0 ? audio.duration : durationHint;
+
+  // Smooth multi-section playback when non-adjacent chapters are Cmd+Clicked (e.g. Intro + Solo)
+  useEffect(() => {
+    if (
+      !audio.isPlaying ||
+      !loopEnabled ||
+      !chapterSelection.isDisjoint ||
+      chapterSelection.segments.length < 2
+    ) {
+      return;
+    }
+    const segments = chapterSelection.segments;
+    return subscribeAudioTime((timeSec) => {
+      const nowMs = performance.now();
+      if (nowMs - lastDisjointJumpAtRef.current < 140) return;
+
+      for (const seg of segments) {
+        if (timeSec >= seg.startTime - 0.12 && timeSec < seg.endTime - 0.035) {
+          return;
+        }
+      }
+
+      const nextSeg = segments.find((seg) => seg.startTime > timeSec + 0.05) ?? segments[0];
+      if (nextSeg) {
+        lastDisjointJumpAtRef.current = nowMs;
+        seekAudio(nextSeg.startTime);
+      }
+    });
+  }, [
+    audio.isPlaying,
+    loopEnabled,
+    chapterSelection.isDisjoint,
+    chapterSelection.segments,
+    subscribeAudioTime,
+    seekAudio,
+  ]);
 
   const handleRecorderStopPlayback = useCallback(() => stopAudio(), [stopAudio]);
 
@@ -526,7 +674,7 @@ export function StemMixer({
     return ratios;
   }, [audio.duration, beatState.effectiveBeats]);
 
-  const visibleLoop = loopEnabled ? (draftLoop ?? loopRange) : draftLoop;
+  const visibleLoop = loopEnabled ? (draftLoop ?? effectiveLoopRange) : draftLoop;
   const loopRatios = useMemo<readonly [number, number] | null>(() => {
     if (!visibleLoop || audio.duration <= 0) return null;
     return [visibleLoop.startTime / audio.duration, visibleLoop.endTime / audio.duration];
@@ -558,7 +706,8 @@ export function StemMixer({
     setLoopRange(null);
     setDraftLoop(null);
     setResolvedSection(null);
-  }, []);
+    clearChapterSelection();
+  }, [clearChapterSelection]);
 
   // Apply deferred scrollLeft right after React updates the inner zoomed track width
   useEffect(() => {
@@ -633,17 +782,17 @@ export function StemMixer({
   );
 
   const handleZoomToLoop = useCallback(() => {
-    if (!loopRange || audio.duration <= 0) return;
+    if (!effectiveLoopRange || audio.duration <= 0) return;
     const viewport = scrollViewportRef.current;
     const vw = viewport?.clientWidth || 960;
     const target = computeSectionZoomTarget(
-      loopRange.startTime / audio.duration,
-      loopRange.endTime / audio.duration,
+      effectiveLoopRange.startTime / audio.duration,
+      effectiveLoopRange.endTime / audio.duration,
       vw,
     );
     pendingScrollLeftRef.current = target.scrollLeft;
     setZoom(target.zoom);
-  }, [loopRange, audio.duration]);
+  }, [effectiveLoopRange, audio.duration]);
 
   const handleJumpToRatio = useCallback(
     (centerRatio: number) => {
@@ -680,21 +829,88 @@ export function StemMixer({
       if (prev) {
         setLoopRange(null);
         setDraftLoop(null);
+        clearChapterSelection();
         return false;
       }
       return true;
     });
-  }, []);
+  }, [clearChapterSelection]);
 
   const handleCommitLoopRange = useCallback(
     (next: TrackLoopRange) => {
+      clearChapterSelection();
+      setResolvedSection(null);
       setLoopEnabled(true);
       setLoopRange(next);
       if (!audio.isPlaying) {
         seekAudio(next.startTime);
       }
     },
-    [audio.isPlaying, seekAudio],
+    [audio.isPlaying, clearChapterSelection, seekAudio],
+  );
+
+  const handleChapterClick = useCallback(
+    (chapterId: string, modifiers: { readonly multi: boolean; readonly range: boolean }) => {
+      if (effectiveTimelineDuration <= 0) return;
+      const nextSelection = toggleChapterSelection(
+        songChapters,
+        selectedChapterIds,
+        chapterId,
+        modifiers,
+        chapterAnchorId,
+      );
+      setChapterSelectState({
+        contextKey: chapterContextKey,
+        ids: nextSelection.selectedIds,
+        anchorId: nextSelection.anchorId,
+      });
+      setDraftLoop(null);
+      setResolvedSection(null);
+
+      const resolved = resolveSelectedChapterRanges(
+        songChapters,
+        nextSelection.selectedIds,
+        effectiveTimelineDuration,
+      );
+
+      if (resolved.segments.length === 0) {
+        setLoopEnabled(false);
+        setLoopRange(null);
+        return;
+      }
+
+      const nextRange = resolved.isDisjoint
+        ? resolved.boundingRange
+        : (resolved.segments[0] ?? null);
+      if (!nextRange) return;
+
+      setLoopEnabled(true);
+      setLoopRange(nextRange);
+
+      const clickedChapter = songChapters.find((c) => c.id === chapterId);
+      const currentNow = getAudioCurrentTime();
+      const isPlayingInsideSelection =
+        audio.isPlaying &&
+        resolved.segments.some(
+          (seg) => currentNow >= seg.startTime - 0.1 && currentNow <= seg.endTime - 0.05,
+        );
+
+      if (!modifiers.multi && !modifiers.range && clickedChapter) {
+        seekAudio(clickedChapter.startTime);
+      } else if (!isPlayingInsideSelection) {
+        seekAudio(resolved.segments[0]!.startTime);
+      }
+    },
+    [
+      chapterContextKey,
+      effectiveTimelineDuration,
+      songChapters,
+      selectedChapterIds,
+      chapterAnchorId,
+      getAudioCurrentTime,
+      audio.isPlaying,
+      seekAudio,
+    ],
   );
 
   const applyResolvedSection = useCallback(
@@ -742,8 +958,9 @@ export function StemMixer({
     setZoom(target.zoom);
   }, [resolvedSection, audio.duration, audio.isPlaying, getAudioCurrentTime, seekAudio]);
 
-  const handleSyncedTabReady = useCallback(
-    (sync: TabSyncResult, tab: SyncedTabCandidate, userOffsetSec: number) => {
+  // Auto-resolve initialSectionQuery when background tab sync completes (even if Synced Tabs is closed)
+  useEffect(() => {
+    onSyncCompleteRef.current = (sync: TabSyncResult, tab: SyncedTabCandidate) => {
       if (!initialSectionQuery || initialAutoLoop === false) return;
       if (sectionAppliedSourceRef.current === 'tab') return;
       const effectiveDuration = audio.duration > 0 ? audio.duration : sync.audio_duration_sec;
@@ -752,15 +969,20 @@ export function StemMixer({
         tab.bars,
         sync.bars,
         effectiveDuration,
-        userOffsetSec,
+        savedTabOffsetSec,
       );
       if (matched) {
         sectionAppliedSourceRef.current = 'tab';
         applyResolvedSection(matched);
       }
-    },
-    [applyResolvedSection, audio.duration, initialAutoLoop, initialSectionQuery],
-  );
+    };
+  }, [
+    savedTabOffsetSec,
+    applyResolvedSection,
+    audio.duration,
+    initialAutoLoop,
+    initialSectionQuery,
+  ]);
 
   // Fallback section locator when no matched tab provides a section marker (uses lead guitar stem energy)
   useEffect(() => {
@@ -795,12 +1017,49 @@ export function StemMixer({
 
   const handleSongSeek = useCallback(
     (targetTime: number) => {
-      const decision = resolveTrackSeekWithLoop(targetTime, loopEnabled, loopRange);
-      if (decision.nextLoopEnabled !== loopEnabled) setLoopEnabled(decision.nextLoopEnabled);
-      if (decision.nextLoopRange !== loopRange) setLoopRange(decision.nextLoopRange);
+      if (chapterSelection.isDisjoint && loopEnabled) {
+        const insideAny = chapterSelection.segments.some(
+          (seg) => targetTime >= seg.startTime - 0.1 && targetTime <= seg.endTime + 0.1,
+        );
+        if (!insideAny) {
+          clearChapterSelection();
+          setLoopEnabled(false);
+          setLoopRange(null);
+        }
+        seekAudio(targetTime);
+        return;
+      }
+      const decision = resolveTrackSeekWithLoop(targetTime, loopEnabled, effectiveLoopRange);
+      if (decision.nextLoopEnabled !== loopEnabled) {
+        setLoopEnabled(decision.nextLoopEnabled);
+        if (!decision.nextLoopEnabled) {
+          clearChapterSelection();
+        }
+      }
+      if (decision.nextLoopRange !== effectiveLoopRange) setLoopRange(decision.nextLoopRange);
       seekAudio(decision.startTime);
     },
-    [seekAudio, loopEnabled, loopRange],
+    [
+      seekAudio,
+      loopEnabled,
+      effectiveLoopRange,
+      clearChapterSelection,
+      chapterSelection.isDisjoint,
+      chapterSelection.segments,
+    ],
+  );
+
+  const handleSyncedTabSeekSong = useCallback(
+    (targetTime: number) => {
+      handleSongSeek(targetTime);
+      if (zoom > 1.01 && audio.duration > 0) {
+        const targetRatio = Math.max(0, Math.min(1, targetTime / audio.duration));
+        if (targetRatio < viewWindow.startRatio || targetRatio > viewWindow.endRatio) {
+          handleJumpToRatio(targetRatio);
+        }
+      }
+    },
+    [handleSongSeek, zoom, audio.duration, viewWindow.startRatio, viewWindow.endRatio, handleJumpToRatio],
   );
 
   const handleSetLoopStart = useCallback(() => {
@@ -1037,11 +1296,13 @@ export function StemMixer({
 
       {isSyncedTabOpen && (
         <SyncedTabPreview
-          apiBaseUrl={apiBaseUrl}
-          jobId={job.id}
           candidates={tabCandidates}
           selectedKey={selectedTabKey}
           autoMatchedKey={autoTabMatch?.candidate.key ?? null}
+          activeSync={tabAlignment.activeSync}
+          fallbackBarTimings={estimatedBarTimings}
+          isPendingSync={tabAlignment.isPendingSync}
+          syncError={tabAlignment.syncError}
           getCurrentTime={getAudioCurrentTime}
           subscribeTime={subscribeAudioTime}
           isPlaying={audio.isPlaying}
@@ -1052,9 +1313,10 @@ export function StemMixer({
           onExpandedChange={handleSyncedTabExpandedChange}
           onUserOffsetSecChange={handleSyncedTabOffsetChange}
           onSelectKey={handleSelectSyncedTabKey}
-          onSeekSong={handleSongSeek}
+          onForceResync={() => void tabAlignment.forceResync()}
+          onClearSyncError={tabAlignment.clearError}
+          onSeekSong={handleSyncedTabSeekSong}
           onClose={handleCloseSyncedTab}
-          onSyncReady={handleSyncedTabReady}
         />
       )}
 
@@ -1184,10 +1446,14 @@ export function StemMixer({
           countInState={audio.countInState}
           masterPeaks={masterPeaks}
           loopEnabled={loopEnabled}
-          loopRange={loopRange}
+          loopRange={effectiveLoopRange}
           snapToBars={snapToBars}
           effectiveBeats={beatState.effectiveBeats}
           downbeatRatios={downbeatRatios}
+          chapters={songChapters}
+          selectedChapterIds={selectedChapterIds}
+          selectedChapterSegments={chapterSelection.segments}
+          onChapterClick={handleChapterClick}
           zoom={zoom}
           viewWindow={viewWindow}
           followPlayhead={followPlayhead}
@@ -1211,6 +1477,8 @@ export function StemMixer({
             isPlaying={audio.isPlaying}
             loopPass={audio.loopPass}
             snapToBars={snapToBars}
+            selectedChaptersSummary={chapterSelection.summaryLabel || undefined}
+            selectedSegmentCount={chapterSelection.segments.length}
             onToggleSnapToBars={handleToggleSnapToBars}
             onSetLoopStart={handleSetLoopStart}
             onSetLoopEnd={handleSetLoopEnd}

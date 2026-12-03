@@ -8,16 +8,22 @@ from app.engines.tab_extractor.tab_sync import (
     SYNC_SR,
     align_beat_synchronous_dtw,
     align_features_with_dtw,
+    expand_tab_playback_order,
     extract_audio_sync_features,
     synthesize_tab_sync_features,
 )
 from app.engines.tab_extractor.tab_sync_features import (
     HSMM_SR,
+    apply_beat_map_overrides,
     extract_multistem_sync_features,
+    rescale_beat_grid,
     sanitize_beat_grid,
     split_mix_into_virtual_stems,
 )
-from app.engines.tab_extractor.tab_sync_hsmm import align_bar_locked_hsmm
+from app.engines.tab_extractor.tab_sync_hsmm import (
+    align_bar_locked_hsmm,
+    align_measure_anchored_hsmm,
+)
 
 
 def _synth_guitar_riff(
@@ -209,4 +215,122 @@ def test_multistem_bar_locked_hsmm_locks_under_heavy_fuzz_and_eb_detuning() -> N
     vg, vb, vr = split_mix_into_virtual_stems((y_guitar + y_bass).astype(np.float32), sr=HSMM_SR)
     assert len(vg) == len(vb) == len(vr) == len(y_guitar)
     assert np.all(np.isfinite(vb))
+
+
+def _build_synthetic_features_for_bars(
+    roots: list[int],
+    bar_duration_sec: float,
+    lead_silence_sec: float,
+    tail_silence_sec: float,
+    fps: float = 40.0,
+) -> dict[str, object]:
+    """Builds exact ground-truth multi-stem chroma/onset/activity frames without requiring librosa."""
+    total_dur = lead_silence_sec + len(roots) * bar_duration_sec + tail_silence_sec
+    n_frames = max(4, int(round(total_dur * fps)))
+    gc = np.zeros((12, n_frames), dtype=np.float32)
+    bc = np.zeros((12, n_frames), dtype=np.float32)
+    on = np.zeros(n_frames, dtype=np.float32)
+    ga = np.zeros(n_frames, dtype=np.float32)
+    ba = np.zeros(n_frames, dtype=np.float32)
+
+    for idx, midi in enumerate(roots):
+        t0 = lead_silence_sec + idx * bar_duration_sec
+        t1 = t0 + bar_duration_sec
+        f0 = max(0, min(n_frames - 1, int(round(t0 * fps))))
+        f1 = max(f0 + 1, min(n_frames, int(round(t1 * fps))))
+        pc = midi % 12
+        gc[pc, f0:f1] = 1.0
+        gc[(pc + 7) % 12, f0:f1] = 0.32
+        bc[pc, f0:f1] = 1.0
+        ga[f0:f1] = 1.0
+        ba[f0:f1] = 1.0
+        on[f0] = 1.0
+
+    gn = np.linalg.norm(gc, axis=0, keepdims=True)
+    gc = np.where(gn > 1e-6, gc / np.maximum(gn, 1e-6), 0.0)
+    bn = np.linalg.norm(bc, axis=0, keepdims=True)
+    bc = np.where(bn > 1e-6, bc / np.maximum(bn, 1e-6), 0.0)
+    return {
+        "guitar_chroma": gc,
+        "bass_chroma": bc,
+        "onset_env": on,
+        "guitar_act": ga,
+        "bass_act": ba,
+        "fps": fps,
+        "duration_sec": total_dur,
+    }
+
+
+def test_apply_beat_map_overrides_and_rescale_beat_grid() -> None:
+    raw = [{"time": k * 0.5, "is_downbeat": k % 4 == 0} for k in range(16)]
+    shifted = apply_beat_map_overrides(
+        raw,
+        {"offset_ms": 50.0, "downbeat_shift": 1, "tempo_multiplier": 1.0},
+        dominant_beats_per_bar=4,
+    )
+    assert abs(shifted[0]["time"] - 0.05) < 1e-6
+    assert shifted[0]["is_downbeat"] is False
+    assert shifted[1]["is_downbeat"] is True
+
+    halved = apply_beat_map_overrides(raw, {"tempo_multiplier": 0.5}, dominant_beats_per_bar=4)
+    assert len(halved) == 8
+    assert abs(halved[1]["time"] - 1.0) < 1e-6
+
+    doubled = apply_beat_map_overrides(raw, {"tempo_multiplier": 2.0}, dominant_beats_per_bar=4)
+    assert len(doubled) == 31
+    assert abs(doubled[1]["time"] - 0.25) < 1e-6
+
+    bt = np.array([k * 0.5 for k in range(16)], dtype=np.float64)
+    db = np.array([k % 4 == 0 for k in range(16)], dtype=bool)
+    bt_half, db_half = rescale_beat_grid(bt, db, 0.5, dominant_beats_per_bar=4)
+    assert len(bt_half) == 8
+    assert bool(db_half[0]) is True
+    bt_double, db_double = rescale_beat_grid(bt, db, 2.0, dominant_beats_per_bar=4)
+    assert len(bt_double) == 31
+    assert abs(float(bt_double[1]) - 0.25) < 1e-6
+
+
+def test_expand_tab_playback_order_handles_repeats_and_voltas() -> None:
+    bars = [
+        {"index": 0, "repeatStart": True},
+        {"index": 1, "volta": 1, "repeatEnd": 2},
+        {"index": 2, "volta": 2},
+        {"index": 3},
+    ]
+    assert expand_tab_playback_order(bars) == [0, 1, 0, 2, 3]
+
+
+def test_measure_anchored_hsmm_locks_exact_measures_and_handles_double_time_beats() -> None:
+    roots = [40, 43, 45, 47, 48, 50, 52, 47]
+    bars = [
+        {
+            "index": i,
+            "stepsPerBar": 8,
+            "beats": 4,
+            "columns": [{"stepInBar": 0, "notes": [{"midiNote": m, "durationSteps": 8}]}],
+        }
+        for i, m in enumerate(roots)
+    ]
+    # True bar duration is 2.0s (0.5s/beat), after 1 bar (2.0s) intro.
+    # Beat tracker ran double-time (0.25s/beat, 8 beats per tab measure)!
+    feats = _build_synthetic_features_for_bars(roots, bar_duration_sec=2.0, lead_silence_sec=2.0, tail_silence_sec=2.0)
+    double_time_beats = np.array([k * 0.25 for k in range(81)], dtype=np.float64)
+    double_time_db = np.array([k % 8 == 0 for k in range(81)], dtype=bool)
+
+    outcome = align_measure_anchored_hsmm(
+        bars=bars,
+        feats=feats,
+        beat_times=double_time_beats,
+        is_downbeat=double_time_db,
+        use_bass=True,
+        try_semitone_shifts=(0,),
+        try_grid_scales=True,
+    )
+    assert len(outcome.timings) == len(roots)
+    assert outcome.beat_grid_scale == 0.5
+    assert outcome.alignment_mode == "measure_locked"
+    assert outcome.confidence > 0.85
+    assert abs(outcome.timings[0][0] - 2.0) < 0.02
+    assert abs(outcome.timings[-1][1] - 18.0) < 0.02
+
 

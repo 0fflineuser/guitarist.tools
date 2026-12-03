@@ -1,7 +1,36 @@
 import type { TabBar } from '../domain/tabModel';
+import { buildPlaybackBarOrder } from '../domain/tabAuthoringOps';
 import type { EffectiveBeat } from './beatMapMath';
 import type { SyncedBarTiming } from './tabSyncMath';
 import { normalizeTrackLoopRange, type TrackLoopRange } from './trackLoopMath';
+
+export interface SongChapter {
+  readonly id: string;
+  readonly label: string;
+  readonly startTime: number;
+  readonly endTime: number;
+  readonly startBarIndex: number;
+  readonly endBarIndex: number;
+  readonly startBarNumber: number;
+  readonly endBarNumber: number;
+  readonly source: 'synced-tab' | 'beat-map-estimate';
+}
+
+export interface ChapterSelectionState {
+  readonly selectedIds: readonly string[];
+  readonly anchorId: string | null;
+}
+
+export interface ResolvedChapterSelection {
+  readonly selectedChapters: readonly SongChapter[];
+  /** Contiguous merged playback ranges in chronological order. */
+  readonly segments: readonly TrackLoopRange[];
+  /** Bounding `[firstStart, lastEnd]` across all selected chapters. */
+  readonly boundingRange: TrackLoopRange | null;
+  /** True when non-adjacent sections are selected (e.g., Cmd+Click Intro + Solo). */
+  readonly isDisjoint: boolean;
+  readonly summaryLabel: string;
+}
 
 export interface ResolvedSongSection {
   readonly label: string;
@@ -281,4 +310,289 @@ export function inferSectionFromTitle(title: string): string | undefined {
     if (pattern.test(norm)) return label;
   }
   return undefined;
+}
+
+const MIN_CHAPTER_SPAN_SEC = 0.25;
+const ADJACENT_CHAPTER_GAP_EPSILON_SEC = 0.2;
+
+/**
+ * Instant frontend fallback that maps tab bars directly onto the song's beat-map measures
+ * while backend audio-synced alignment runs (or if beat-free sync isn't available yet).
+ * Automatically compensates for 0.5x / 2x beat-tracker meter differences and tab repeats.
+ */
+export function estimateBarTimingsFromBeatMap(
+  bars: readonly TabBar[],
+  effectiveBeats: readonly EffectiveBeat[],
+  durationSec: number,
+): SyncedBarTiming[] {
+  if (bars.length === 0 || effectiveBeats.length < 4 || durationSec <= 0) return [];
+
+  const playbackOrder = buildPlaybackBarOrder(bars);
+  const playedBars = playbackOrder.length > 0 ? playbackOrder.map((idx) => bars[idx]!) : bars;
+  const totalTabBeats = playedBars.reduce((acc, b) => acc + Math.max(1, Math.round(b.beats || 4)), 0);
+  if (totalTabBeats <= 0) return [];
+
+  // Extract beat timestamps and rescale by 0.5x or 2x when beat tracker ran double/half time vs tab
+  let beatTimes = effectiveBeats.map((b) => b.time);
+  const firstDownbeatIdx = Math.max(
+    0,
+    effectiveBeats.findIndex((b) => b.isDownbeat),
+  );
+  const ratio = Math.max(1, beatTimes.length - 1) / totalTabBeats;
+  if (ratio >= 1.55) {
+    const parity = firstDownbeatIdx % 2;
+    const halved: number[] = [];
+    for (let i = parity; i < beatTimes.length; i += 2) {
+      halved.push(beatTimes[i]!);
+    }
+    if (halved.length >= 4) beatTimes = halved;
+  } else if (ratio <= 0.68) {
+    const doubled: number[] = [];
+    for (let i = 0; i < beatTimes.length; i += 1) {
+      doubled.push(beatTimes[i]!);
+      if (i + 1 < beatTimes.length) {
+        doubled.push(0.5 * (beatTimes[i]! + beatTimes[i + 1]!));
+      }
+    }
+    beatTimes = doubled;
+  }
+
+  const startBeatOffset = ratio >= 1.55 ? 0 : firstDownbeatIdx;
+  const avgBeatDur =
+    beatTimes.length >= 2
+      ? Math.max(0.15, (beatTimes[beatTimes.length - 1]! - beatTimes[0]!) / (beatTimes.length - 1))
+      : durationSec / Math.max(1, totalTabBeats);
+
+  const beatTimeAt = (beatIdx: number): number => {
+    if (beatIdx < 0) return 0;
+    if (beatIdx < beatTimes.length) return beatTimes[beatIdx]!;
+    const last = beatTimes[beatTimes.length - 1] ?? 0;
+    return Math.min(durationSec, last + (beatIdx - (beatTimes.length - 1)) * avgBeatDur);
+  };
+
+  // Walk expanded playback order so repeated bars consume the right number of song measures,
+  // then retain primary (first) timing per written bar index.
+  const primaryByWritten = new Map<number, { start: number; end: number }>();
+  let cursorBeat = startBeatOffset;
+  const order = playbackOrder.length > 0 ? playbackOrder : bars.map((_, i) => i);
+
+  for (const writtenIdx of order) {
+    const barBeats = Math.max(1, Math.round(bars[writtenIdx]?.beats || 4));
+    const startSec = Math.max(0, Math.min(durationSec, beatTimeAt(cursorBeat)));
+    const endSec = Math.max(
+      Math.min(durationSec, startSec + 0.1),
+      Math.min(durationSec, beatTimeAt(cursorBeat + barBeats)),
+    );
+    if (!primaryByWritten.has(writtenIdx)) {
+      primaryByWritten.set(writtenIdx, { start: startSec, end: endSec });
+    }
+    cursorBeat += barBeats;
+  }
+
+  const timings: SyncedBarTiming[] = [];
+  for (let i = 0; i < bars.length; i += 1) {
+    const hit = primaryByWritten.get(i);
+    const prevEnd = timings[timings.length - 1]?.end_sec ?? 0;
+    const startSec = hit ? hit.start : Math.min(durationSec, prevEnd);
+    const endSec = hit ? Math.max(startSec + 0.08, hit.end) : Math.min(durationSec, startSec + 0.5);
+    timings.push({
+      bar_index: i,
+      start_sec: Math.min(durationSec, startSec),
+      end_sec: Math.min(durationSec, endSec),
+    });
+  }
+  return timings;
+}
+
+/**
+ * Extracts chronological `SongChapter[]` (Intro, Verse 1, Chorus, Solo, Outro...) from a tab's
+ * section markers mapped onto synced (or beat-map-estimated) bar timestamps.
+ */
+export function extractSongChaptersFromTab(
+  bars: readonly TabBar[],
+  timings: readonly SyncedBarTiming[],
+  durationSec: number,
+  source: 'synced-tab' | 'beat-map-estimate' = 'synced-tab',
+  userOffsetSec = 0,
+): SongChapter[] {
+  if (bars.length === 0 || timings.length === 0 || durationSec <= 0) return [];
+  const spans = extractTabSectionSpans(bars);
+  if (spans.length === 0) return [];
+
+  const chapters: SongChapter[] = [];
+  for (let i = 0; i < spans.length; i += 1) {
+    const span = spans[i]!;
+    const startTiming = timings[span.startBarIdx];
+    const endTiming = timings[Math.min(timings.length - 1, span.endBarIdx)];
+    if (!startTiming || !endTiming) continue;
+
+    const rawStart = Math.max(0, Math.min(durationSec, startTiming.start_sec - userOffsetSec));
+    const prevChapter = chapters[chapters.length - 1];
+    const startTime = prevChapter ? Math.max(prevChapter.endTime, rawStart) : rawStart;
+    const rawEnd = Math.max(startTime, Math.min(durationSec, endTiming.end_sec - userOffsetSec));
+    if (rawEnd - startTime < MIN_CHAPTER_SPAN_SEC) continue;
+
+    const startBarNumber = bars[span.startBarIdx]?.barNumber ?? span.startBarIdx + 1;
+    const endBarNumber = bars[span.endBarIdx]?.barNumber ?? span.endBarIdx + 1;
+    const slug = normalizeSectionText(span.label).replace(/\s+/g, '-') || 'section';
+
+    chapters.push({
+      id: `chapter-${i}-${span.startBarIdx}-${slug}`,
+      label: span.label,
+      startTime,
+      endTime: rawEnd,
+      startBarIndex: span.startBarIdx,
+      endBarIndex: span.endBarIdx,
+      startBarNumber,
+      endBarNumber,
+      source,
+    });
+  }
+
+  return chapters;
+}
+
+/**
+ * Computes the next chapter selection for plain click, Cmd/Ctrl+click (multi-toggle),
+ * or Shift+click (contiguous range selection). Preserves chronological chapter order.
+ */
+export function toggleChapterSelection(
+  chapters: readonly SongChapter[],
+  currentIds: readonly string[],
+  clickedId: string,
+  modifiers: { readonly multi?: boolean; readonly range?: boolean } = {},
+  anchorId: string | null = null,
+): ChapterSelectionState {
+  const clickedIndex = chapters.findIndex((c) => c.id === clickedId);
+  if (clickedIndex < 0) {
+    return { selectedIds: currentIds, anchorId };
+  }
+
+  const orderIndexById = new Map<string, number>();
+  chapters.forEach((chapter, idx) => orderIndexById.set(chapter.id, idx));
+
+  const sortChronologically = (ids: Iterable<string>): string[] =>
+    [...new Set(ids)]
+      .filter((id) => orderIndexById.has(id))
+      .sort((a, b) => (orderIndexById.get(a) ?? 0) - (orderIndexById.get(b) ?? 0));
+
+  if (modifiers.range && (anchorId || currentIds.length > 0)) {
+    const resolvedAnchorId =
+      anchorId && orderIndexById.has(anchorId) ? anchorId : currentIds[0] ?? clickedId;
+    const anchorIdx = orderIndexById.get(resolvedAnchorId) ?? clickedIndex;
+    const from = Math.min(anchorIdx, clickedIndex);
+    const to = Math.max(anchorIdx, clickedIndex);
+    const rangeIds = chapters.slice(from, to + 1).map((c) => c.id);
+    const merged = modifiers.multi ? [...currentIds, ...rangeIds] : rangeIds;
+    return {
+      selectedIds: sortChronologically(merged),
+      anchorId: resolvedAnchorId,
+    };
+  }
+
+  if (modifiers.multi) {
+    const exists = currentIds.includes(clickedId);
+    const nextIds = exists
+      ? currentIds.filter((id) => id !== clickedId)
+      : sortChronologically([...currentIds, clickedId]);
+    return {
+      selectedIds: nextIds,
+      anchorId: exists ? (nextIds[nextIds.length - 1] ?? null) : clickedId,
+    };
+  }
+
+  // Plain click: clicking the sole selected chapter toggles it off; otherwise selects only clickedId.
+  if (currentIds.length === 1 && currentIds[0] === clickedId) {
+    return { selectedIds: [], anchorId: null };
+  }
+  return { selectedIds: [clickedId], anchorId: clickedId };
+}
+
+/**
+ * Resolves a set of selected chapter IDs into merged contiguous playback segments,
+ * bounding range, and a concise display summary.
+ */
+export function resolveSelectedChapterRanges(
+  chapters: readonly SongChapter[],
+  selectedIds: readonly string[],
+  durationSec: number,
+): ResolvedChapterSelection {
+  if (chapters.length === 0 || selectedIds.length === 0 || durationSec <= 0) {
+    return {
+      selectedChapters: [],
+      segments: [],
+      boundingRange: null,
+      isDisjoint: false,
+      summaryLabel: '',
+    };
+  }
+
+  const selectedSet = new Set(selectedIds);
+  const indexedSelected = chapters
+    .map((chapter, index) => ({ chapter, index }))
+    .filter(({ chapter }) => selectedSet.has(chapter.id));
+
+  if (indexedSelected.length === 0) {
+    return {
+      selectedChapters: [],
+      segments: [],
+      boundingRange: null,
+      isDisjoint: false,
+      summaryLabel: '',
+    };
+  }
+
+  const mergedRaw: Array<{ start: number; end: number; lastIdx: number }> = [];
+  for (const { chapter, index } of indexedSelected) {
+    const prev = mergedRaw[mergedRaw.length - 1];
+    const isContiguous =
+      prev !== undefined &&
+      (index === prev.lastIdx + 1 || chapter.startTime - prev.end <= ADJACENT_CHAPTER_GAP_EPSILON_SEC);
+    if (isContiguous && prev) {
+      prev.end = Math.max(prev.end, chapter.endTime);
+      prev.lastIdx = index;
+    } else {
+      mergedRaw.push({ start: chapter.startTime, end: chapter.endTime, lastIdx: index });
+    }
+  }
+
+  const segments: TrackLoopRange[] = [];
+  for (const seg of mergedRaw) {
+    const normalized = normalizeTrackLoopRange(seg.start, seg.end, durationSec);
+    if (normalized) segments.push(normalized);
+  }
+
+  const first = segments[0];
+  const last = segments[segments.length - 1];
+  const boundingRange =
+    first && last ? normalizeTrackLoopRange(first.startTime, last.endTime, durationSec) : null;
+
+  const selectedChapters = indexedSelected.map((entry) => entry.chapter);
+  const summaryLabel =
+    selectedChapters.length === 1
+      ? selectedChapters[0]!.label
+      : selectedChapters.length <= 3
+        ? selectedChapters.map((c) => c.label).join(' + ')
+        : `${selectedChapters[0]!.label} + ${selectedChapters.length - 1} parts`;
+
+  return {
+    selectedChapters,
+    segments,
+    boundingRange,
+    isDisjoint: segments.length > 1,
+    summaryLabel,
+  };
+}
+
+/** Returns the ID of the chapter active at `currentTimeSec`, or null if outside all chapters. */
+export function findActiveChapterIdAtTime(
+  chapters: readonly SongChapter[],
+  currentTimeSec: number,
+): string | null {
+  for (const chapter of chapters) {
+    if (currentTimeSec >= chapter.startTime - 0.02 && currentTimeSec < chapter.endTime) {
+      return chapter.id;
+    }
+  }
+  return null;
 }

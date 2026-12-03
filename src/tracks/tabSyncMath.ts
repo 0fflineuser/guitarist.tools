@@ -36,6 +36,11 @@ export interface TabSyncResult {
   readonly audio_duration_sec: number;
   readonly tuning_cents?: number;
   readonly semitone_shift?: number;
+  readonly beat_grid_scale?: number;
+  readonly alignment_mode?: string;
+  readonly tab_bars_count?: number;
+  readonly song_measures_count?: number;
+  readonly alignment_warnings?: readonly string[];
   readonly bars: readonly SyncedBarTiming[];
 }
 
@@ -256,6 +261,8 @@ export function collectSongSectionOptions(
 
 /**
  * Resolves the live `{ bar, step }` tab cursor for the current audio playback time using O(log N) search.
+ * Snaps to the active column's `stepInBar` when a bar has sparse columns so the cursor never disappears
+ * between notes, and uses a tiny epsilon so click-to-seek round-trips land on the exact clicked column.
  * Returns null during intros before bar 0 starts or after the final bar completes.
  */
 export function resolveSyncedTabCursor(
@@ -270,13 +277,14 @@ export function resolveSyncedTabCursor(
   const last = timings[timings.length - 1]!;
   if (t < first.start_sec - 0.04 || t > last.end_sec + 0.15) return null;
 
-  // Binary search for the rightmost bar with start_sec <= t
+  // Binary search for the rightmost bar with start_sec <= t (+ tiny epsilon for float precision)
+  const searchTime = t + 1e-4;
   let lo = 0;
   let hi = timings.length - 1;
   let matchIdx = 0;
   while (lo <= hi) {
     const mid = (lo + hi) >> 1;
-    if (timings[mid]!.start_sec <= t) {
+    if (timings[mid]!.start_sec <= searchTime) {
       matchIdx = mid;
       lo = mid + 1;
     } else {
@@ -290,9 +298,27 @@ export function resolveSyncedTabCursor(
 
   const stepsPerBar = Math.max(1, bar.stepsPerBar || bar.columns.length || 8);
   const barDuration = Math.max(0.05, timing.end_sec - timing.start_sec);
-  const frac = Math.max(0, Math.min(0.9999, (t - timing.start_sec) / barDuration));
-  const step = Math.floor(frac * stepsPerBar);
-  return { bar: timing.bar_index, step };
+  const frac = Math.max(0, Math.min(0.9999, (t - timing.start_sec) / barDuration + 1e-4));
+  const rawStep = Math.floor(frac * stepsPerBar);
+
+  // Snap to the active column in sparse bars (e.g. quarter notes at steps 0, 4, 8, 12 in a 16-step bar)
+  let step = rawStep;
+  if (bar.columns.length > 0) {
+    let activeColStep = bar.columns[0]!.stepInBar;
+    for (let i = 0; i < bar.columns.length; i += 1) {
+      const colStep = bar.columns[i]!.stepInBar;
+      if (colStep <= rawStep) {
+        activeColStep = colStep;
+      } else {
+        break;
+      }
+    }
+    step = activeColStep;
+  } else {
+    step = 0;
+  }
+
+  return { bar: bar.index, step };
 }
 
 /** Converts a clicked tab position `{ bar, step }` back into the real song timestamp in seconds. */
@@ -302,8 +328,12 @@ export function resolveSyncedTabPositionToSeconds(
   bars: readonly TabBar[],
   userOffsetSec = 0,
 ): number | null {
-  const timing = timings[pos.bar];
-  const bar = bars[pos.bar];
+  const barArrayIdx = bars.findIndex((b) => b.index === pos.bar);
+  const resolvedIdx = barArrayIdx >= 0 ? barArrayIdx : pos.bar;
+  const bar = bars[resolvedIdx];
+  const timing =
+    timings[resolvedIdx] ??
+    timings.find((entry) => entry.bar_index === resolvedIdx || entry.bar_index === pos.bar);
   if (!timing || !bar) return null;
 
   const stepsPerBar = Math.max(1, bar.stepsPerBar || bar.columns.length || 8);

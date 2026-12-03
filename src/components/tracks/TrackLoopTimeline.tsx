@@ -2,6 +2,10 @@ import { memo, startTransition, useCallback, useEffect, useId, useMemo, useRef, 
 import { formatTrackTime } from '../../tracks/audioWaveforms';
 import type { EffectiveBeat } from '../../tracks/beatMapMath';
 import {
+  findActiveChapterIdAtTime,
+  type SongChapter,
+} from '../../tracks/songSectionMath';
+import {
   TIMELINE_ZOOM_PRESETS,
   type TimelineViewportWindow,
 } from '../../tracks/timelineViewportMath';
@@ -24,6 +28,11 @@ import {
 } from './timelineCanvasRenderer';
 import styles from './TrackLoopTimeline.module.css';
 
+const MULTI_SELECT_KEY_HINT =
+  typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent)
+    ? '⌘+Click'
+    : 'Ctrl+Click';
+
 export interface TrackLoopTimelineProps {
   readonly currentTime: number;
   readonly duration: number;
@@ -37,6 +46,13 @@ export interface TrackLoopTimelineProps {
   readonly snapToBars: boolean;
   readonly effectiveBeats: readonly EffectiveBeat[];
   readonly downbeatRatios?: readonly number[];
+  readonly chapters?: readonly SongChapter[];
+  readonly selectedChapterIds?: readonly string[];
+  readonly selectedChapterSegments?: readonly TrackLoopRange[];
+  readonly onChapterClick?: (
+    chapterId: string,
+    modifiers: { readonly multi: boolean; readonly range: boolean },
+  ) => void;
   readonly zoom: number;
   readonly viewWindow: TimelineViewportWindow;
   readonly followPlayhead: boolean;
@@ -59,6 +75,8 @@ export interface SongLoopBarProps {
   readonly isPlaying: boolean;
   readonly loopPass: number;
   readonly snapToBars: boolean;
+  readonly selectedChaptersSummary?: string;
+  readonly selectedSegmentCount?: number;
   readonly onToggleSnapToBars: () => void;
   readonly onSetLoopStart: () => void;
   readonly onSetLoopEnd: () => void;
@@ -88,6 +106,10 @@ export const TrackLoopTimeline = memo(function TrackLoopTimeline({
   snapToBars,
   effectiveBeats,
   downbeatRatios,
+  chapters = [],
+  selectedChapterIds = [],
+  selectedChapterSegments = [],
+  onChapterClick,
   zoom,
   viewWindow,
   followPlayhead,
@@ -105,6 +127,8 @@ export const TrackLoopTimeline = memo(function TrackLoopTimeline({
 }: TrackLoopTimelineProps) {
   const scrubberId = useId();
   const trackRef = useRef<HTMLDivElement | null>(null);
+  const chapterStripRef = useRef<HTMLDivElement | null>(null);
+  const lastPlayingChapterIdRef = useRef<string | null>(null);
   const playheadRef = useRef<HTMLSpanElement | null>(null);
   const lastPlayheadHalfPxRef = useRef<number>(-1);
   const timecodeRef = useRef<HTMLSpanElement | null>(null);
@@ -128,13 +152,30 @@ export const TrackLoopTimeline = memo(function TrackLoopTimeline({
   const [isTracking, setIsTracking] = useState(false);
   const [draftLoop, setDraftLoop] = useState<TrackLoopRange | null>(null);
   const [viewportWidth, setViewportWidth] = useState(0);
+  const [focusedChapterIndex, setFocusedChapterIndex] = useState(0);
 
   const snapBeats = snapToBars ? effectiveBeats : undefined;
   const visibleLoop = loopEnabled ? (draftLoop ?? loopRange) : draftLoop;
-  const loopRatios = useMemo<readonly [number, number] | null>(() => {
-    if (!visibleLoop || duration <= 0) return null;
-    return [visibleLoop.startTime / duration, visibleLoop.endTime / duration];
-  }, [visibleLoop, duration]);
+  const hasDisjointSegments = !draftLoop && loopEnabled && selectedChapterSegments.length > 1;
+  const selectedChapterIdSet = useMemo(() => new Set(selectedChapterIds), [selectedChapterIds]);
+
+  const highlightRatios = useMemo<readonly (readonly [number, number])[]>(() => {
+    if (duration <= 0) return [];
+    if (hasDisjointSegments) {
+      return selectedChapterSegments.map((seg) => [seg.startTime / duration, seg.endTime / duration]);
+    }
+    if (!visibleLoop) return [];
+    return [[visibleLoop.startTime / duration, visibleLoop.endTime / duration]];
+  }, [duration, hasDisjointSegments, selectedChapterSegments, visibleLoop]);
+
+  const chapterDividerRatios = useMemo<readonly number[] | undefined>(() => {
+    if (chapters.length === 0 || duration <= 0) return undefined;
+    const ratios: number[] = [];
+    for (const ch of chapters) {
+      ratios.push(ch.startTime / duration);
+    }
+    return ratios;
+  }, [chapters, duration]);
 
   // Re-measure & redraw cleanly after layout settles so opening the video panel or dragging the splitter stays 60fps
   useEffect(() => {
@@ -255,8 +296,23 @@ export const TrackLoopTimeline = memo(function TrackLoopTimeline({
       if (didBlit || forceCanvas) {
         lastCanvasBlitAtRef.current = nowMs;
       }
+
+      if (chapters.length > 0 && chapterStripRef.current) {
+        const activeId = findActiveChapterIdAtTime(chapters, timeSec);
+        if (activeId !== lastPlayingChapterIdRef.current) {
+          lastPlayingChapterIdRef.current = activeId;
+          const buttons = chapterStripRef.current.querySelectorAll<HTMLButtonElement>('[data-chapter-id]');
+          for (const btn of buttons) {
+            if (btn.dataset.chapterId === activeId) {
+              btn.dataset.playing = 'true';
+            } else {
+              delete btn.dataset.playing;
+            }
+          }
+        }
+      }
     },
-    [duration, viewWindow, viewportWidth, zoom],
+    [duration, viewWindow, viewportWidth, zoom, chapters],
   );
 
   // Rebuild static master waveform layers ONLY when peaks, zoom window, beats, or width change
@@ -303,8 +359,9 @@ export const TrackLoopTimeline = memo(function TrackLoopTimeline({
       height,
       dpr,
       masterPeaks,
-      loopRatios,
+      highlightRatios,
       viewWindow,
+      chapterDividerRatios,
     );
     minimapCacheRef.current = nextCache;
     paintLivePosition(getCurrentTime(), true);
@@ -317,7 +374,7 @@ export const TrackLoopTimeline = memo(function TrackLoopTimeline({
         nextCache.base.height = 0;
       }
     };
-  }, [masterPeaks, loopRatios, viewWindow, viewportWidth, getCurrentTime, paintLivePosition]);
+  }, [masterPeaks, highlightRatios, chapterDividerRatios, viewWindow, viewportWidth, getCurrentTime, paintLivePosition]);
 
   // Subscribe to 60fps audio clock directly for zero-React-render playhead & canvas updates
   useEffect(() => {
@@ -439,6 +496,38 @@ export const TrackLoopTimeline = memo(function TrackLoopTimeline({
   const visibleStartSec = viewWindow.startRatio * duration;
   const visibleEndSec = viewWindow.endRatio * duration;
 
+  const hasNativeFocusGroup =
+    typeof HTMLElement !== 'undefined' && 'focusGroup' in HTMLElement.prototype;
+
+  const handleChapterKeyDown = useCallback(
+    (event: React.KeyboardEvent<HTMLButtonElement>, index: number) => {
+      if (hasNativeFocusGroup || chapters.length <= 1) return;
+      const isRtl =
+        chapterStripRef.current &&
+        typeof window !== 'undefined' &&
+        window.getComputedStyle(chapterStripRef.current).direction === 'rtl';
+      let nextIndex: number | null = null;
+      if (event.key === 'ArrowRight') {
+        nextIndex = (index + (isRtl ? -1 : 1) + chapters.length) % chapters.length;
+      } else if (event.key === 'ArrowLeft') {
+        nextIndex = (index + (isRtl ? 1 : -1) + chapters.length) % chapters.length;
+      } else if (event.key === 'Home') {
+        nextIndex = 0;
+      } else if (event.key === 'End') {
+        nextIndex = chapters.length - 1;
+      }
+      if (nextIndex === null) return;
+      event.preventDefault();
+      setFocusedChapterIndex(nextIndex);
+      const buttons = chapterStripRef.current?.querySelectorAll<HTMLButtonElement>('[data-chapter-id]');
+      buttons?.[nextIndex]?.focus();
+    },
+    [chapters.length, hasNativeFocusGroup],
+  );
+
+  const hasVisibleChapters = chapters.length > 0 && duration > 0;
+  const clampedFocusIdx = Math.min(focusedChapterIndex, Math.max(0, chapters.length - 1));
+
   return (
     <div className={styles.masterTimelineSection}>
       <div className={styles.timelineMetaBar}>
@@ -526,33 +615,86 @@ export const TrackLoopTimeline = memo(function TrackLoopTimeline({
         </div>
       </div>
 
-      <div
-        className={`${styles.minimapWrap} ${zoom <= 1.01 ? styles.minimapFull : ''}`}
-        title={zoom > 1.01 ? 'Click or drag to pan across the full song' : 'Full-song overview (zoom in to pan a section)'}
-      >
-        <canvas
-          ref={minimapCanvasRef}
-          className={styles.minimapCanvas}
-          onPointerDown={(event) => {
-            if (event.button !== 0 || disabled) return;
-            isMinimapDraggingRef.current = true;
-            event.currentTarget.setPointerCapture(event.pointerId);
-            handleMinimapPointer(event);
-          }}
-          onPointerMove={(event) => {
-            if (!isMinimapDraggingRef.current) return;
-            handleMinimapPointer(event);
-          }}
-          onPointerUp={(event) => {
-            isMinimapDraggingRef.current = false;
-            if (event.currentTarget.hasPointerCapture(event.pointerId)) {
-              event.currentTarget.releasePointerCapture(event.pointerId);
-            }
-          }}
-          onPointerCancel={() => {
-            isMinimapDraggingRef.current = false;
-          }}
-        />
+      <div className={styles.overviewStack}>
+        {hasVisibleChapters && (
+          <div
+            ref={chapterStripRef}
+            role="toolbar"
+            aria-label="Song sections"
+            className={styles.chapterStrip}
+            {...(hasNativeFocusGroup ? { focusgroup: 'toolbar wrap' } : {})}
+          >
+            {chapters.map((chapter, idx) => {
+              const leftPct = (chapter.startTime / duration) * 100;
+              const widthPct = ((chapter.endTime - chapter.startTime) / duration) * 100;
+              const isSelected = selectedChapterIdSet.has(chapter.id);
+              const barRangeText =
+                chapter.endBarNumber > chapter.startBarNumber
+                  ? `Bars ${chapter.startBarNumber}–${chapter.endBarNumber}`
+                  : `Bar ${chapter.startBarNumber}`;
+              const timeRangeText = `${formatTrackTime(chapter.startTime)}–${formatTrackTime(chapter.endTime)}`;
+              const tooltip = `${chapter.label} · ${barRangeText} (${timeRangeText}) — Click to select, ${MULTI_SELECT_KEY_HINT} for multiple`;
+              return (
+                <button
+                  key={chapter.id}
+                  type="button"
+                  data-chapter-id={chapter.id}
+                  className={styles.chapterChip}
+                  style={{
+                    insetInlineStart: `${leftPct}%`,
+                    inlineSize: `${widthPct}%`,
+                  }}
+                  aria-pressed={isSelected}
+                  aria-label={`${chapter.label}, ${barRangeText}, ${timeRangeText}`}
+                  title={tooltip}
+                  tabIndex={hasNativeFocusGroup ? undefined : idx === clampedFocusIdx ? 0 : -1}
+                  disabled={disabled}
+                  onFocus={() => setFocusedChapterIndex(idx)}
+                  onKeyDown={(event) => handleChapterKeyDown(event, idx)}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    if (disabled || !onChapterClick) return;
+                    onChapterClick(chapter.id, {
+                      multi: event.metaKey || event.ctrlKey,
+                      range: event.shiftKey,
+                    });
+                  }}
+                >
+                  <span className={styles.chapterLabelText}>{chapter.label}</span>
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        <div
+          className={`${styles.minimapWrap} ${hasVisibleChapters ? styles.minimapWithChapters : ''} ${zoom <= 1.01 ? styles.minimapFull : ''}`}
+          title={zoom > 1.01 ? 'Click or drag to pan across the full song' : 'Full-song overview (zoom in to pan a section)'}
+        >
+          <canvas
+            ref={minimapCanvasRef}
+            className={styles.minimapCanvas}
+            onPointerDown={(event) => {
+              if (event.button !== 0 || disabled) return;
+              isMinimapDraggingRef.current = true;
+              event.currentTarget.setPointerCapture(event.pointerId);
+              handleMinimapPointer(event);
+            }}
+            onPointerMove={(event) => {
+              if (!isMinimapDraggingRef.current) return;
+              handleMinimapPointer(event);
+            }}
+            onPointerUp={(event) => {
+              isMinimapDraggingRef.current = false;
+              if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+                event.currentTarget.releasePointerCapture(event.pointerId);
+              }
+            }}
+            onPointerCancel={() => {
+              isMinimapDraggingRef.current = false;
+            }}
+          />
+        </div>
       </div>
 
       <label htmlFor={scrubberId} className="sr-only">
@@ -591,7 +733,20 @@ export const TrackLoopTimeline = memo(function TrackLoopTimeline({
               aria-hidden="true"
             />
 
-            {visibleLoop && (
+            {hasDisjointSegments && duration > 0 ? (
+              selectedChapterSegments.map((seg, idx) => {
+                const startPct = (seg.startTime / duration) * 100;
+                const widthPct = ((seg.endTime - seg.startTime) / duration) * 100;
+                return (
+                  <div
+                    key={`chapter-seg-${idx}-${seg.startTime.toFixed(2)}`}
+                    className={styles.loopRegion}
+                    style={{ insetInlineStart: `${startPct}%`, inlineSize: `${widthPct}%` }}
+                    aria-hidden="true"
+                  />
+                );
+              })
+            ) : visibleLoop ? (
               <>
                 <div
                   className={styles.loopRegion}
@@ -633,7 +788,7 @@ export const TrackLoopTimeline = memo(function TrackLoopTimeline({
                   }}
                 />
               </>
-            )}
+            ) : null}
 
             <span
               ref={playheadRef}
@@ -677,13 +832,16 @@ export const SongLoopBar = memo(function SongLoopBar({
   isPlaying,
   loopPass,
   snapToBars,
+  selectedChaptersSummary,
+  selectedSegmentCount = 0,
   onToggleSnapToBars,
   onSetLoopStart,
   onSetLoopEnd,
   onZoomToLoop,
   onClearLoopRange,
 }: SongLoopBarProps) {
-  const barLabel = loopRange ? formatLoopBarRange(loopRange, effectiveBeats) : null;
+  const barLabel =
+    loopRange && selectedSegmentCount <= 1 ? formatLoopBarRange(loopRange, effectiveBeats) : null;
   const hasBeats = effectiveBeats.length > 0;
 
   return (
@@ -691,14 +849,27 @@ export const SongLoopBar = memo(function SongLoopBar({
       <div className={styles.loopMeta}>
         {loopRange ? (
           <>
-            <Badge tone="accent">
-              Loop {formatTrackTime(loopRange.startTime)} – {formatTrackTime(loopRange.endTime)}
-            </Badge>
+            {selectedChaptersSummary ? (
+              <Badge tone="accent">
+                {selectedSegmentCount > 1
+                  ? `${selectedSegmentCount} Sections: ${selectedChaptersSummary}`
+                  : `Section: ${selectedChaptersSummary}`}
+              </Badge>
+            ) : (
+              <Badge tone="accent">
+                Loop {formatTrackTime(loopRange.startTime)} – {formatTrackTime(loopRange.endTime)}
+              </Badge>
+            )}
+            {selectedChaptersSummary && selectedSegmentCount <= 1 && (
+              <Badge tone="neutral">
+                {formatTrackTime(loopRange.startTime)} – {formatTrackTime(loopRange.endTime)}
+              </Badge>
+            )}
             {barLabel && <Badge tone="neutral">{barLabel}</Badge>}
             {isPlaying && <Badge tone="success">Pass {loopPass}</Badge>}
           </>
         ) : (
-          <span>Drag across the song waveform (or Alt+Drag anytime) or click Set A / Set B to loop a section.</span>
+          <span>Drag across the song waveform (or Alt+Drag anytime), click a section label above, or use Set A / Set B to loop.</span>
         )}
       </div>
 

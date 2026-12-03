@@ -99,6 +99,47 @@ describe('tabSyncMath', () => {
     );
   });
 
+  it('snaps cursor to active sparse columns and round-trips clicked positions without float drift', () => {
+    const sparseBars: TabBar[] = [
+      {
+        index: 0,
+        stepsPerBar: 16,
+        beats: 4,
+        columns: [0, 4, 8, 12].map((stepInBar) => ({
+          id: `0-${stepInBar}`,
+          barIndex: 0,
+          stepInBar,
+          notes: [],
+        })),
+      },
+      {
+        index: 1,
+        stepsPerBar: 8,
+        beats: 4,
+        columns: [], // Whole-bar rest
+      },
+    ];
+    const timings: SyncedBarTiming[] = [
+      { bar_index: 0, start_sec: 12.3456, end_sec: 14.1234 },
+      { bar_index: 1, start_sec: 14.1234, end_sec: 15.9012 },
+    ];
+
+    for (const step of [0, 4, 8, 12]) {
+      const seekSec = resolveSyncedTabPositionToSeconds({ bar: 0, step }, timings, sparseBars, 0);
+      expect(seekSec).not.toBeNull();
+      expect(resolveSyncedTabCursor(seekSec!, timings, sparseBars, 0)).toEqual({ bar: 0, step });
+    }
+
+    // Mid-beat time between step 4 and step 8 snaps cleanly to column 4 (never a missing step)
+    const midBeat = 12.3456 + (6 / 16) * (14.1234 - 12.3456);
+    expect(resolveSyncedTabCursor(midBeat, timings, sparseBars, 0)).toEqual({ bar: 0, step: 4 });
+
+    // Empty whole-bar rest resolves to step 0 and seeks to bar start
+    const restSec = resolveSyncedTabPositionToSeconds({ bar: 1, step: 0 }, timings, sparseBars, 0);
+    expect(restSec).toBeCloseTo(14.1234, 4);
+    expect(resolveSyncedTabCursor(restSec!, timings, sparseBars, 0)).toEqual({ bar: 1, step: 0 });
+  });
+
   it('loads distinct song section options with bar ranges from matching tabs', () => {
     const seekBars = makeDummyBars(6, 8).map((bar, idx) => ({
       ...bar,

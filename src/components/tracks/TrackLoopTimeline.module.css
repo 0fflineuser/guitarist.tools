@@ -110,6 +110,118 @@
     color: var(--text-primary);
   }
 
+  /* Overview stack combining song chapter labels directly above the full-song overview minimap */
+  .overviewStack {
+    inline-size: 100%;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .chapterStrip {
+    position: relative;
+    inline-size: 100%;
+    block-size: 1.5rem;
+    border: 1px solid var(--border-subtle);
+    border-block-end: 0;
+    border-radius: var(--radius-sm) var(--radius-sm) 0 0;
+    background: color-mix(in oklab, var(--surface-elevated) 70%, var(--surface-sunken));
+    overflow: hidden;
+  }
+
+  .chapterChip {
+    position: absolute;
+    inset-block: 0;
+    min-inline-size: 0;
+    padding-inline: 0.35rem;
+    display: flex;
+    align-items: center;
+    justify-content: flex-start;
+    border: 0;
+    border-inline-end: 1px solid color-mix(in oklab, var(--border-strong) 75%, transparent);
+    background: transparent;
+    color: var(--text-secondary);
+    font-size: 0.6875rem;
+    font-weight: var(--weight-medium);
+    letter-spacing: 0.01em;
+    line-height: 1;
+    cursor: pointer;
+    text-align: start;
+    user-select: none;
+    overflow: hidden;
+  }
+
+  .chapterChip:last-child {
+    border-inline-end: 0;
+  }
+
+  .chapterChip:disabled {
+    opacity: 0.45;
+    cursor: default;
+  }
+
+  .chapterChip:focus-visible {
+    outline: 2px solid var(--accent-primary);
+    outline-offset: -2px;
+    z-index: 2;
+  }
+
+  .chapterChip[data-playing='true'] {
+    color: var(--text-primary);
+    background: color-mix(in oklab, var(--accent-primary) 10%, transparent);
+    box-shadow: inset 0 2px 0 0 color-mix(in oklab, var(--accent-primary) 85%, transparent);
+  }
+
+  .chapterChip[aria-pressed='true'] {
+    color: var(--text-primary);
+    font-weight: var(--weight-semibold);
+    background: color-mix(in oklab, var(--accent-primary) 28%, var(--surface-elevated));
+    box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--accent-primary) 78%, transparent);
+    z-index: 1;
+  }
+
+  .chapterChip[aria-pressed='true'][data-playing='true'] {
+    box-shadow:
+      inset 0 2px 0 0 var(--accent-primary),
+      inset 0 0 0 1px color-mix(in oklab, var(--accent-primary) 85%, transparent);
+  }
+
+  @media (hover: hover) {
+    .chapterChip:hover:not(:disabled) {
+      color: var(--text-primary);
+      background: color-mix(in oklab, var(--accent-primary) 16%, var(--surface-elevated));
+    }
+
+    .chapterChip[aria-pressed='true']:hover:not(:disabled) {
+      background: color-mix(in oklab, var(--accent-primary) 34%, var(--surface-elevated));
+    }
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .chapterChip {
+      transition:
+        background-color var(--duration-fast) var(--ease-standard),
+        color var(--duration-fast) var(--ease-standard),
+        box-shadow var(--duration-fast) var(--ease-standard);
+    }
+  }
+
+  @media (forced-colors: active) {
+    .chapterChip[aria-pressed='true'] {
+      background: Highlight;
+      color: HighlightText;
+      forced-color-adjust: none;
+    }
+  }
+
+  .chapterLabelText {
+    display: block;
+    min-inline-size: 0;
+    inline-size: 100%;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
   /* Persistent full-song overview minimap (always reserved so zooming causes zero layout shift) */
   .minimapWrap {
     inline-size: 100%;
@@ -118,6 +230,10 @@
     border: 1px solid var(--border-subtle);
     background: var(--surface-sunken);
     overflow: hidden;
+  }
+
+  .minimapWithChapters {
+    border-radius: 0 0 var(--radius-sm) var(--radius-sm);
   }
 
   .minimapFull .minimapCanvas {

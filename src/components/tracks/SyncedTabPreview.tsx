@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { memo, useCallback, useId, useMemo, useRef, type CSSProperties } from 'react';
 import type { TabPos } from '../../audio/guitarSynth';
 import {
   clampSyncedTabZoom,
@@ -10,10 +10,10 @@ import {
 import {
   resolveSyncedTabCursor,
   resolveSyncedTabPositionToSeconds,
+  type SyncedBarTiming,
   type SyncedTabCandidate,
   type TabSyncResult,
 } from '../../tracks/tabSyncMath';
-import { syncTrackTab } from '../../tracks/tracksApi';
 import type { PlaybackTimeListener } from '../../tracks/useMultiTrackAudio';
 import { TabSheetView } from '../tabs/TabSheetView';
 import { Badge, Button, Card } from '../ui/Primitives';
@@ -23,11 +23,13 @@ const EMPTY_MATCH_MAP: Record<string, 'hit' | 'miss'> = {};
 const NOOP_LOOP_CHANGE = () => {};
 
 interface SyncedTabPreviewProps {
-  readonly apiBaseUrl: string;
-  readonly jobId: string;
   readonly candidates: readonly SyncedTabCandidate[];
   readonly selectedKey: string;
   readonly autoMatchedKey: string | null;
+  readonly activeSync: TabSyncResult | null;
+  readonly fallbackBarTimings?: readonly SyncedBarTiming[];
+  readonly isPendingSync: boolean;
+  readonly syncError: string | null;
   readonly getCurrentTime: () => number;
   readonly subscribeTime: (listener: PlaybackTimeListener) => () => void;
   readonly isPlaying: boolean;
@@ -38,18 +40,15 @@ interface SyncedTabPreviewProps {
   readonly onExpandedChange: (expanded: boolean) => void;
   readonly onUserOffsetSecChange: (offsetSec: number) => void;
   readonly onSelectKey: (key: string) => void;
+  readonly onForceResync: () => void;
+  readonly onClearSyncError: () => void;
   readonly onSeekSong: (timeSeconds: number) => void;
   readonly onClose: () => void;
-  readonly onSyncReady?: (
-    sync: TabSyncResult,
-    tab: SyncedTabCandidate,
-    userOffsetSec: number,
-  ) => void;
 }
 
 interface SyncedTabSheetContentProps {
   readonly tab: SyncedTabCandidate;
-  readonly activeSync: TabSyncResult | null;
+  readonly barTimings: readonly SyncedBarTiming[];
   readonly userOffsetSec: number;
   readonly getCurrentTime: () => number;
   readonly subscribeTime: (listener: PlaybackTimeListener) => () => void;
@@ -71,7 +70,7 @@ function formatOffsetMs(offsetSec: number): string {
  */
 const SyncedTabSheetContent = memo(function SyncedTabSheetContent({
   tab,
-  activeSync,
+  barTimings,
   userOffsetSec,
   getCurrentTime,
   subscribeTime,
@@ -87,9 +86,10 @@ const SyncedTabSheetContent = memo(function SyncedTabSheetContent({
       let lastBar = -1;
       let lastStep = -1;
       const syncCursor = (timeSec: number) => {
-        const next = activeSync
-          ? resolveSyncedTabCursor(timeSec, activeSync.bars, tab.bars, userOffsetSec)
-          : null;
+        const next =
+          barTimings.length > 0
+            ? resolveSyncedTabCursor(timeSec, barTimings, tab.bars, userOffsetSec)
+            : null;
         const nextBar = next?.bar ?? -1;
         const nextStep = next?.step ?? -1;
         if (nextBar === lastBar && nextStep === lastStep) return;
@@ -99,7 +99,8 @@ const SyncedTabSheetContent = memo(function SyncedTabSheetContent({
         listener(nextBar >= 0 && nextStep >= 0 ? { bar: nextBar, step: nextStep } : null);
         if (barChanged && barCounterRef.current) {
           if (nextBar >= 0) {
-            const barNum = tab.bars[nextBar]?.barNumber ?? nextBar + 1;
+            const matchedBar = tab.bars.find((b) => b.index === nextBar) ?? tab.bars[nextBar];
+            const barNum = matchedBar?.barNumber ?? nextBar + 1;
             barCounterRef.current.textContent = `Bar ${barNum} / ${tab.bars.length}`;
           } else {
             barCounterRef.current.textContent = '';
@@ -109,7 +110,7 @@ const SyncedTabSheetContent = memo(function SyncedTabSheetContent({
       syncCursor(getCurrentTime());
       return subscribeTime(syncCursor);
     },
-    [activeSync, tab.bars, userOffsetSec, getCurrentTime, subscribeTime],
+    [barTimings, tab.bars, userOffsetSec, getCurrentTime, subscribeTime],
   );
 
   const safeZoom = clampSyncedTabZoom(tabZoom);
@@ -160,11 +161,13 @@ const SyncedTabSheetContent = memo(function SyncedTabSheetContent({
 });
 
 export const SyncedTabPreview = memo(function SyncedTabPreview({
-  apiBaseUrl,
-  jobId,
   candidates,
   selectedKey,
   autoMatchedKey,
+  activeSync,
+  fallbackBarTimings = [],
+  isPendingSync,
+  syncError,
   getCurrentTime,
   subscribeTime,
   isPlaying,
@@ -175,90 +178,44 @@ export const SyncedTabPreview = memo(function SyncedTabPreview({
   onExpandedChange,
   onUserOffsetSecChange,
   onSelectKey,
+  onForceResync,
+  onClearSyncError,
   onSeekSong,
   onClose,
-  onSyncReady,
 }: SyncedTabPreviewProps) {
   const selectId = useId();
-  const [syncResult, setSyncResult] = useState<TabSyncResult | null>(null);
-  const [syncedForKey, setSyncedForKey] = useState<string | null>(null);
-  const [syncError, setSyncError] = useState<string | null>(null);
-  const [isSyncing, setIsSyncing] = useState(false);
 
   const selectedTab = useMemo(
     () => candidates.find((c) => c.key === selectedKey) ?? null,
     [candidates, selectedKey],
   );
 
-  const runSync = useCallback(
-    async (tab: SyncedTabCandidate, force: boolean) => {
-      setIsSyncing(true);
-      setSyncError(null);
-      try {
-        const result = await syncTrackTab(apiBaseUrl, jobId, {
-          bpm: tab.bpm,
-          role: tab.role,
-          bars: tab.bars,
-          force,
-        });
-        setSyncResult(result);
-        setSyncedForKey(tab.key);
-      } catch (err: unknown) {
-        setSyncError(
-          err instanceof Error ? err.message : 'Failed to synchronize tablature with audio.',
-        );
-      } finally {
-        setIsSyncing(false);
+  // Use audio-synced timings when ready; fall back to beat-map-estimated or BPM timings so
+  // clicking anywhere on the tab immediately moves the cursor and navigates the song.
+  const effectiveBarTimings = useMemo<readonly SyncedBarTiming[]>(() => {
+    if (activeSync && activeSync.bars.length > 0) return activeSync.bars;
+    if (fallbackBarTimings.length > 0) return fallbackBarTimings;
+    if (!selectedTab || selectedTab.bars.length === 0) return [];
+    let currentBpm = Math.max(35, Math.min(320, selectedTab.bpm || 120));
+    let cursorSec = 0;
+    return selectedTab.bars.map((bar, idx) => {
+      if (bar.bpm && bar.bpm >= 35) {
+        currentBpm = Math.max(35, Math.min(320, bar.bpm));
       }
-    },
-    [apiBaseUrl, jobId],
-  );
-
-  useEffect(() => {
-    if (!selectedTab) return;
-    let cancelled = false;
-    const syncSelected = async () => {
-      try {
-        const result = await syncTrackTab(apiBaseUrl, jobId, {
-          bpm: selectedTab.bpm,
-          role: selectedTab.role,
-          bars: selectedTab.bars,
-          force: false,
-        });
-        if (cancelled) return;
-        setSyncResult(result);
-        setSyncedForKey(selectedTab.key);
-        setSyncError(null);
-      } catch (err: unknown) {
-        if (cancelled) return;
-        setSyncError(
-          err instanceof Error ? err.message : 'Failed to synchronize tablature with audio.',
-        );
-      } finally {
-        if (!cancelled) setIsSyncing(false);
-      }
-    };
-    void syncSelected();
-    return () => {
-      cancelled = true;
-    };
-  }, [apiBaseUrl, jobId, selectedTab]);
-
-  const activeSync = syncedForKey === selectedTab?.key ? syncResult : null;
-  const isPendingSync = Boolean(selectedTab && !activeSync && !syncError) || isSyncing;
-
-  useEffect(() => {
-    if (activeSync && selectedTab && onSyncReady) {
-      onSyncReady(activeSync, selectedTab, userOffsetSec);
-    }
-  }, [activeSync, selectedTab, userOffsetSec, onSyncReady]);
+      const beats = Math.max(0.5, bar.beats || 4);
+      const dur = beats * (60 / currentBpm);
+      const startSec = cursorSec;
+      cursorSec += dur;
+      return { bar_index: idx, start_sec: startSec, end_sec: cursorSec };
+    });
+  }, [activeSync, fallbackBarTimings, selectedTab]);
 
   const handleJumpToPos = useCallback(
     (pos: TabPos) => {
-      if (!selectedTab || !activeSync) return;
+      if (!selectedTab || effectiveBarTimings.length === 0) return;
       const targetSec = resolveSyncedTabPositionToSeconds(
         pos,
-        activeSync.bars,
+        effectiveBarTimings,
         selectedTab.bars,
         userOffsetSec,
       );
@@ -266,11 +223,21 @@ export const SyncedTabPreview = memo(function SyncedTabPreview({
         onSeekSong(targetSec);
       }
     },
-    [selectedTab, activeSync, userOffsetSec, onSeekSong],
+    [selectedTab, effectiveBarTimings, userOffsetSec, onSeekSong],
   );
 
   const safeTabZoom = clampSyncedTabZoom(tabZoom);
   const confidencePct = activeSync ? Math.round(activeSync.confidence * 100) : null;
+  const alignmentSummary = activeSync
+    ? activeSync.alignment_mode === 'measure_locked'
+      ? 'Measure-locked'
+      : activeSync.alignment_mode === 'beat_hsmm'
+        ? 'Beat-anchored'
+        : 'Audio DTW'
+    : null;
+  const warningsText = activeSync?.alignment_warnings?.length
+    ? activeSync.alignment_warnings.join(' ')
+    : null;
 
   return (
     <Card className={styles.panel}>
@@ -283,8 +250,10 @@ export const SyncedTabPreview = memo(function SyncedTabPreview({
           {isPendingSync ? (
             <Badge tone="info">Syncing with guitar stem…</Badge>
           ) : activeSync ? (
-            <Badge tone="success">
-              Synced · {confidencePct}% ({activeSync.stem_used})
+            <Badge
+              tone={confidencePct !== null && confidencePct < 45 ? 'danger' : 'success'}
+            >
+              {alignmentSummary} · {confidencePct}% ({activeSync.stem_used})
             </Badge>
           ) : selectedTab ? (
             <Badge tone="neutral">Ready</Badge>
@@ -293,6 +262,11 @@ export const SyncedTabPreview = memo(function SyncedTabPreview({
           )}
           {selectedTab && selectedTab.key === autoMatchedKey && (
             <Badge tone="accent">Auto-Matched</Badge>
+          )}
+          {warningsText && (
+            <span title={warningsText}>
+              <Badge tone="info">Alignment Note</Badge>
+            </span>
           )}
         </div>
 
@@ -311,8 +285,8 @@ export const SyncedTabPreview = memo(function SyncedTabPreview({
               size="sm"
               icon="sync"
               disabled={isPendingSync}
-              title="Re-run guitar-stem synchronization for this tab"
-              onClick={() => void runSync(selectedTab, true)}
+              title="Re-run measure-locked guitar-stem synchronization for this tab"
+              onClick={onForceResync}
             >
               Re-Sync
             </Button>
@@ -339,7 +313,7 @@ export const SyncedTabPreview = memo(function SyncedTabPreview({
             className={styles.select}
             value={selectedKey}
             onChange={(e) => {
-              setSyncError(null);
+              onClearSyncError();
               onUserOffsetSecChange(0);
               onSelectKey(e.target.value);
             }}
@@ -438,7 +412,7 @@ export const SyncedTabPreview = memo(function SyncedTabPreview({
       {selectedTab ? (
         <SyncedTabSheetContent
           tab={selectedTab}
-          activeSync={activeSync}
+          barTimings={effectiveBarTimings}
           userOffsetSec={userOffsetSec}
           getCurrentTime={getCurrentTime}
           subscribeTime={subscribeTime}
