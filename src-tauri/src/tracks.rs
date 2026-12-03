@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 
+use crate::python_env;
 use crate::runtime_pack;
 use crate::sidecars;
 use crate::storage::DesktopStorage;
@@ -357,8 +358,7 @@ fn is_windows_store_stub(path: &Path) -> bool {
 
 #[cfg(target_os = "windows")]
 fn resolve_windows_py_launcher(ver_flag: &str) -> Option<PathBuf> {
-    let mut cmd = Command::new("py");
-    uv_bootstrap::sanitize_child_env(&mut cmd);
+    let mut cmd = python_env::python_command(Path::new("py"));
     cmd.args([ver_flag, "-c", "import sys; print(sys.executable)"])
         .env("PATH", augmented_path_env())
         .stdout(Stdio::piped())
@@ -454,8 +454,7 @@ fn probe_python_expr(python: &Path, expr: &str) -> bool {
     if is_windows_store_stub(python) {
         return false;
     }
-    let mut cmd = Command::new(python);
-    uv_bootstrap::sanitize_child_env(&mut cmd);
+    let mut cmd = python_env::python_command(python);
     cmd.args(["-c", expr])
         .env("PATH", augmented_path_env())
         .stdout(Stdio::null())
@@ -488,8 +487,7 @@ fn probe_python_capabilities(python: &Path) -> PythonCapabilities {
         "s = all(has(m) for m in ('fastapi','uvicorn','multipart','soundfile','scipy','faster_whisper')); ",
         "print(f'{int(t)}{int(b)}{int(s)}')"
     );
-    let mut cmd = Command::new(python);
-    uv_bootstrap::sanitize_child_env(&mut cmd);
+    let mut cmd = python_env::python_command(python);
     cmd.args(["-c", expr])
         .env("PATH", augmented_path_env())
         .stdout(Stdio::piped())
@@ -644,8 +642,7 @@ fn spawn_uvicorn(
         .map(Stdio::from)
         .unwrap_or_else(|_| Stdio::null());
 
-    let mut cmd = Command::new(python_path);
-    uv_bootstrap::sanitize_child_env(&mut cmd);
+    let mut cmd = python_env::python_command(python_path);
     cmd.args([
         "-m",
         "uvicorn",
@@ -944,8 +941,7 @@ fn run_checked_step(
     cwd: &Path,
     error_prefix: &str,
 ) -> Result<(), String> {
-    let mut cmd = Command::new(bin);
-    uv_bootstrap::sanitize_child_env(&mut cmd);
+    let mut cmd = python_env::python_command(bin);
     cmd.args(args)
         .current_dir(cwd)
         .env("PATH", augmented_path_env());

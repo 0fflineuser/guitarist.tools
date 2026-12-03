@@ -13,6 +13,7 @@ use std::process::{Command, Stdio};
 use tauri::{AppHandle, Emitter};
 use zip::ZipArchive;
 
+use crate::python_env;
 use crate::runtime_pack;
 use crate::storage::DesktopStorage;
 
@@ -284,8 +285,7 @@ pub fn create_managed_venv(
         ),
     );
 
-    let mut cmd = Command::new(uv_bin);
-    sanitize_child_env(&mut cmd);
+    let mut cmd = python_env::python_command(uv_bin);
     cmd.args([
         "venv",
         "--clear",
@@ -320,8 +320,7 @@ pub fn uv_pip_install(
     path_env: &str,
     error_prefix: &str,
 ) -> Result<(), String> {
-    let mut cmd = Command::new(uv_bin);
-    sanitize_child_env(&mut cmd);
+    let mut cmd = python_env::python_command(uv_bin);
     cmd.args(["pip", "install", "--python", &venv_python.to_string_lossy()])
         .args(extra_args)
         .current_dir(cwd)
@@ -341,8 +340,7 @@ pub fn uv_pip_install(
 }
 
 fn probe_uv(bin: &Path, path_env: &str) -> bool {
-    let mut cmd = Command::new(bin);
-    sanitize_child_env(&mut cmd);
+    let mut cmd = python_env::python_command(bin);
     cmd.arg("--version")
         .env("PATH", path_env)
         .stdout(Stdio::null())
