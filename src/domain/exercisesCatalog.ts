@@ -2,6 +2,7 @@ import type { RhythmPatternId } from './rhythm';
 
 export type ExerciseTabId =
   | 'gallop-sync'
+  | 'call-response'
   | 'bending'
   | 'legato'
   | 'caged-shapes'
@@ -25,6 +26,12 @@ export const INTERACTIVE_EXERCISES: readonly InteractiveExerciseSpec[] = [
     label: 'Gallop & Rhythm Sync',
     icon: 'graphic_eq',
     description: 'Real-time onset detection for gallops, reverse gallops, downpicking, and 16ths.',
+  },
+  {
+    id: 'call-response',
+    label: 'Call & Response',
+    icon: 'hearing',
+    description: 'Listen to a 1–2 bar rhythmic guitar motif and echo it back with millisecond timing grading.',
   },
   {
     id: 'bending',
@@ -56,6 +63,9 @@ const EXERCISE_TAB_ALIASES: Readonly<Record<string, ExerciseTabId>> = {
   'gallop-sync': 'gallop-sync',
   gallop: 'gallop-sync',
   rhythm: 'gallop-sync',
+  'call-response': 'call-response',
+  'call-and-response': 'call-response',
+  call: 'call-response',
   bending: 'bending',
   bend: 'bending',
   legato: 'legato',

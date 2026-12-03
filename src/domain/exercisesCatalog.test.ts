@@ -7,15 +7,24 @@ import {
 } from './exercisesCatalog';
 
 describe('exercisesCatalog', () => {
-  it('should expose all five standalone interactive exercises with unique ids', () => {
+  it('should expose all six standalone interactive exercises with unique ids', () => {
     const ids = INTERACTIVE_EXERCISES.map((ex) => ex.id);
 
-    expect(ids).toEqual(['gallop-sync', 'bending', 'legato', 'caged-shapes', 'scale-heatmap']);
+    expect(ids).toEqual([
+      'gallop-sync',
+      'call-response',
+      'bending',
+      'legato',
+      'caged-shapes',
+      'scale-heatmap',
+    ]);
     expect(new Set(ids).size).toBe(ids.length);
   });
 
   it('should parse valid exercise tab query params and legacy aliases', () => {
     expect(parseExerciseTabParam('gallop-sync')).toBe('gallop-sync');
+    expect(parseExerciseTabParam('call-response')).toBe('call-response');
+    expect(parseExerciseTabParam('call-and-response')).toBe('call-response');
     expect(parseExerciseTabParam('bending')).toBe('bending');
     expect(parseExerciseTabParam('legato')).toBe('legato');
     expect(parseExerciseTabParam('caged-shapes')).toBe('caged-shapes');

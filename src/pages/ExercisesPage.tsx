@@ -6,6 +6,7 @@ import { CagedStepper, type CagedDrillMode } from '../components/fretboard/Caged
 import { LegatoDrill } from '../components/legato/LegatoDrill';
 import { MetronomeDeck } from '../components/metronome/MetronomeDeck';
 import { NativeCoreAudioSync } from '../components/rhythm/NativeCoreAudioSync';
+import { CallResponseDrill } from '../components/rhythm/CallResponseDrill';
 import { RhythmSyncMonitor } from '../components/rhythm/RhythmSyncMonitor';
 import { Card } from '../components/ui/Primitives';
 import { Tabs } from '../components/ui/Tabs';
@@ -119,6 +120,7 @@ export default function ExercisesPage() {
       ) : (
         <RhythmSyncMonitor initialPatternId={initialPattern} />
       ),
+    'call-response': () => <CallResponseDrill />,
     bending: () => <BendingDrill />,
     legato: () => <LegatoDrill />,
     'caged-shapes': () => <CagedExercisePanel drillMode="shapes" />,

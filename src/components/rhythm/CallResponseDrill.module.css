@@ -1,0 +1,510 @@
+@layer components {
+  .drill {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-4);
+  }
+
+  .toolbarCard {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
+    padding: var(--space-3) var(--space-4);
+  }
+
+  .topRow,
+  .subRow,
+  .inputRow {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-2);
+  }
+
+  .subRow,
+  .inputRow {
+    padding-block-start: var(--space-2);
+    border-block-start: 1px solid var(--border-subtle);
+  }
+
+  .leftControls,
+  .actionGroup,
+  .bpmCluster,
+  .toggleCluster {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.45rem;
+  }
+
+  .toolBtn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.3rem;
+    min-block-size: 1.85rem;
+    padding: 0.2rem 0.65rem;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-subtle);
+    background: var(--surface-elevated);
+    color: var(--text-secondary);
+    font-size: var(--text-xs);
+    font-weight: var(--weight-medium);
+    cursor: pointer;
+    transition: background-color 110ms ease, border-color 110ms ease, color 110ms ease;
+  }
+
+  .toolBtn :global(.material-symbols-outlined) {
+    font-size: 0.95rem;
+  }
+
+  .toolBtn:hover {
+    border-color: var(--border-strong);
+    background: var(--surface-raised);
+    color: var(--text-primary);
+  }
+
+  .toolBtnPrimary {
+    background: var(--btn-primary-bg);
+    border-color: transparent;
+    color: var(--btn-primary-text);
+    font-weight: var(--weight-semibold);
+  }
+
+  .toolBtnPrimary:hover {
+    background: var(--btn-primary-hover);
+    border-color: transparent;
+    color: var(--btn-primary-text);
+  }
+
+  .toolBtnStop {
+    background: color-mix(in oklab, var(--status-danger) 18%, var(--surface-elevated));
+    border-color: color-mix(in oklab, var(--status-danger) 55%, var(--border-subtle));
+    color: var(--status-danger);
+    font-weight: var(--weight-semibold);
+  }
+
+  .fieldLabel {
+    font-size: var(--text-xs);
+    font-weight: var(--weight-medium);
+    color: var(--text-secondary);
+  }
+
+  .nudgeBtn {
+    min-block-size: 1.65rem;
+    padding: 0 0.44rem;
+    border-radius: var(--radius-xs);
+    border: 1px solid var(--border-subtle);
+    background: var(--surface-sunken);
+    color: var(--text-secondary);
+    font-family: var(--font-mono);
+    font-size: 0.72rem;
+    cursor: pointer;
+  }
+
+  .nudgeBtn:hover {
+    color: var(--text-primary);
+    border-color: var(--border-strong);
+  }
+
+  .bpmReadout {
+    min-inline-size: 4.5rem;
+    text-align: center;
+    font-size: var(--text-sm);
+    font-weight: var(--weight-bold);
+    color: var(--text-primary);
+  }
+
+  .chipBtn {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.28rem;
+    min-block-size: 1.65rem;
+    padding: 0.16rem 0.54rem;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-subtle);
+    background: var(--surface-sunken);
+    color: var(--text-secondary);
+    font-size: var(--text-xs);
+    font-weight: var(--weight-medium);
+    cursor: pointer;
+  }
+
+  .chipBtn :global(.material-symbols-outlined) {
+    font-size: 0.9rem;
+  }
+
+  .chipBtn:hover {
+    color: var(--text-primary);
+    border-color: var(--border-strong);
+  }
+
+  .chipBtnActive {
+    background: color-mix(in oklab, var(--accent-primary) 16%, var(--surface-raised));
+    border-color: color-mix(in oklab, var(--accent-primary) 55%, var(--border-subtle));
+    color: var(--text-primary);
+    font-weight: var(--weight-semibold);
+  }
+
+  .signalWrap {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+  }
+
+  .signalLabel {
+    font-size: 0.7rem;
+    color: var(--text-muted);
+  }
+
+  .signalTrack {
+    inline-size: 4.2rem;
+    block-size: 0.38rem;
+    border-radius: var(--radius-full);
+    background: var(--surface-sunken);
+    border: 1px solid var(--border-subtle);
+    overflow: hidden;
+  }
+
+  .signalFill {
+    block-size: 100%;
+    background: var(--status-success);
+    transition: inline-size 65ms linear;
+  }
+
+  .compactSelect {
+    padding: 0.3rem 0.5rem;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-subtle);
+    background: var(--surface-sunken);
+    color: var(--text-primary);
+    font-size: var(--text-xs);
+  }
+
+  .tapHint {
+    margin-inline-start: auto;
+    font-size: 0.72rem;
+    color: var(--text-muted);
+  }
+
+  .tapHint kbd {
+    padding: 0.06rem 0.32rem;
+    border-radius: var(--radius-xs);
+    border: 1px solid var(--border-subtle);
+    background: var(--surface-sunken);
+    font-family: var(--font-mono);
+    font-size: 0.68rem;
+    color: var(--text-primary);
+  }
+
+  /* Main Interactive Stage Card */
+  .stageCard {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-4);
+    padding: var(--space-4);
+  }
+
+  .stageHeader {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-3);
+  }
+
+  .stageKicker {
+    display: block;
+    font-family: var(--font-mono);
+    font-size: 0.7rem;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--text-muted);
+    margin-block-end: 0.15rem;
+  }
+
+  .stageTitle {
+    font-size: var(--text-lg);
+    line-height: 1.25;
+  }
+
+  .phaseStepper {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.35rem;
+  }
+
+  .phasePill {
+    padding: 0.22rem 0.58rem;
+    border-radius: var(--radius-full);
+    border: 1px solid var(--border-subtle);
+    background: var(--surface-sunken);
+    color: var(--text-muted);
+    font-size: 0.72rem;
+    font-weight: var(--weight-medium);
+  }
+
+  .phasePillActive {
+    border-color: var(--border-strong);
+    background: var(--surface-raised);
+    color: var(--text-primary);
+    font-weight: var(--weight-semibold);
+  }
+
+  .phasePillCall {
+    border-color: color-mix(in oklab, var(--accent-primary) 60%, var(--border-subtle));
+    background: var(--accent-soft);
+    color: var(--accent-primary);
+    font-weight: var(--weight-semibold);
+  }
+
+  .phasePillResponse {
+    border-color: color-mix(in oklab, var(--status-success) 60%, var(--border-subtle));
+    background: color-mix(in oklab, var(--status-success) 16%, var(--surface-sunken));
+    color: var(--status-success);
+    font-weight: var(--weight-semibold);
+  }
+
+  .phasePillReview {
+    border-color: color-mix(in oklab, var(--status-info) 60%, var(--border-subtle));
+    background: color-mix(in oklab, var(--status-info) 16%, var(--surface-sunken));
+    color: var(--status-info);
+    font-weight: var(--weight-semibold);
+  }
+
+  .gridStack {
+    display: flex;
+    flex-direction: column;
+    gap: 0.65rem;
+  }
+
+  .barRow {
+    display: flex;
+    align-items: stretch;
+    gap: 0.55rem;
+  }
+
+  .barLabel {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    inline-size: 3rem;
+    flex-shrink: 0;
+    font-size: 0.72rem;
+    color: var(--text-muted);
+  }
+
+  .slotGrid {
+    flex: 1;
+    display: grid;
+    grid-template-columns: repeat(16, minmax(0, 1fr));
+    gap: 0.24rem;
+  }
+
+  .slotCell {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.25rem;
+    min-block-size: 4.35rem;
+    padding: 0.35rem 0.12rem;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-subtle);
+    background: var(--surface-sunken);
+    transition: background-color 80ms ease, border-color 80ms ease, transform 80ms ease;
+  }
+
+  .slotBeatStart {
+    border-inline-start: 2px solid var(--border-strong);
+  }
+
+  .syllable {
+    font-size: 0.68rem;
+    color: var(--text-muted);
+  }
+
+  .slotBeatStart .syllable {
+    color: var(--text-secondary);
+    font-weight: var(--weight-bold);
+  }
+
+  .hitDot {
+    inline-size: 0.62rem;
+    block-size: 0.62rem;
+    border-radius: var(--radius-full);
+    background: transparent;
+    border: 1.5px solid transparent;
+  }
+
+  .slotTarget .hitDot {
+    background: color-mix(in oklab, var(--accent-primary) 75%, transparent);
+    border-color: var(--accent-primary);
+  }
+
+  .slotAccent .hitDot {
+    inline-size: 0.78rem;
+    block-size: 0.78rem;
+    background: var(--accent-primary);
+  }
+
+  .slotCursorCall {
+    border-color: var(--accent-primary);
+    background: color-mix(in oklab, var(--accent-primary) 18%, var(--surface-sunken));
+    transform: translateY(-1px);
+  }
+
+  .slotCursorResp {
+    border-color: var(--status-success);
+    background: color-mix(in oklab, var(--status-success) 16%, var(--surface-sunken));
+    transform: translateY(-1px);
+  }
+
+  .slotLiveHit {
+    box-shadow: inset 0 0 0 1.5px var(--status-info);
+  }
+
+  .slotPerfect {
+    border-color: color-mix(in oklab, var(--status-success) 65%, var(--border-subtle));
+    background: color-mix(in oklab, var(--status-success) 18%, var(--surface-sunken));
+  }
+
+  .slotPerfect .hitDot {
+    background: var(--status-success);
+    border-color: var(--status-success);
+  }
+
+  .slotGood {
+    border-color: color-mix(in oklab, var(--status-info) 65%, var(--border-subtle));
+    background: color-mix(in oklab, var(--status-info) 16%, var(--surface-sunken));
+  }
+
+  .slotGood .hitDot {
+    background: var(--status-info);
+    border-color: var(--status-info);
+  }
+
+  .slotEarlyLate {
+    border-color: color-mix(in oklab, var(--status-warning) 65%, var(--border-subtle));
+    background: color-mix(in oklab, var(--status-warning) 16%, var(--surface-sunken));
+  }
+
+  .slotEarlyLate .hitDot {
+    background: var(--status-warning);
+    border-color: var(--status-warning);
+  }
+
+  .slotMiss {
+    border-color: color-mix(in oklab, var(--status-danger) 65%, var(--border-subtle));
+    background: color-mix(in oklab, var(--status-danger) 15%, var(--surface-sunken));
+  }
+
+  .slotMiss .hitDot {
+    background: transparent;
+    border-color: var(--status-danger);
+  }
+
+  .deltaTag {
+    min-block-size: 0.9rem;
+    font-size: 0.6rem;
+    color: var(--text-secondary);
+  }
+
+  .stageFooter {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.6rem;
+    min-block-size: 2rem;
+  }
+
+  .feelHint {
+    font-size: var(--text-xs);
+    color: var(--text-secondary);
+  }
+
+  .resultBanner {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.65rem;
+  }
+
+  .resultMeta {
+    font-size: var(--text-xs);
+    color: var(--text-secondary);
+  }
+
+  .resultOffset {
+    font-size: var(--text-xs);
+    color: var(--text-muted);
+  }
+
+  .tapPadBtn {
+    min-block-size: 2rem;
+    padding: 0 0.85rem;
+    border-radius: var(--radius-sm);
+    border: 1px solid color-mix(in oklab, var(--status-success) 60%, var(--border-subtle));
+    background: color-mix(in oklab, var(--status-success) 16%, var(--surface-elevated));
+    color: var(--status-success);
+    font-size: var(--text-xs);
+    font-weight: var(--weight-semibold);
+    cursor: pointer;
+  }
+
+  /* Telemetry Footer Card */
+  .statsCard {
+    padding: var(--space-3) var(--space-4);
+  }
+
+  .statsRow {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-4);
+  }
+
+  .statItem {
+    display: flex;
+    flex-direction: column;
+    gap: 0.15rem;
+  }
+
+  .statLabel {
+    font-size: 0.7rem;
+    color: var(--text-muted);
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+  }
+
+  .statValue {
+    font-size: var(--text-md);
+    color: var(--text-primary);
+  }
+
+  .statSub {
+    font-size: var(--text-xs);
+    font-weight: var(--weight-regular);
+    color: var(--text-muted);
+  }
+
+  .resetStatsBtn {
+    min-block-size: 1.75rem;
+    padding: 0 0.6rem;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-subtle);
+    background: transparent;
+    color: var(--text-secondary);
+    font-size: var(--text-xs);
+    font-weight: var(--weight-semibold);
+    cursor: pointer;
+  }
+
+  .resetStatsBtn:disabled {
+    opacity: 0.4;
+    cursor: not-allowed;
+  }
+}

@@ -1,0 +1,792 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { getSharedAudioContext } from '../../audio/audioContext';
+import {
+  scheduleCallResponseCycle,
+  triggerCallGuitarChug,
+  type ScheduledCallResponseTimings,
+} from '../../audio/callResponseSynth';
+import { getRuntimeCapabilities } from '../../audio/runtimeCapabilities';
+import {
+  CALL_RESPONSE_PASS_PCT,
+  formatSixteenthSyllable,
+  gradeCallResponseAttempt,
+  pickNextCallResponsePattern,
+  type CallResponseBars,
+  type CallResponseDifficulty,
+  type CallResponsePattern,
+  type CallResponsePhase,
+  type CallResponseRoundResult,
+  type SlotGradeResult,
+} from '../../domain/callResponseRhythm';
+import {
+  advanceSpeedRampOnPass,
+  createDefaultBpmRampConfig,
+  createInitialSpeedRampState,
+  GALLOP_BPM_RAMP_BOUNDS,
+  type SpeedRampConfig,
+  type SpeedRampState,
+} from '../../domain/speedRamp';
+import { primeLivePitchAudioContext, useLivePitch } from '../../state/useLivePitch';
+import { usePractice } from '../../state/store';
+import { Badge, Card, SegmentedControl } from '../ui/Primitives';
+import { SpeedRampControl } from '../ui/SpeedRampControl';
+import styles from './CallResponseDrill.module.css';
+
+interface SessionStats {
+  readonly rounds: number;
+  readonly passed: number;
+  readonly streak: number;
+  readonly bestStreak: number;
+  readonly accuracies: readonly number[];
+  readonly offsets: readonly number[];
+}
+
+const EMPTY_STATS: SessionStats = {
+  rounds: 0,
+  passed: 0,
+  streak: 0,
+  bestStreak: 0,
+  accuracies: [],
+  offsets: [],
+};
+
+const INITIAL_BPM = 96;
+
+/**
+ * Call-and-Response Rhythm Trainer:
+ * The studio plays a 1-bar or 2-bar rhythmic guitar motif (Count-In -> Call),
+ * then listens via low-latency pick-onset detection (or Spacebar tap) during the Response window,
+ * grading each hit's millisecond accuracy and tracking session timing tendencies.
+ */
+export function CallResponseDrill() {
+  const { data } = usePractice();
+  const { inputShortLabel } = getRuntimeCapabilities();
+
+  const [difficulty, setDifficulty] = useState<CallResponseDifficulty>('intermediate');
+  const [bars, setBars] = useState<CallResponseBars>(1);
+  const [bpm, setBpm] = useState<number>(INITIAL_BPM);
+  const [clickEnabled, setClickEnabled] = useState<boolean>(true);
+  const [earMode, setEarMode] = useState<boolean>(false);
+  const [autoLoop, setAutoLoop] = useState<boolean>(true);
+  const [listenEnabled, setListenEnabled] = useState<boolean>(false);
+
+  const [pattern, setPattern] = useState<CallResponsePattern>(() =>
+    pickNextCallResponsePattern('intermediate', 1),
+  );
+  const [phase, setPhase] = useState<CallResponsePhase>('idle');
+  const [activeSlot, setActiveSlot] = useState<number>(-1);
+  const [countInBeat, setCountInBeat] = useState<number>(0);
+  const [liveOnsetSlots, setLiveOnsetSlots] = useState<readonly number[]>([]);
+  const [roundResult, setRoundResult] = useState<CallResponseRoundResult | null>(null);
+  const [stats, setStats] = useState<SessionStats>(EMPTY_STATS);
+  const [announcement, setAnnouncement] = useState<string>('');
+
+  const [speedRampConfig, setSpeedRampConfig] = useState<SpeedRampConfig>(() =>
+    createDefaultBpmRampConfig(INITIAL_BPM, GALLOP_BPM_RAMP_BOUNDS),
+  );
+  const [speedRampState, setSpeedRampState] = useState<SpeedRampState>(() =>
+    createInitialSpeedRampState(
+      createDefaultBpmRampConfig(INITIAL_BPM, GALLOP_BPM_RAMP_BOUNDS),
+      GALLOP_BPM_RAMP_BOUNDS,
+    ),
+  );
+
+  const speedRampConfigRef = useRef(speedRampConfig);
+  const speedRampStateRef = useRef(speedRampState);
+  const phaseRef = useRef<CallResponsePhase>('idle');
+  const timingsRef = useRef<ScheduledCallResponseTimings | null>(null);
+  const responseOnsetsRef = useRef<number[]>([]);
+  const lastOnsetAtRef = useRef<number>(0);
+  const rafRef = useRef<number | null>(null);
+  const nextRoundTimerRef = useRef<number | null>(null);
+  const runIdRef = useRef<number>(0);
+  const isRunningRef = useRef<boolean>(false);
+  const startRoundRef = useRef<(targetPattern: CallResponsePattern, targetBpm: number, includeCountIn: boolean) => void>(() => {});
+
+  const stopSession = useCallback(() => {
+    runIdRef.current += 1;
+    isRunningRef.current = false;
+    if (rafRef.current !== null) {
+      window.cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+    }
+    if (nextRoundTimerRef.current !== null) {
+      window.clearTimeout(nextRoundTimerRef.current);
+      nextRoundTimerRef.current = null;
+    }
+    timingsRef.current = null;
+    responseOnsetsRef.current = [];
+    phaseRef.current = 'idle';
+    setPhase('idle');
+    setActiveSlot(-1);
+    setCountInBeat(0);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      stopSession();
+    };
+  }, [stopSession]);
+
+  const updateBpm = useCallback((next: number) => {
+    const clamped = Math.max(40, Math.min(240, Math.round(next)));
+    setBpm(clamped);
+    setSpeedRampState((prev) => {
+      const nextState = {
+        ...prev,
+        currentValue: clamped,
+        reachedTarget: clamped >= speedRampConfigRef.current.targetValue,
+      };
+      speedRampStateRef.current = nextState;
+      return nextState;
+    });
+  }, []);
+
+  const handleChangeSpeedRamp = useCallback(
+    (next: SpeedRampConfig) => {
+      const wasEnabled = speedRampConfigRef.current.enabled;
+      const startChanged = next.startValue !== speedRampConfigRef.current.startValue;
+      setSpeedRampConfig(next);
+      speedRampConfigRef.current = next;
+      if (next.enabled && (!wasEnabled || startChanged)) {
+        const fresh = createInitialSpeedRampState(next, GALLOP_BPM_RAMP_BOUNDS);
+        setSpeedRampState(fresh);
+        speedRampStateRef.current = fresh;
+        updateBpm(next.startValue);
+      }
+    },
+    [updateBpm],
+  );
+
+  const handleResetSpeedRamp = useCallback(() => {
+    const fresh = createInitialSpeedRampState(speedRampConfigRef.current, GALLOP_BPM_RAMP_BOUNDS);
+    setSpeedRampState(fresh);
+    speedRampStateRef.current = fresh;
+    updateBpm(fresh.currentValue);
+  }, [updateBpm]);
+
+  const registerHitOnset = useCallback((atPerfMs: number) => {
+    const timings = timingsRef.current;
+    if (!timings) return;
+    const sixteenthMs = timings.sixteenthSec * 1000;
+    const minGapMs = Math.max(45, sixteenthMs * 0.42);
+    if (atPerfMs - lastOnsetAtRef.current < minGapMs) return;
+
+    const leadAllowanceMs = Math.min(115, sixteenthMs * 0.8);
+    const totalSlots = pattern.bars * 16;
+    const responseEndPerfMs = timings.responseStartPerfMs + totalSlots * sixteenthMs + leadAllowanceMs;
+
+    if (atPerfMs < timings.responseStartPerfMs - leadAllowanceMs || atPerfMs > responseEndPerfMs) {
+      return;
+    }
+
+    lastOnsetAtRef.current = atPerfMs;
+    responseOnsetsRef.current.push(atPerfMs);
+
+    const approxSlot = Math.round((atPerfMs - timings.responseStartPerfMs) / sixteenthMs);
+    if (approxSlot >= 0 && approxSlot < totalSlots) {
+      setLiveOnsetSlots((prev) => (prev.includes(approxSlot) ? prev : [...prev, approxSlot]));
+    }
+  }, [pattern.bars]);
+
+  const pitch = useLivePitch(listenEnabled, {
+    onPickOnset: (compensatedAtMs) => {
+      if (phaseRef.current === 'response' || phaseRef.current === 'call') {
+        registerHitOnset(compensatedAtMs);
+      }
+    },
+  });
+
+  // Spacebar tap fallback during active Response phase
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.code !== 'Space' || e.repeat) return;
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'BUTTON') return;
+      if (phaseRef.current === 'response' || phaseRef.current === 'call') {
+        e.preventDefault();
+        registerHitOnset(performance.now());
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [registerHitOnset]);
+
+  const startRound = useCallback(
+    (targetPattern: CallResponsePattern, targetBpm: number, includeCountIn: boolean) => {
+      const ctx = getSharedAudioContext();
+      if (ctx.state === 'suspended') {
+        void ctx.resume();
+      }
+      runIdRef.current += 1;
+      const myRunId = runIdRef.current;
+      isRunningRef.current = true;
+      if (rafRef.current !== null) {
+        window.cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
+      }
+      if (nextRoundTimerRef.current !== null) {
+        window.clearTimeout(nextRoundTimerRef.current);
+        nextRoundTimerRef.current = null;
+      }
+
+      responseOnsetsRef.current = [];
+      lastOnsetAtRef.current = 0;
+      setLiveOnsetSlots([]);
+      setRoundResult(null);
+
+      const timings = scheduleCallResponseCycle({
+        ctx,
+        bpm: targetBpm,
+        bars: targetPattern.bars,
+        slots: targetPattern.slots,
+        accentSlots: targetPattern.accentSlots,
+        includeCountIn,
+        clickEnabled,
+        clickSound: data.metronomeSound,
+      });
+      timingsRef.current = timings;
+
+      const totalSlots = targetPattern.bars * 16;
+      const beatSec = timings.sixteenthSec * 4;
+      const tailGraceSec = Math.min(0.14, timings.sixteenthSec * 0.9);
+
+      const tick = () => {
+        if (runIdRef.current !== myRunId || !isRunningRef.current) return;
+        const now = ctx.currentTime;
+
+        if (now < timings.callStartAudio) {
+          if (phaseRef.current !== 'count-in') {
+            phaseRef.current = 'count-in';
+            setPhase('count-in');
+          }
+          const beatIdx = Math.max(1, Math.min(4, Math.floor((now - timings.countInStartAudio) / beatSec) + 1));
+          setCountInBeat(beatIdx);
+          setActiveSlot(-1);
+        } else if (now < timings.responseStartAudio) {
+          if (phaseRef.current !== 'call') {
+            phaseRef.current = 'call';
+            setPhase('call');
+            setCountInBeat(0);
+          }
+          const slot = Math.min(
+            totalSlots - 1,
+            Math.max(0, Math.floor((now - timings.callStartAudio) / timings.sixteenthSec)),
+          );
+          setActiveSlot(slot);
+        } else if (now < timings.responseEndAudio + tailGraceSec) {
+          if (phaseRef.current !== 'response') {
+            phaseRef.current = 'response';
+            setPhase('response');
+          }
+          const slot = Math.min(
+            totalSlots - 1,
+            Math.max(0, Math.floor((now - timings.responseStartAudio) / timings.sixteenthSec)),
+          );
+          setActiveSlot(slot);
+        } else {
+          // Response finished — grade the round!
+          phaseRef.current = 'review';
+          setPhase('review');
+          setActiveSlot(-1);
+
+          const result = gradeCallResponseAttempt({
+            pattern: targetPattern,
+            responseStartPerfMs: timings.responseStartPerfMs,
+            bpm: targetBpm,
+            detectedOnsetsMs: responseOnsetsRef.current,
+          });
+          setRoundResult(result);
+
+          setStats((prev) => {
+            const nextStreak = result.passed ? prev.streak + 1 : 0;
+            return {
+              rounds: prev.rounds + 1,
+              passed: prev.passed + (result.passed ? 1 : 0),
+              streak: nextStreak,
+              bestStreak: Math.max(prev.bestStreak, nextStreak),
+              accuracies: [...prev.accuracies.slice(-29), result.accuracyPct],
+              offsets:
+                result.avgOffsetMs !== null
+                  ? [...prev.offsets.slice(-29), result.avgOffsetMs]
+                  : prev.offsets,
+            };
+          });
+
+          let nextBpmForLoop = targetBpm;
+          if (speedRampConfigRef.current.enabled) {
+            const rampRes = advanceSpeedRampOnPass(
+              speedRampConfigRef.current,
+              speedRampStateRef.current,
+              GALLOP_BPM_RAMP_BOUNDS,
+              result.accuracyPct,
+            );
+            speedRampStateRef.current = rampRes.state;
+            setSpeedRampState(rampRes.state);
+            if (rampRes.stepped) {
+              nextBpmForLoop = rampRes.nextValue;
+              updateBpm(rampRes.nextValue);
+            }
+          }
+
+          setAnnouncement(
+            result.passed
+              ? `Great groove! ${result.accuracyPct}% accuracy on ${targetPattern.name}.`
+              : `Round finished at ${result.accuracyPct}% accuracy. Listen again and lock the pocket.`,
+          );
+
+          if (autoLoop && isRunningRef.current) {
+            nextRoundTimerRef.current = window.setTimeout(() => {
+              if (runIdRef.current !== myRunId || !isRunningRef.current) return;
+              const nextPat = result.passed
+                ? pickNextCallResponsePattern(difficulty, bars, targetPattern.id)
+                : targetPattern;
+              setPattern(nextPat);
+              startRoundRef.current(nextPat, nextBpmForLoop, false);
+            }, 1500);
+          } else {
+            isRunningRef.current = false;
+          }
+          return;
+        }
+
+        rafRef.current = window.requestAnimationFrame(tick);
+      };
+
+      rafRef.current = window.requestAnimationFrame(tick);
+    },
+    [autoLoop, bars, clickEnabled, data.metronomeSound, difficulty, updateBpm],
+  );
+
+  useEffect(() => {
+    startRoundRef.current = startRound;
+  }, [startRound]);
+
+  const handleToggleStart = () => {
+    primeLivePitchAudioContext();
+    if (phase !== 'idle') {
+      stopSession();
+      return;
+    }
+    if (!listenEnabled) {
+      setListenEnabled(true);
+    }
+    startRound(pattern, bpm, true);
+  };
+
+  const handlePreviewCallOnly = () => {
+    const ctx = getSharedAudioContext();
+    if (ctx.state === 'suspended') {
+      void ctx.resume();
+    }
+    const sixteenthSec = (60 / bpm) / 4;
+    const startAt = ctx.currentTime + 0.06;
+    const accentSet = new Set(pattern.accentSlots);
+    for (const slot of pattern.slots) {
+      triggerCallGuitarChug(ctx, ctx.destination, startAt + slot * sixteenthSec, accentSet.has(slot));
+    }
+  };
+
+  const handleDifficultyChange = (nextDiff: CallResponseDifficulty) => {
+    stopSession();
+    setDifficulty(nextDiff);
+    const nextPat = pickNextCallResponsePattern(nextDiff, bars, pattern.id);
+    setPattern(nextPat);
+    setRoundResult(null);
+  };
+
+  const handleBarsChange = (nextBars: CallResponseBars) => {
+    stopSession();
+    setBars(nextBars);
+    const nextPat = pickNextCallResponsePattern(difficulty, nextBars, pattern.id);
+    setPattern(nextPat);
+    setRoundResult(null);
+  };
+
+  const handleNextPattern = () => {
+    const wasRunning = phase !== 'idle';
+    stopSession();
+    const nextPat = pickNextCallResponsePattern(difficulty, bars, pattern.id);
+    setPattern(nextPat);
+    setRoundResult(null);
+    if (wasRunning) {
+      startRound(nextPat, bpm, true);
+    }
+  };
+
+  const slotGradeMap = useMemo(() => {
+    const map = new Map<number, SlotGradeResult>();
+    if (roundResult) {
+      for (const item of roundResult.slotResults) {
+        map.set(item.slot, item);
+      }
+    }
+    return map;
+  }, [roundResult]);
+
+  const targetSlotSet = useMemo(() => new Set(pattern.slots), [pattern.slots]);
+  const accentSlotSet = useMemo(() => new Set(pattern.accentSlots), [pattern.accentSlots]);
+
+  const isConnected = listenEnabled && pitch.isListening;
+  const hideTargetsNow = earMode && phase !== 'review' && phase !== 'idle';
+
+  const avgAccuracy =
+    stats.accuracies.length > 0
+      ? Math.round(stats.accuracies.reduce((s, a) => s + a, 0) / stats.accuracies.length)
+      : null;
+  const avgOffset =
+    stats.offsets.length > 0
+      ? stats.offsets.reduce((s, o) => s + o, 0) / stats.offsets.length
+      : null;
+  const tendencyLabel =
+    avgOffset === null
+      ? '—'
+      : Math.abs(avgOffset) <= 8
+        ? 'Locked In'
+        : avgOffset < 0
+          ? `Rushing (${avgOffset.toFixed(0)}ms)`
+          : `Dragging (+${avgOffset.toFixed(0)}ms)`;
+
+  const barIndices = bars === 2 ? [0, 1] : [0];
+
+  return (
+    <div className={styles.drill}>
+      <Card className={styles.toolbarCard}>
+        <div className={styles.topRow}>
+          <div className={styles.leftControls}>
+            <SegmentedControl<CallResponseDifficulty>
+              ariaLabel="Call and response difficulty"
+              value={difficulty}
+              onChange={handleDifficultyChange}
+              options={[
+                { value: 'beginner', label: 'Beginner' },
+                { value: 'intermediate', label: 'Intermediate' },
+                { value: 'advanced', label: 'Advanced' },
+              ]}
+            />
+
+            <SegmentedControl<'1' | '2'>
+              ariaLabel="Pattern length"
+              value={bars === 2 ? '2' : '1'}
+              onChange={(v) => handleBarsChange(v === '2' ? 2 : 1)}
+              options={[
+                { value: '1', label: '1 Bar' },
+                { value: '2', label: '2 Bars' },
+              ]}
+            />
+          </div>
+
+          <div className={styles.actionGroup}>
+            <button
+              type="button"
+              className={`${styles.toolBtn} ${phase !== 'idle' ? styles.toolBtnStop : styles.toolBtnPrimary}`}
+              onClick={handleToggleStart}
+            >
+              <span className="material-symbols-outlined" aria-hidden="true">
+                {phase !== 'idle' ? 'stop' : 'play_arrow'}
+              </span>
+              <span>{phase !== 'idle' ? 'Stop' : 'Start Call & Response'}</span>
+            </button>
+
+            <button
+              type="button"
+              className={styles.toolBtn}
+              onClick={handlePreviewCallOnly}
+              title="Hear the rhythmic guitar motif without starting a graded round"
+            >
+              <span className="material-symbols-outlined" aria-hidden="true">
+                volume_up
+              </span>
+              <span>Hear Call</span>
+            </button>
+
+            <button type="button" className={styles.toolBtn} onClick={handleNextPattern}>
+              <span className="material-symbols-outlined" aria-hidden="true">
+                skip_next
+              </span>
+              <span>Next Motif</span>
+            </button>
+          </div>
+        </div>
+
+        <div className={styles.subRow}>
+          <div className={styles.bpmCluster}>
+            <span className={styles.fieldLabel}>Tempo</span>
+            <button type="button" className={styles.nudgeBtn} onClick={() => updateBpm(bpm - 5)}>
+              −5
+            </button>
+            <button type="button" className={styles.nudgeBtn} onClick={() => updateBpm(bpm - 1)}>
+              −1
+            </button>
+            <span className={`${styles.bpmReadout} mono-tabular`}>{bpm} BPM</span>
+            <button type="button" className={styles.nudgeBtn} onClick={() => updateBpm(bpm + 1)}>
+              +1
+            </button>
+            <button type="button" className={styles.nudgeBtn} onClick={() => updateBpm(bpm + 5)}>
+              +5
+            </button>
+
+            <SpeedRampControl
+              config={speedRampConfig}
+              state={speedRampState}
+              bounds={GALLOP_BPM_RAMP_BOUNDS}
+              passNoun="bars"
+              supportsAccuracyGate
+              onChangeConfig={handleChangeSpeedRamp}
+              onResetRamp={handleResetSpeedRamp}
+            />
+          </div>
+
+          <div className={styles.toggleCluster}>
+            <button
+              type="button"
+              className={`${styles.chipBtn} ${clickEnabled ? styles.chipBtnActive : ''}`}
+              aria-pressed={clickEnabled}
+              onClick={() => setClickEnabled((v) => !v)}
+            >
+              Click Pulse
+            </button>
+            <button
+              type="button"
+              className={`${styles.chipBtn} ${earMode ? styles.chipBtnActive : ''}`}
+              aria-pressed={earMode}
+              title="Hide the visual rhythm grid during Call and Response so you train purely by ear"
+              onClick={() => setEarMode((v) => !v)}
+            >
+              Ear Mode
+            </button>
+            <button
+              type="button"
+              className={`${styles.chipBtn} ${autoLoop ? styles.chipBtnActive : ''}`}
+              aria-pressed={autoLoop}
+              onClick={() => setAutoLoop((v) => !v)}
+            >
+              Auto-Next
+            </button>
+          </div>
+        </div>
+
+        <div className={styles.inputRow}>
+          <button
+            type="button"
+            className={`${styles.chipBtn} ${isConnected ? styles.chipBtnActive : ''}`}
+            aria-pressed={isConnected}
+            onClick={() => {
+              primeLivePitchAudioContext();
+              setListenEnabled((v) => !v);
+            }}
+          >
+            <span className="material-symbols-outlined" aria-hidden="true">
+              {isConnected ? 'mic' : 'mic_off'}
+            </span>
+            <span>{isConnected ? `Listening (${inputShortLabel})` : `Connect ${inputShortLabel}`}</span>
+          </button>
+
+          {isConnected && (
+            <div className={styles.signalWrap} title="Live guitar input signal level">
+              <span className={styles.signalLabel}>Signal</span>
+              <div className={styles.signalTrack} aria-hidden="true">
+                <div
+                  className={styles.signalFill}
+                  style={{ inlineSize: `${Math.round(pitch.inputLevel * 100)}%` }}
+                />
+              </div>
+            </div>
+          )}
+
+          {pitch.driverLabel && <Badge tone="neutral">{pitch.driverLabel}</Badge>}
+
+          {pitch.devices.length > 1 && (
+            <select
+              className={styles.compactSelect}
+              aria-label="Audio input device"
+              value={pitch.selectedDeviceId}
+              onChange={(e) => pitch.selectDevice(e.target.value)}
+            >
+              {pitch.devices.map((d) => (
+                <option key={d.id} value={d.id}>
+                  {d.label}
+                </option>
+              ))}
+            </select>
+          )}
+
+          {pitch.channelOptions.length > 0 && (
+            <select
+              className={styles.compactSelect}
+              aria-label="Audio input channel"
+              value={pitch.channelMode}
+              onChange={(e) => pitch.setChannelMode(e.target.value)}
+            >
+              {pitch.channelOptions.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+          )}
+
+          <span className={styles.tapHint}>
+            Tip: Play muted chugs on guitar, or tap <kbd>Space</kbd> during Response.
+          </span>
+        </div>
+      </Card>
+
+      <Card className={styles.stageCard}>
+        <div className={styles.stageHeader}>
+          <div>
+            <span className={styles.stageKicker}>
+              {difficulty} · {bars === 1 ? '1-Bar' : '2-Bar'} Motif · {pattern.slots.length} Hits
+            </span>
+            <h2 className={styles.stageTitle}>{pattern.name}</h2>
+          </div>
+
+          <div className={styles.phaseStepper} aria-label="Round phase">
+            <span className={`${styles.phasePill} ${phase === 'count-in' ? styles.phasePillActive : ''}`}>
+              {phase === 'count-in' ? `Count-In ${countInBeat}/4` : '1. Count-In'}
+            </span>
+            <span className={`${styles.phasePill} ${phase === 'call' ? styles.phasePillCall : ''}`}>
+              2. Listen (Call)
+            </span>
+            <span className={`${styles.phasePill} ${phase === 'response' ? styles.phasePillResponse : ''}`}>
+              3. Play Back
+            </span>
+            <span className={`${styles.phasePill} ${phase === 'review' ? styles.phasePillReview : ''}`}>
+              4. Grade
+            </span>
+          </div>
+        </div>
+
+        <div className={styles.gridStack}>
+          {barIndices.map((barIdx) => (
+            <div key={barIdx} className={styles.barRow}>
+              <span className={`${styles.barLabel} mono-tabular`}>Bar {barIdx + 1}</span>
+              <div className={styles.slotGrid}>
+                {Array.from({ length: 16 }, (_, localSlot) => {
+                  const globalSlot = barIdx * 16 + localSlot;
+                  const isTarget = targetSlotSet.has(globalSlot);
+                  const isAccent = accentSlotSet.has(globalSlot);
+                  const isCursor = activeSlot === globalSlot;
+                  const isLiveHit = liveOnsetSlots.includes(globalSlot);
+                  const gradeInfo = slotGradeMap.get(globalSlot);
+                  const isBeatStart = localSlot % 4 === 0;
+
+                  const cellClasses = [
+                    styles.slotCell,
+                    isBeatStart ? styles.slotBeatStart : '',
+                    !hideTargetsNow && isTarget ? styles.slotTarget : '',
+                    !hideTargetsNow && isAccent ? styles.slotAccent : '',
+                    isCursor && phase === 'call' ? styles.slotCursorCall : '',
+                    isCursor && phase === 'response' ? styles.slotCursorResp : '',
+                    phase === 'response' && isLiveHit ? styles.slotLiveHit : '',
+                    gradeInfo?.grade === 'perfect' ? styles.slotPerfect : '',
+                    gradeInfo?.grade === 'good' ? styles.slotGood : '',
+                    gradeInfo?.grade === 'early' || gradeInfo?.grade === 'late' ? styles.slotEarlyLate : '',
+                    gradeInfo?.grade === 'miss' ? styles.slotMiss : '',
+                  ]
+                    .filter(Boolean)
+                    .join(' ');
+
+                  return (
+                    <div
+                      key={globalSlot}
+                      className={cellClasses}
+                      title={
+                        gradeInfo
+                          ? `${gradeInfo.grade.toUpperCase()}${gradeInfo.deltaMs !== null ? ` (${gradeInfo.deltaMs > 0 ? '+' : ''}${gradeInfo.deltaMs}ms)` : ''}`
+                          : undefined
+                      }
+                    >
+                      <span className={`${styles.syllable} mono-tabular`}>
+                        {formatSixteenthSyllable(localSlot)}
+                      </span>
+                      <span className={styles.hitDot} aria-hidden="true" />
+                      <span className={`${styles.deltaTag} mono-tabular`}>
+                        {gradeInfo
+                          ? gradeInfo.grade === 'miss'
+                            ? '×'
+                            : `${(gradeInfo.deltaMs ?? 0) >= 0 ? '+' : ''}${gradeInfo.deltaMs ?? 0}`
+                          : ''}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          ))}
+        </div>
+
+        <div className={styles.stageFooter}>
+          {roundResult ? (
+            <div className={styles.resultBanner}>
+              <Badge tone={roundResult.passed ? 'success' : 'accent'}>
+                {roundResult.passed ? 'Passed' : `Need ${CALL_RESPONSE_PASS_PCT}%`} · {roundResult.accuracyPct}%
+              </Badge>
+              <span className={`${styles.resultMeta} mono-tabular`}>
+                Perfect {roundResult.perfectCount} · Good {roundResult.goodCount} · Off {roundResult.earlyLateCount} · Miss {roundResult.missCount}
+                {roundResult.extraHits > 0 ? ` · Extra ${roundResult.extraHits}` : ''}
+              </span>
+              {roundResult.avgOffsetMs !== null && (
+                <span className={`${styles.resultOffset} mono-tabular`}>
+                  Avg {roundResult.avgOffsetMs >= 0 ? '+' : ''}
+                  {roundResult.avgOffsetMs}ms
+                </span>
+              )}
+            </div>
+          ) : (
+            <p className={styles.feelHint}>{pattern.feelHint}</p>
+          )}
+
+          {phase === 'response' && (
+            <button
+              type="button"
+              className={styles.tapPadBtn}
+              onPointerDown={() => registerHitOnset(performance.now())}
+            >
+              Tap Hit (Space)
+            </button>
+          )}
+        </div>
+
+        <div className="sr-only" aria-live="polite" aria-atomic="true">
+          {announcement}
+        </div>
+      </Card>
+
+      <Card className={styles.statsCard}>
+        <div className={styles.statsRow}>
+          <div className={styles.statItem}>
+            <span className={styles.statLabel}>Passed</span>
+            <strong className={`${styles.statValue} mono-tabular`}>
+              {stats.passed} <span className={styles.statSub}>/ {stats.rounds}</span>
+            </strong>
+          </div>
+          <div className={styles.statItem}>
+            <span className={styles.statLabel}>Streak</span>
+            <strong className={`${styles.statValue} mono-tabular`}>
+              {stats.streak} <span className={styles.statSub}>(best {stats.bestStreak})</span>
+            </strong>
+          </div>
+          <div className={styles.statItem}>
+            <span className={styles.statLabel}>Avg Accuracy</span>
+            <strong className={`${styles.statValue} mono-tabular`}>
+              {avgAccuracy !== null ? `${avgAccuracy}%` : '—'}
+            </strong>
+          </div>
+          <div className={styles.statItem}>
+            <span className={styles.statLabel}>Timing Tendency</span>
+            <strong className={`${styles.statValue} mono-tabular`}>{tendencyLabel}</strong>
+          </div>
+          <button
+            type="button"
+            className={styles.resetStatsBtn}
+            onClick={() => setStats(EMPTY_STATS)}
+            disabled={stats.rounds === 0}
+          >
+            Reset Stats
+          </button>
+        </div>
+      </Card>
+    </div>
+  );
+}
