@@ -52,12 +52,7 @@
       "appimage": {
         "bundleMediaFramework": true,
         "files": {
-          "usr/lib/libz.so.1": "appimage-libs/libz.so.1",
           "usr/lib/libzstd.so.1": "appimage-libs/libzstd.so.1",
-          "usr/lib/libasound.so.2": "appimage-libs/libasound.so.2",
-          "usr/lib/libstdc++.so.6": "appimage-libs/libstdc++.so.6",
-          "usr/lib/libgcc_s.so.1": "appimage-libs/libgcc_s.so.1",
-          "usr/lib/libgpg-error.so.0": "appimage-libs/libgpg-error.so.0",
           "usr/lib/libgstcodecparsers-1.0.so.0": "appimage-libs/libgstcodecparsers-1.0.so.0",
           "usr/lib/guitarist-runtime-libs/libzstd.so.1": "appimage-libs/libzstd.so.1"
         }

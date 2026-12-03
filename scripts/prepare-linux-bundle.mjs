@@ -12,6 +12,7 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const output = path.join(root, "src-tauri", "appimage-libs");
 const bundle = path.join(root, "src-tauri", "target", "release", "bundle", "appimage");
 
+fs.rmSync(output, { recursive: true, force: true });
 fs.mkdirSync(output, { recursive: true });
 
 // Tauri removes this directory itself, but an AppDir assembled from Nix store
@@ -62,12 +63,7 @@ function findLibrary(name, envDirectory) {
 }
 
 const libraries = [
-  ["libz.so.1", process.env.ZLIB_LIB_DIR],
   ["libzstd.so.1", process.env.ZSTD_LIB_DIR],
-  ["libasound.so.2", process.env.ALSA_LIB_DIR],
-  ["libstdc++.so.6", process.env.GCC_LIB_DIR],
-  ["libgcc_s.so.1", process.env.GCC_LIB_DIR],
-  ["libgpg-error.so.0", process.env.GPG_ERROR_LIB_DIR],
   ["libgstcodecparsers-1.0.so.0", process.env.GST_CODECPARSERS_LIB],
 ];
 
