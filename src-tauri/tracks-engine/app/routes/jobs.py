@@ -5,8 +5,9 @@ from __future__ import annotations
 import asyncio
 import json
 import uuid
+from functools import lru_cache
 from pathlib import Path
-from typing import AsyncIterator
+from typing import Any, AsyncIterator
 
 from fastapi import APIRouter, File, Form, Request, UploadFile, status
 from fastapi.responses import FileResponse, StreamingResponse
@@ -285,6 +286,20 @@ def _format_sse(record: JobRecord) -> str:
     return f"event: progress\ndata: {record.model_dump_json()}\n\n"
 
 
+def _accelerator_label_from_torch(torch_module: Any) -> str:
+    """Map torch build/runtime metadata to a user-facing accelerator label."""
+    version = getattr(torch_module, "version", None)
+    if getattr(version, "hip", None):
+        return "ROCm GPU"
+    if getattr(version, "xpu", None):
+        return "XPU GPU"
+    cuda = getattr(torch_module, "cuda", None)
+    if cuda is not None and cuda.is_available():
+        return "CUDA GPU"
+    return "CPU"
+
+
+@lru_cache(maxsize=1)
 def _detect_accelerator_label() -> str:
     import platform
 
@@ -293,8 +308,6 @@ def _detect_accelerator_label() -> str:
     try:
         import torch  # type: ignore[import-not-found]
 
-        if torch.cuda.is_available():
-            return "CUDA GPU"
+        return _accelerator_label_from_torch(torch)
     except Exception:
-        pass
-    return "CPU"
+        return "CPU"
