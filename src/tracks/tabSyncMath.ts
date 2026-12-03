@@ -302,7 +302,7 @@ export function resolveSyncedTabCursor(
   const rawStep = Math.floor(frac * stepsPerBar);
 
   // Snap to the active column in sparse bars (e.g. quarter notes at steps 0, 4, 8, 12 in a 16-step bar)
-  let step = rawStep;
+  let step = 0;
   if (bar.columns.length > 0) {
     let activeColStep = bar.columns[0]!.stepInBar;
     for (let i = 0; i < bar.columns.length; i += 1) {
@@ -314,8 +314,6 @@ export function resolveSyncedTabCursor(
       }
     }
     step = activeColStep;
-  } else {
-    step = 0;
   }
 
   return { bar: bar.index, step };

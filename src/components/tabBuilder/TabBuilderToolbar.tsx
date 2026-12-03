@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useId, useRef, type CSSProperties } from 'react';
 import type { TabMetronomeConfig } from '../../audio/guitarSynth';
 import {
   DURATION_OPTIONS,
@@ -96,7 +96,9 @@ const TIME_SIGNATURES: readonly { readonly value: string; readonly beats: number
   { value: '12/8', beats: 12, beatType: 8, label: '12/8' },
 ];
 
-const SPEED_OPTIONS = [0.5, 0.75, 0.9, 1.0, 1.15] as const;
+const MIN_TAB_SPEED_PCT = 25;
+const MAX_TAB_SPEED_PCT = 150;
+const DEFAULT_TAB_SPEED_RATIO = 1.0;
 
 const BEND_PITCH_OPTIONS: readonly { semitones: number; label: string; title: string }[] = [
   { semitones: 1, label: '½', title: 'Half-step bend (½)' },
@@ -187,8 +189,11 @@ export function TabBuilderToolbar({
 }: TabBuilderToolbarProps) {
   const stickyHostRef = useRef<HTMLDivElement | null>(null);
   const toolbarRef = useRef<HTMLDivElement | null>(null);
+  const speedSliderId = useId();
   const lastNonZeroVolumeRef = useRef(0.82);
   const isStuck = useStickyStuckState(stickyHostRef);
+  const speedPct = Math.max(MIN_TAB_SPEED_PCT, Math.min(MAX_TAB_SPEED_PCT, Math.round(speedRatio * 100)));
+  const isSpeedModified = Math.abs(speedRatio - DEFAULT_TAB_SPEED_RATIO) > 0.005;
 
   const handleToggleMute = () => {
     if (volume > 0.01) {
@@ -333,19 +338,48 @@ export function TabBuilderToolbar({
                 <BpmInput value={bpm} onChange={onChangeBpm} ariaLabel="Tempo BPM" />
               </label>
 
-              <label className={styles.inlineSelect} title="Playback practice speed (non-destructive)">
-                <select
-                  value={speedRatio}
-                  onChange={(e) => onChangeSpeedRatio(Number(e.target.value))}
-                  aria-label="Playback speed"
+              <div className={styles.speedControl} title="Playback practice speed (non-destructive)">
+                <button
+                  type="button"
+                  className={styles.speedIconBtn}
+                  onClick={() => onChangeSpeedRatio(DEFAULT_TAB_SPEED_RATIO)}
+                  aria-label="Reset tab playback speed to 100 percent"
+                  title="Reset speed to 100%"
                 >
-                  {SPEED_OPTIONS.map((sp) => (
-                    <option key={sp} value={sp}>
-                      {Math.round(sp * 100)}%
-                    </option>
-                  ))}
-                </select>
-              </label>
+                  <span className="material-symbols-outlined" aria-hidden="true">
+                    speed
+                  </span>
+                </button>
+                <label htmlFor={speedSliderId} className={styles.speedLabel}>
+                  Speed
+                </label>
+                <input
+                  id={speedSliderId}
+                  type="range"
+                  min={MIN_TAB_SPEED_PCT}
+                  max={MAX_TAB_SPEED_PCT}
+                  step={1}
+                  value={speedPct}
+                  aria-valuetext={`${speedPct} percent speed`}
+                  className={styles.speedSlider}
+                  style={
+                    {
+                      '--attr-min': MIN_TAB_SPEED_PCT,
+                      '--attr-max': MAX_TAB_SPEED_PCT,
+                      '--control-value': speedPct,
+                    } as CSSProperties
+                  }
+                  onChange={(e) => onChangeSpeedRatio(Number(e.target.value) / 100)}
+                />
+                <button
+                  type="button"
+                  className={`${styles.speedPctBtn} ${isSpeedModified ? styles.speedPctBtnModified : ''}`}
+                  title="Click to reset speed to 100%"
+                  onClick={() => onChangeSpeedRatio(DEFAULT_TAB_SPEED_RATIO)}
+                >
+                  {speedPct}%
+                </button>
+              </div>
 
               <label className={styles.inlineSelect} title="Measure time signature">
                 <span>Time</span>

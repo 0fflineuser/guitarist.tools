@@ -756,20 +756,6 @@
     transform: scale(1.16);
   }
 
-  .fretActive {
-    background: var(--accent-primary);
-    color: var(--accent-contrast);
-  }
-
-  .fretHit {
-    background: var(--status-success);
-    color: var(--accent-contrast);
-  }
-
-  .fretMiss {
-    color: var(--status-danger);
-  }
-
   .fretTied,
   .fretGhost {
     color: var(--text-muted);
@@ -787,6 +773,24 @@
     color: var(--accent-primary);
     text-decoration: underline;
     text-underline-offset: 1px;
+  }
+
+  /* Active/hit/miss state overrides placed after note-style modifiers for legible contrast */
+  .fretActive {
+    background: var(--accent-primary);
+    color: var(--accent-contrast);
+    opacity: 1;
+  }
+
+  .fretHit {
+    background: var(--status-success);
+    color: var(--accent-contrast);
+    opacity: 1;
+  }
+
+  .fretMiss {
+    color: var(--status-danger);
+    opacity: 1;
   }
 
   .measureRepeatStart .measureStaff::before {

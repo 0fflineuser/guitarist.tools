@@ -240,6 +240,14 @@ const REPICK_WINDOW_BEFORE_MS = 38;
 const REPICK_WINDOW_AFTER_MS = 22;
 
 /**
+ * Matches a detected MIDI note against a legato target, allowing ±1 octave harmonic flips
+ * common on guitar hammer-ons where striking mid-string excites a strong 2nd harmonic.
+ */
+export function doesLegatoMidiMatch(playedMidi: number, targetMidi: number): boolean {
+  return playedMidi === targetMidi || Math.abs(playedMidi - targetMidi) === 12;
+}
+
+/**
  * Low-latency real-time sequence & pick-discipline tracker for Legato Practice.
  * Pairs 100 Hz AM4 YIN pitch frames with sub-ms CoreAudio pick onset events to verify
  * both note accuracy and true hammer-on/pull-off smoothness.
@@ -298,9 +306,10 @@ export class LegatoSessionTracker {
     }
 
     // Prevent same-note double-advance when adjacent steps share the same pitch or pitch lingers across wrap
+    const matchedTarget = doesLegatoMidiMatch(midiNote, target.midiNote);
     const isSameAsLast =
-      this.lastMatchedMidi === midiNote && compensatedAtMs - this.lastMatchedAtMs < 65;
-    if (isSameAsLast || midiNote !== target.midiNote) {
+      this.lastMatchedMidi === target.midiNote && compensatedAtMs - this.lastMatchedAtMs < 65;
+    if (!matchedTarget || isSameAsLast) {
       return { advanced: false, snapshot: this.getSnapshot(false) };
     }
 
@@ -324,7 +333,7 @@ export class LegatoSessionTracker {
       }
     }
 
-    this.lastMatchedMidi = midiNote;
+    this.lastMatchedMidi = target.midiNote;
     this.lastMatchedAtMs = compensatedAtMs;
     this.hitTimestamps.push(compensatedAtMs);
     if (this.hitTimestamps.length > 10) {

@@ -803,8 +803,8 @@ where
     // Dedicated ring buffer for ultra-low-latency YIN pitch tracking (100Hz hop, 32ms window, off audio thread).
     // Uses a sticky RMS-winning channel (updated every ~25ms with hysteresis) for multi-channel modes so
     // stereo/multi-channel phase differences never corrupt YIN pitch periodicity.
-    const PITCH_WIN: usize = 1536;
-    let mut pitch_ring = [0.0_f32; PITCH_WIN];
+    let pitch_win: usize = ((sr * 0.032).round() as usize).clamp(1536, 3072);
+    let mut pitch_ring = vec![0.0_f32; pitch_win];
     let mut pitch_pos: usize = 0;
     let mut pitch_hop: usize = 0;
     let pitch_hop_size: usize = ((sr / 100.0).round() as usize).max(1);
@@ -905,12 +905,12 @@ where
                         _ => frame_f32.get(sticky_pitch_ch).copied().unwrap_or(s),
                     };
                     pitch_ring[pitch_pos] = pitch_sample;
-                    pitch_pos = (pitch_pos + 1) % PITCH_WIN;
+                    pitch_pos = (pitch_pos + 1) % pitch_win;
                     pitch_hop += 1;
                     if pitch_hop >= pitch_hop_size {
                         pitch_hop = 0;
                         if !pitch_tx.is_full() {
-                            let mut linear = Vec::with_capacity(PITCH_WIN);
+                            let mut linear = Vec::with_capacity(pitch_win);
                             linear.extend_from_slice(&pitch_ring[pitch_pos..]);
                             linear.extend_from_slice(&pitch_ring[..pitch_pos]);
                             let _ = pitch_tx.try_send(linear);

@@ -1256,7 +1256,11 @@ export function TabBuilderEditor({
         onToggleMatch={handleToggleMatch}
         onChangeMetronome={handleMetronomeChange}
         onChangeBpm={handleChangeToolbarBpm}
-        onChangeSpeedRatio={setSpeedRatio}
+        onChangeSpeedRatio={(next) => {
+          const clamped = Math.max(0.25, Math.min(1.5, Math.round(next * 100) / 100));
+          setSpeedRatio(clamped);
+          updateExercisePrefs('tabPlayer', { speedRatio: clamped });
+        }}
         onChangeVolume={setVolume}
         onJumpToSection={handleJumpToSection}
         onChangeTimeSig={(beats, beatType) =>

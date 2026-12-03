@@ -12,8 +12,8 @@ pub struct NativePitchEvent {
 
 const MIN_FREQ_HZ: f64 = 72.0; // Low D2 / E2 (82.4 Hz)
 const MAX_FREQ_HZ: f64 = 1350.0; // High E fret 24 (1318.5 Hz)
-const MIN_CLARITY: f64 = 0.72; // Rejects transient noise while tracking soft legato hammer-ons & pull-offs
-const YIN_THRESHOLD: f64 = 0.24;
+const MIN_CLARITY: f64 = 0.65; // Rejects transient noise while tracking soft legato hammer-ons & pull-offs
+const YIN_THRESHOLD: f64 = 0.30;
 
 /// High-precision YIN pitch detector for guitar Dry DI (full-resolution 48 kHz correlation + DC removal).
 pub fn detect_guitar_pitch(samples: &[f32], sample_rate: f64, min_rms: f32) -> Option<NativePitchEvent> {
@@ -82,7 +82,44 @@ pub fn detect_guitar_pitch(samples: &[f32], sample_rate: f64, min_rms: f32) -> O
         tau += 1;
     }
 
-    let tau_idx = best_tau?;
+    // Fallback to global CMND minimum if a brief legato transition stayed just above YIN_THRESHOLD
+    let mut tau_idx = match best_tau {
+        Some(t) => t,
+        None => {
+            let mut min_i = min_tau;
+            let mut min_v = cmnd[min_tau];
+            for i in (min_tau + 1)..max_tau {
+                if cmnd[i] < min_v {
+                    min_v = cmnd[i];
+                    min_i = i;
+                }
+            }
+            min_i
+        }
+    };
+
+    // Sub-harmonic (octave-down) check: guitar hammer-ons frequently excite a stronger 2nd harmonic
+    // than fundamental, causing YIN to trigger at tau/2. Prefer 2*tau when it is an equally strong
+    // or stronger periodic dip (true guitar fundamental).
+    let double_tau = tau_idx * 2;
+    if double_tau + 2 < max_tau {
+        let lo = double_tau.saturating_sub(3).max(min_tau);
+        let hi = (double_tau + 3).min(max_tau - 1);
+        let mut best_2x = double_tau;
+        let mut best_2x_val = cmnd[double_tau];
+        for i in lo..=hi {
+            if cmnd[i] < best_2x_val {
+                best_2x_val = cmnd[i];
+                best_2x = i;
+            }
+        }
+        // Only promote to 2*tau when 2*tau is substantially deeper than tau_idx (meaning tau_idx
+        // was a partial 2nd-harmonic cancelation, whereas a true fundamental already has ~equal cmnd at 2*tau).
+        if best_2x_val < cmnd[tau_idx] * 0.55 && (cmnd[tau_idx] - best_2x_val) > 0.05 {
+            tau_idx = best_2x;
+        }
+    }
+
     let clarity = (1.0 - cmnd[tau_idx]).clamp(0.0, 1.0);
     if clarity < MIN_CLARITY {
         return None;
@@ -145,5 +182,24 @@ mod tests {
         let a3 = detect_guitar_pitch(&make_wave(220.0), sr, 0.008).expect("should detect A3");
         assert_eq!(a3.midi_note, 57);
         assert!(a3.cents.abs() < 5.0);
+    }
+
+    #[test]
+    fn detects_soft_hammer_on_with_dominant_second_harmonic() {
+        let sr = 48_000.0;
+        let freq = 293.66_f32; // D4 (MIDI 62, G string fret 7)
+        // Simulate a quiet hammer-on where the 2nd harmonic is 2x stronger than the fundamental
+        let samples: Vec<f32> = (0..1536)
+            .map(|i| {
+                let t = i as f32 / sr as f32;
+                0.004 * (TAU * freq * t).sin()
+                    + 0.0085 * (TAU * freq * 2.0 * t).sin()
+                    + 0.002 * (TAU * freq * 3.0 * t).sin()
+            })
+            .collect();
+
+        let detected =
+            detect_guitar_pitch(&samples, sr, 0.0025).expect("should detect soft hammer-on D4");
+        assert_eq!(detected.midi_note, 62);
     }
 }

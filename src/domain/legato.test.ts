@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   buildLegatoSteps,
+  doesLegatoMidiMatch,
   LEGATO_DRILLS,
   LegatoSessionTracker,
 } from './legato';
@@ -49,5 +50,23 @@ describe('legato domain drills & AM4 pick-discipline tracker', () => {
     const repicked = tracker.recordPitch(steps[1]!.midiNote, 1708);
     expect(repicked.snapshot.legatoPurityPct).toBeLessThan(100);
     expect(repicked.snapshot.repickedStepIndices).toContain(1);
+  });
+
+  it('accepts ±1 octave harmonic flips on hammer-ons without falsely matching adjacent frets', () => {
+    const steps = buildLegatoSteps('hammer-climb', 5); // G5(60) -> G7(62 h) -> G8(63 h) ...
+    const tracker = new LegatoSessionTracker(steps);
+
+    expect(doesLegatoMidiMatch(62, 62)).toBe(true);
+    expect(doesLegatoMidiMatch(74, 62)).toBe(true); // 2nd harmonic (+12)
+    expect(doesLegatoMidiMatch(50, 62)).toBe(true); // sub-harmonic (-12)
+    expect(doesLegatoMidiMatch(63, 62)).toBe(false); // adjacent fret must not match
+
+    tracker.recordPickOnset(1000, 0.12);
+    expect(tracker.recordPitch(steps[0]!.midiNote, 1005).advanced).toBe(true);
+    // Hammer-on reports 2nd harmonic (+12 semitones) -> still advances cleanly!
+    expect(tracker.recordPitch(steps[1]!.midiNote + 12, 1110).advanced).toBe(true);
+    // Next hammer-on reports exact fundamental -> advances cleanly!
+    expect(tracker.recordPitch(steps[2]!.midiNote, 1215).advanced).toBe(true);
+    expect(tracker.getSnapshot().cursor).toBe(3);
   });
 });
