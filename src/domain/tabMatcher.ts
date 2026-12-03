@@ -1,3 +1,4 @@
+import { scoreTargetsWithHarmonicComb } from '../audio/harmonicComb';
 import type { TabNote } from './tabModel';
 
 export type NoteMatchStatus = 'hit' | 'miss';
@@ -9,6 +10,8 @@ export interface ScheduledTabTarget {
   notes: readonly TabNote[];
   hasPalmMute: boolean;
   status: 'pending' | NoteMatchStatus;
+  /** Number of spectral harmonic-comb frames confirming this chord/note (temporal persistence). */
+  spectralConfirmCount?: number;
 }
 
 export interface TargetMatchRef {
@@ -29,18 +32,20 @@ export const ONSET_EARLY_MS = 95;
 export const ONSET_LATE_MS = 125;
 export const MISS_GRACE_MS = 230;
 
-function pitchClass(midi: number): number {
-  return ((midi % 12) + 12) % 12;
-}
-
-/** Checks if a live detected MIDI note matches a target guitar tab column (including bends & octave harmonics). */
+/**
+ * Checks if a live detected MIDI note matches a target guitar tab column with strict octave
+ * discipline (preventing octave-off notes from passing falsely), while allowing bend/vibrato
+ * pitch excursion and +12 octave harmonics on explicit harmonic notes.
+ */
 export function doesMidiMatchColumn(playedMidi: number, notes: readonly TabNote[]): boolean {
-  const playedPc = pitchClass(playedMidi);
   return notes.some((n) => {
     if (n.midiNote === playedMidi) return true;
-    if (pitchClass(n.midiNote) === playedPc) return true;
-    // Allow ±1 semitone tolerance on bent notes or fast vibrato
+    // Allow ±2 semitone tolerance on bent notes or vibrato
     if ((n.technique === 'b' || n.technique === 'v') && Math.abs(n.midiNote - playedMidi) <= 2) {
+      return true;
+    }
+    // Natural & pinch harmonics frequently lock onto an octave above the fretted/written pitch
+    if (n.harmonic && (playedMidi === n.midiNote + 12 || playedMidi === n.midiNote + 24)) {
       return true;
     }
     return false;
@@ -180,6 +185,60 @@ export class TabMatchSession {
 
   public recordPitch(playedMidi: number, compensatedEventMs: number): MatchUpdateResult {
     return this.applyHit(matchPitchToTargets(this.targets, playedMidi, compensatedEventMs));
+  }
+
+  /**
+   * Verifies pending targets (single notes, double-stops, power chords, and full chords) using
+   * target-guided FFT harmonic-comb scoring with temporal persistence (2 frames or strong SNR).
+   */
+  public recordSpectralFrame(
+    samples: Float32Array,
+    sampleRate: number,
+    compensatedEventMs: number,
+  ): MatchUpdateResult {
+    let best: ScheduledTabTarget | null = null;
+    let bestAbsDelta = Infinity;
+    for (const t of this.targets) {
+      if (t.status !== 'pending' || t.notes.length === 0) continue;
+      const delta = compensatedEventMs - t.expectedAtMs;
+      if (delta < -PITCH_EARLY_MS || delta > PITCH_LATE_MS) continue;
+      const absDelta = Math.abs(delta);
+      if (absDelta < bestAbsDelta) {
+        bestAbsDelta = absDelta;
+        best = t;
+      }
+    }
+    if (!best) {
+      return {
+        changed: false,
+        visibleMap: this.getVisibleMap(),
+        passNumber: this.getPassNumber(),
+      };
+    }
+
+    const comb = scoreTargetsWithHarmonicComb(samples, sampleRate, best.notes);
+    if (!comb.isHit) {
+      return {
+        changed: false,
+        visibleMap: this.getVisibleMap(),
+        passNumber: this.getPassNumber(),
+      };
+    }
+
+    const minSnr = comb.notes.reduce((acc, n) => Math.min(acc, n.snr), Infinity);
+    const nextConfirm = (best.spectralConfirmCount ?? 0) + 1;
+    best.spectralConfirmCount = nextConfirm;
+    // Require 2 confirming frames (temporal persistence) unless harmonic SNR is unmistakably strong
+    if (nextConfirm < 2 && minSnr < 6.0) {
+      return {
+        changed: false,
+        visibleMap: this.getVisibleMap(),
+        passNumber: this.getPassNumber(),
+      };
+    }
+
+    best.status = 'hit';
+    return this.applyHit({ colId: best.colId, iteration: best.iteration });
   }
 
   public recordOnset(compensatedOnsetMs: number, recentMidi: number | null): MatchUpdateResult {

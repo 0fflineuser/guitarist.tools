@@ -1,0 +1,139 @@
+import { describe, expect, it } from 'vitest';
+import type { TabNote } from '../domain/tabModel';
+import {
+  detectDecimatedGuitarPitch,
+  scoreTargetsWithHarmonicComb,
+  SpectralFluxOnsetDetector,
+} from './harmonicComb';
+
+function synthGuitarNotes(
+  freqs: readonly number[],
+  sampleRate = 48_000,
+  numSamples = 4096,
+  amp = 0.14,
+): Float32Array {
+  const out = new Float32Array(numSamples);
+  for (let i = 0; i < numSamples; i++) {
+    const t = i / sampleRate;
+    let v = 0;
+    for (const f of freqs) {
+      v +=
+        amp *
+        (1.0 * Math.sin(2 * Math.PI * f * t) +
+          0.48 * Math.sin(2 * Math.PI * f * 2 * t) +
+          0.22 * Math.sin(2 * Math.PI * f * 3 * t) +
+          0.1 * Math.sin(2 * Math.PI * f * 4 * t));
+    }
+    out[i] = v;
+  }
+  return out;
+}
+
+function note(midiNote: number, extra?: Partial<TabNote>): TabNote {
+  return { stringIndex: 5, fret: 0, midiNote, ...extra };
+}
+
+describe('decimated YIN pitch detection (6-, 7-, and 8-string)', () => {
+  it('accurately detects standard E2, 7-string B1, 8-string F#1, and Drop E1', () => {
+    const cases = [
+      { label: 'E2 (6-str)', hz: 82.41, midi: 40 },
+      { label: 'B1 (7-str)', hz: 61.74, midi: 35 },
+      { label: 'F#1 (8-str)', hz: 46.25, midi: 30 },
+      { label: 'E1 (Drop E / bass)', hz: 41.2, midi: 28 },
+      { label: 'E5 (high fret 12)', hz: 659.25, midi: 76 },
+    ];
+    for (const c of cases) {
+      const buf = synthGuitarNotes([c.hz], 48_000, 4096);
+      const res = detectDecimatedGuitarPitch(buf, 48_000, 0.004);
+      expect(res, c.label).not.toBeNull();
+      expect(res!.midiNote, c.label).toBe(c.midi);
+      expect(Math.abs(res!.cents), c.label).toBeLessThan(12);
+    }
+  });
+
+  it('recovers true fundamental on soft hammer-on with dominant 2nd harmonic', () => {
+    const sr = 48_000;
+    const freq = 293.66; // D4 (MIDI 62)
+    const buf = new Float32Array(4096);
+    for (let i = 0; i < buf.length; i++) {
+      const t = i / sr;
+      buf[i] =
+        0.005 * Math.sin(2 * Math.PI * freq * t) +
+        0.011 * Math.sin(2 * Math.PI * freq * 2 * t) +
+        0.003 * Math.sin(2 * Math.PI * freq * 3 * t);
+    }
+    const res = detectDecimatedGuitarPitch(buf, sr, 0.003);
+    expect(res).not.toBeNull();
+    expect(res!.midiNote).toBe(62);
+  });
+});
+
+describe('target-guided FFT harmonic-comb chord & note verifier', () => {
+  it('verifies a power chord (E5 = E2 + B2) and rejects a missing fifth', () => {
+    const e5Target = [note(40, { stringIndex: 5 }), note(47, { stringIndex: 4 })];
+    const powerChordAudio = synthGuitarNotes([82.41, 123.47], 48_000, 4096);
+    const fullHit = scoreTargetsWithHarmonicComb(powerChordAudio, 48_000, e5Target);
+    expect(fullHit.isHit).toBe(true);
+    expect(fullHit.hitCount).toBe(2);
+
+    // Playing only low E2 should NOT pass an E5 power chord!
+    const singleStringAudio = synthGuitarNotes([82.41], 48_000, 4096);
+    const partialMiss = scoreTargetsWithHarmonicComb(singleStringAudio, 48_000, e5Target);
+    expect(partialMiss.isHit).toBe(false);
+    expect(partialMiss.hitCount).toBe(1);
+  });
+
+  it('verifies a full 6-string open E minor chord', () => {
+    const emTarget = [
+      note(40, { stringIndex: 5 }),
+      note(47, { stringIndex: 4 }),
+      note(52, { stringIndex: 3 }),
+      note(55, { stringIndex: 2 }),
+      note(59, { stringIndex: 1 }),
+      note(64, { stringIndex: 0 }),
+    ];
+    const emAudio = synthGuitarNotes([82.41, 123.47, 164.81, 196.0, 246.94, 329.63], 48_000, 4096, 0.08);
+    const res = scoreTargetsWithHarmonicComb(emAudio, 48_000, emTarget);
+    expect(res.isHit).toBe(true);
+    expect(res.hitCount).toBeGreaterThanOrEqual(5);
+  });
+
+  it('rejects an octave-up note via fundamental-presence gating', () => {
+    const targetLowE2 = [note(40)];
+    const highE3Audio = synthGuitarNotes([164.81], 48_000, 4096);
+    const res = scoreTargetsWithHarmonicComb(highE3Audio, 48_000, targetLowE2);
+    expect(res.isHit).toBe(false);
+    expect(res.notes[0]!.fundamentalRatio).toBeLessThan(0.1);
+  });
+
+  it('rejects a wrong adjacent fret (F2 instead of E2)', () => {
+    const targetLowE2 = [note(40)];
+    const f2Audio = synthGuitarNotes([87.31], 48_000, 4096);
+    const res = scoreTargetsWithHarmonicComb(f2Audio, 48_000, targetLowE2);
+    expect(res.isHit).toBe(false);
+  });
+});
+
+describe('SpectralFluxOnsetDetector', () => {
+  it('detects pick attack transients and debounces sustain frames', () => {
+    const det = new SpectralFluxOnsetDetector({ debounceMs: 50, thresholdK: 1.8 });
+    const quiet = new Float32Array(512).fill(0.01);
+    const attack = new Float32Array(512).fill(0.01);
+    for (let i = 10; i < 60; i++) attack[i] = 0.45;
+    const sustain = new Float32Array(512).fill(0.01);
+    for (let i = 10; i < 60; i++) sustain[i] = 0.35;
+
+    // Prime baseline
+    for (let f = 0; f < 6; f++) {
+      expect(det.processLinearSpectrum(quiet, 48_000, 1024, f * 16, 0.005).isOnset).toBe(false);
+    }
+    // Attack spike followed by sustain triggers onset on peak confirmation
+    det.processLinearSpectrum(attack, 48_000, 1024, 120, 0.12);
+    const onset = det.processLinearSpectrum(sustain, 48_000, 1024, 136, 0.09);
+    expect(onset.isOnset).toBe(true);
+    expect(onset.strength).toBeGreaterThan(0);
+
+    // Steady sustain should not re-trigger
+    expect(det.processLinearSpectrum(sustain, 48_000, 1024, 210, 0.08).isOnset).toBe(false);
+  });
+});

@@ -800,10 +800,10 @@ where
     let mut ch_peaks = [0.0_f32; 4];
     let mut acc_samples: u32 = 0;
     let frame_emit_interval = ((sr / 75.0).round() as u32).max(1); // ~75Hz smooth waveform stream
-    // Dedicated ring buffer for ultra-low-latency YIN pitch tracking (100Hz hop, 32ms window, off audio thread).
-    // Uses a sticky RMS-winning channel (updated every ~25ms with hysteresis) for multi-channel modes so
-    // stereo/multi-channel phase differences never corrupt YIN pitch periodicity.
-    let pitch_win: usize = ((sr * 0.032).round() as usize).clamp(1536, 3072);
+    // Dedicated ring buffer for decimated 8 kHz YIN pitch tracking (100Hz hop, 80ms window, off audio thread).
+    // 80ms spans >2.4 full periods down to 30 Hz (7-string B1, 8-string F#1 / Drop E1, 5-string bass)
+    // while decimation keeps YIN O(N^2) cost tiny. Sticky RMS-winning channel avoids stereo phase corruption.
+    let pitch_win: usize = ((sr * 0.080).round() as usize).clamp(3072, 8192);
     let mut pitch_ring = vec![0.0_f32; pitch_win];
     let mut pitch_pos: usize = 0;
     let mut pitch_hop: usize = 0;

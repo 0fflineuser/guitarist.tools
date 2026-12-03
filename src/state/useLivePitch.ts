@@ -48,6 +48,7 @@ export interface LivePitchState {
 export interface LivePitchCallbacks {
   onPitchSample?: (midiNote: number, compensatedAtMs: number, frequencyHz: number) => void;
   onPickOnset?: (compensatedAtMs: number, peak: number) => void;
+  onAudioFrame?: (samples: Float32Array, sampleRate: number, compensatedAtMs: number) => void;
 }
 
 interface LivePitchDataState {
@@ -230,12 +231,16 @@ export function useLivePitch(enabled: boolean, callbacks?: LivePitchCallbacks): 
       const unsubOnset = tunerEngine.subscribeOnset((atMs, strength) => {
         if (!cancelled) cbRef.current?.onPickOnset?.(atMs, strength);
       });
+      const unsubFrame = tunerEngine.subscribeAudioFrame((samples, sampleRate, atMs) => {
+        if (!cancelled) cbRef.current?.onAudioFrame?.(samples, sampleRate, atMs);
+      });
       const releaseLease = tunerEngine.acquire();
       syncFromTuner();
 
       releaseWebFallback = () => {
         unsubPitch();
         unsubOnset();
+        unsubFrame();
         releaseLease();
       };
     };

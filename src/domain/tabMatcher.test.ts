@@ -74,6 +74,34 @@ describe('tabMatcher (low-latency windowed pitch & AM4 onset matching)', () => {
     expect(collectExpiredMisses(targets, 1150)).toEqual([]);
     expect(collectExpiredMisses(targets, 1250)).toEqual([{ colId: 'b0-s0', iteration: 0 }]);
   });
+
+  it('rejects octave-wrong monophonic pitches and verifies power chords via harmonic-comb spectral frames', () => {
+    const session = new TabMatchSession();
+    const e5Chord = [
+      { stringIndex: 5, fret: 0, midiNote: 40 },
+      { stringIndex: 4, fret: 2, midiNote: 47 },
+    ];
+    session.scheduleTarget('b0-s0', 1000, [{ stringIndex: 5, fret: 0, midiNote: 40 }], 0);
+    session.scheduleTarget('b0-s4', 1500, e5Chord, 0);
+    session.advanceCursor(0, 1000);
+
+    // Playing E3 (52) or E4 (64) must NOT match low E2 (40)
+    expect(session.recordPitch(52, 1010).changed).toBe(false);
+    expect(session.recordPitch(64, 1015).changed).toBe(false);
+    expect(session.recordPitch(40, 1020).changed).toBe(true);
+
+    // Power chord E5 (82.41 Hz + 123.47 Hz) verified via spectral harmonic-comb
+    const sr = 48_000;
+    const e5Audio = new Float32Array(4096);
+    for (let i = 0; i < e5Audio.length; i++) {
+      const t = i / sr;
+      e5Audio[i] =
+        0.12 * (Math.sin(2 * Math.PI * 82.41 * t) + 0.4 * Math.sin(2 * Math.PI * 164.82 * t)) +
+        0.12 * (Math.sin(2 * Math.PI * 123.47 * t) + 0.4 * Math.sin(2 * Math.PI * 246.94 * t));
+    }
+    const res = session.recordSpectralFrame(e5Audio, sr, 1510);
+    expect(res.visibleMap['b0-s4']).toBe('hit');
+  });
 });
 
 describe('TabMatchSession (independent per-loop-iteration tracking)', () => {

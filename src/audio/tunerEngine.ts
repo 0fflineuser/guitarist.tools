@@ -1,4 +1,3 @@
-import { PitchDetector } from 'pitchy';
 import { getSharedAudioContext } from './audioContext';
 import {
   findBetterGuitarInterfaceId,
@@ -7,6 +6,10 @@ import {
   selectChannelBuffer,
   type WebInputChannelMode,
 } from './channelSelection';
+import {
+  detectDecimatedGuitarPitch,
+  SpectralFluxOnsetDetector,
+} from './harmonicComb';
 
 export interface TunerPitch {
   midiNote: number;
@@ -27,16 +30,17 @@ export interface TunerSnapshot {
 }
 
 export type TunerOnsetListener = (atMs: number, strength: number) => void;
+export type TunerAudioFrameListener = (
+  samples: Float32Array,
+  sampleRate: number,
+  atMs: number,
+) => void;
 
 const STORAGE_CHANNEL_MODE = 'gt_tuner_channel_mode';
 const STORAGE_DEVICE_ID = 'gt_tuner_device_id';
 const MAX_ANALYSED_CHANNELS = 4;
-const ANALYSER_FFT_SIZE = 2048;
-const MIN_RMS = 0.0045; // Sensitive enough for unpicked legato hammer-ons & pull-offs on Dry DI
-const MIN_CLARITY = 0.68;
-const ONSET_MIN_RMS = 0.032;
-const ONSET_RATIO = 1.65;
-const ONSET_DEBOUNCE_MS = 55;
+const ANALYSER_FFT_SIZE = 4096; // 85.3 ms at 48 kHz — spans >2 full cycles down to 25 Hz (7/8-string & bass)
+const MIN_RMS = 0.004; // Sensitive enough for unpicked legato hammer-ons & pull-offs on Dry DI
 
 function readSavedDeviceId(): string {
   try {
@@ -73,13 +77,6 @@ function saveChannelMode(mode: WebInputChannelMode): void {
   }
 }
 
-function freqToPitch(frequency: number): TunerPitch {
-  const midiNote = Math.round(69 + 12 * Math.log2(frequency / 440));
-  const exactFreq = 440 * Math.pow(2, (midiNote - 69) / 12);
-  const cents = 1200 * Math.log2(frequency / exactFreq);
-  return { midiNote, frequency, cents };
-}
-
 function mapAudioError(err: unknown): string {
   if (!navigator.mediaDevices?.getUserMedia) {
     return 'Audio input is not supported in this browser.';
@@ -112,6 +109,7 @@ export class TunerEngine {
   };
   private listeners = new Set<() => void>();
   private onsetListeners = new Set<TunerOnsetListener>();
+  private frameListeners = new Set<TunerAudioFrameListener>();
   private stream: MediaStream | null = null;
   private source: MediaStreamAudioSourceNode | null = null;
   private splitter: ChannelSplitterNode | null = null;
@@ -129,6 +127,11 @@ export class TunerEngine {
   public subscribeOnset = (listener: TunerOnsetListener): (() => void) => {
     this.onsetListeners.add(listener);
     return () => this.onsetListeners.delete(listener);
+  };
+
+  public subscribeAudioFrame = (listener: TunerAudioFrameListener): (() => void) => {
+    this.frameListeners.add(listener);
+    return () => this.frameListeners.delete(listener);
   };
 
   /** Reference-counted lease so web-mode drills cleanly release `getUserMedia` when stopped. */
@@ -276,12 +279,10 @@ export class TunerEngine {
 
   private startLoop(ctx: AudioContext): void {
     if (this.analysers.length === 0) return;
-    const detector = PitchDetector.forFloat32Array(ANALYSER_FFT_SIZE);
-    const channelBuffers = this.analysers.map(
-      () => new Float32Array(new ArrayBuffer(detector.inputLength * 4)),
-    );
-    let emaRms = 0;
-    let lastOnsetMs = -Infinity;
+    const channelBuffers = this.analysers.map(() => new Float32Array(ANALYSER_FFT_SIZE));
+    const freqByteBuf = new Uint8Array(ANALYSER_FFT_SIZE / 2);
+    const freqLinearBuf = new Float32Array(ANALYSER_FFT_SIZE / 2);
+    const fluxDetector = new SpectralFluxOnsetDetector({ debounceMs: 48, thresholdK: 1.85 });
     let lastLevelEmitMs = 0;
 
     const tick = () => {
@@ -291,6 +292,8 @@ export class TunerEngine {
         this.analysers[ch]!.getFloatTimeDomainData(channelBuffers[ch]!);
       }
       const buffer = selectChannelBuffer(channelBuffers, this.snapshot.channelMode);
+      const activeIdx = Math.max(0, channelBuffers.findIndex((b) => b === buffer));
+      const activeAnalyser = this.analysers[activeIdx] ?? this.analysers[0]!;
 
       let sumSq = 0;
       let peak = 0;
@@ -304,22 +307,36 @@ export class TunerEngine {
       const normalizedLevel = Math.min(1, Math.round((peak / 0.18) * 100) / 100);
 
       const nowMs = performance.now();
-      if (
-        this.onsetListeners.size > 0 &&
-        rms >= ONSET_MIN_RMS &&
-        rms > Math.max(0.012, emaRms) * ONSET_RATIO &&
-        nowMs - lastOnsetMs >= ONSET_DEBOUNCE_MS
-      ) {
-        lastOnsetMs = nowMs;
-        this.onsetListeners.forEach((fn) => fn(nowMs - 22, peak));
+      if (this.onsetListeners.size > 0) {
+        activeAnalyser.getByteFrequencyData(freqByteBuf);
+        for (let i = 0; i < freqByteBuf.length; i++) {
+          freqLinearBuf[i] = (freqByteBuf[i] ?? 0) / 255;
+        }
+        const onset = fluxDetector.processLinearSpectrum(
+          freqLinearBuf,
+          ctx.sampleRate,
+          ANALYSER_FFT_SIZE,
+          nowMs,
+          rms,
+        );
+        if (onset.isOnset) {
+          this.onsetListeners.forEach((fn) => fn(nowMs - 22, Math.max(peak, onset.strength * 0.1)));
+        }
       }
-      emaRms = emaRms * 0.82 + rms * 0.18;
+
+      if (this.frameListeners.size > 0 && rms >= MIN_RMS) {
+        this.frameListeners.forEach((fn) => fn(buffer, ctx.sampleRate, nowMs - 28));
+      }
 
       let pitch: TunerPitch | null = null;
       if (rms > MIN_RMS) {
-        const [frequency, clarity] = detector.findPitch(buffer, ctx.sampleRate);
-        if (clarity > MIN_CLARITY && frequency > 55 && frequency < 1400) {
-          pitch = freqToPitch(frequency);
+        const detected = detectDecimatedGuitarPitch(buffer, ctx.sampleRate, MIN_RMS);
+        if (detected) {
+          pitch = {
+            midiNote: detected.midiNote,
+            frequency: detected.frequency,
+            cents: detected.cents,
+          };
         }
       }
 

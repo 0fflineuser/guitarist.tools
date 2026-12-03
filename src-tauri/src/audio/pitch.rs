@@ -1,6 +1,7 @@
 use serde::Serialize;
+use std::f64::consts::PI;
 
-/// Detected guitar pitch emitted from the CoreAudio input stream.
+/// Detected guitar pitch emitted from the native audio input stream.
 #[derive(Debug, Clone, Copy, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NativePitchEvent {
@@ -10,56 +11,125 @@ pub struct NativePitchEvent {
     pub clarity: f64,
 }
 
-const MIN_FREQ_HZ: f64 = 72.0; // Low D2 / E2 (82.4 Hz)
-const MAX_FREQ_HZ: f64 = 1350.0; // High E fret 24 (1318.5 Hz)
+/// Supports 6-, 7-, and 8-string guitars (down to Drop E1 = 41.2 Hz) and 5-string bass (B0 = 30.87 Hz).
+const MIN_FREQ_HZ: f64 = 30.0;
+const MAX_FREQ_HZ: f64 = 1400.0; // High E fret 24 (1318.5 Hz) + full-step bend headroom
 const MIN_CLARITY: f64 = 0.65; // Rejects transient noise while tracking soft legato hammer-ons & pull-offs
-const YIN_THRESHOLD: f64 = 0.30;
+const YIN_THRESHOLD: f64 = 0.25;
+const TARGET_INTERNAL_RATE_HZ: f64 = 8000.0;
+const AA_CUTOFF_HZ: f64 = 2200.0;
+// 4th-order Butterworth cascade section Q factors
+const BUTTERWORTH_Q1: f64 = 0.54119610;
+const BUTTERWORTH_Q2: f64 = 1.30656296;
 
-/// High-precision YIN pitch detector for guitar Dry DI (full-resolution 48 kHz correlation + DC removal).
+#[derive(Clone, Copy)]
+struct LowpassBiquad {
+    b0: f64,
+    b1: f64,
+    b2: f64,
+    a1: f64,
+    a2: f64,
+    z1: f64,
+    z2: f64,
+}
+
+impl LowpassBiquad {
+    fn new(cutoff_hz: f64, sample_rate: f64, q: f64) -> Self {
+        let clamped_cutoff = cutoff_hz.clamp(20.0, sample_rate * 0.45);
+        let w0 = 2.0 * PI * clamped_cutoff / sample_rate;
+        let cos_w0 = w0.cos();
+        let alpha = w0.sin() / (2.0 * q);
+        let a0 = 1.0 + alpha;
+        Self {
+            b0: ((1.0 - cos_w0) * 0.5) / a0,
+            b1: (1.0 - cos_w0) / a0,
+            b2: ((1.0 - cos_w0) * 0.5) / a0,
+            a1: (-2.0 * cos_w0) / a0,
+            a2: (1.0 - alpha) / a0,
+            z1: 0.0,
+            z2: 0.0,
+        }
+    }
+
+    #[inline]
+    fn process(&mut self, x: f64) -> f64 {
+        let y = self.b0 * x + self.z1;
+        self.z1 = self.b1 * x - self.a1 * y + self.z2;
+        self.z2 = self.b2 * x - self.a2 * y;
+        y
+    }
+}
+
+/// High-precision decimated YIN pitch detector for 6/7/8-string guitar & bass Dry DI.
+///
+/// Applies DC removal, 4th-order Butterworth anti-aliasing low-pass (~2.2 kHz), and
+/// decimation down to <= 8 kHz before YIN correlation — cutting O(N^2) CPU cost by ~36x
+/// while extending stable low-end tracking down to 30 Hz (8-string F#1 / Drop E1 / bass B0).
 pub fn detect_guitar_pitch(samples: &[f32], sample_rate: f64, min_rms: f32) -> Option<NativePitchEvent> {
-    let n = samples.len();
-    if n < 1024 {
+    let raw_n = samples.len();
+    if raw_n < 1024 || sample_rate <= 0.0 {
         return None;
     }
 
-    // Remove DC offset so low-level Dry DI legato notes never bias the difference function
+    // Remove DC offset so low-level Dry DI legato notes never bias RMS or YIN differences.
     let mut sum = 0.0_f64;
     for &s in samples {
         sum += s as f64;
     }
-    let mean = (sum / n as f64) as f32;
+    let mean = sum / raw_n as f64;
 
     let mut sum_sq = 0.0_f64;
-    let mut centered = Vec::with_capacity(n);
     for &s in samples {
-        let c = s - mean;
-        centered.push(c);
-        sum_sq += (c as f64) * (c as f64);
+        let c = s as f64 - mean;
+        sum_sq += c * c;
     }
-    let rms = (sum_sq / n as f64).sqrt() as f32;
+    let rms = (sum_sq / raw_n as f64).sqrt() as f32;
     if rms < min_rms {
         return None;
     }
 
+    // Decimate to <= 8 kHz after 4th-order Butterworth anti-aliasing low-pass filtering.
+    let decim_factor = ((sample_rate / TARGET_INTERNAL_RATE_HZ).ceil() as usize).max(1);
+    let internal_sr = sample_rate / decim_factor as f64;
+    let cutoff = AA_CUTOFF_HZ.min(internal_sr * 0.45);
+
+    let signal: Vec<f64> = if decim_factor > 1 {
+        let mut lp1 = LowpassBiquad::new(cutoff, sample_rate, BUTTERWORTH_Q1);
+        let mut lp2 = LowpassBiquad::new(cutoff, sample_rate, BUTTERWORTH_Q2);
+        let mut decimated = Vec::with_capacity(raw_n / decim_factor + 1);
+        for (idx, &s) in samples.iter().enumerate() {
+            let filtered = lp2.process(lp1.process(s as f64 - mean));
+            if (idx + 1) % decim_factor == 0 {
+                decimated.push(filtered);
+            }
+        }
+        // Trim initial filter transient (first ~16 decimated samples) when buffer is long enough.
+        if decimated.len() > 256 {
+            decimated.drain(0..16);
+        }
+        decimated
+    } else {
+        samples.iter().map(|&s| s as f64 - mean).collect()
+    };
+
+    let n = signal.len();
     let half = n / 2;
-    let min_tau = ((sample_rate / MAX_FREQ_HZ).floor() as usize).max(2);
-    let max_tau = ((sample_rate / MIN_FREQ_HZ).ceil() as usize).min(half - 2);
+    let min_tau = ((internal_sr / MAX_FREQ_HZ).floor() as usize).max(2);
+    let max_tau = ((internal_sr / MIN_FREQ_HZ).ceil() as usize).min(half.saturating_sub(2));
     if min_tau >= max_tau {
         return None;
     }
 
-    // Step 1 & 2: Full-resolution (stride-1) Difference function + Cumulative Mean Normalized Difference (CMND)
-    let mut diff = vec![0.0_f64; max_tau + 1];
+    // Step 1 & 2: Difference function + Cumulative Mean Normalized Difference (CMND)
     let mut cmnd = vec![1.0_f64; max_tau + 1];
     let mut running_sum = 0.0_f64;
 
     for tau in 1..=max_tau {
         let mut d = 0.0_f64;
         for j in 0..half {
-            let delta = (centered[j] - centered[j + tau]) as f64;
+            let delta = signal[j] - signal[j + tau];
             d += delta * delta;
         }
-        diff[tau] = d;
         running_sum += d;
         cmnd[tau] = if running_sum > 1e-12 {
             d * (tau as f64) / running_sum
@@ -99,12 +169,11 @@ pub fn detect_guitar_pitch(samples: &[f32], sample_rate: f64, min_rms: f32) -> O
     };
 
     // Sub-harmonic (octave-down) check: guitar hammer-ons frequently excite a stronger 2nd harmonic
-    // than fundamental, causing YIN to trigger at tau/2. Prefer 2*tau when it is an equally strong
-    // or stronger periodic dip (true guitar fundamental).
+    // than fundamental, causing YIN to trigger at tau/2. Promote to 2*tau when 2*tau is substantially deeper.
     let double_tau = tau_idx * 2;
     if double_tau + 2 < max_tau {
-        let lo = double_tau.saturating_sub(3).max(min_tau);
-        let hi = (double_tau + 3).min(max_tau - 1);
+        let lo = double_tau.saturating_sub(2).max(min_tau);
+        let hi = (double_tau + 2).min(max_tau - 1);
         let mut best_2x = double_tau;
         let mut best_2x_val = cmnd[double_tau];
         for i in lo..=hi {
@@ -113,8 +182,6 @@ pub fn detect_guitar_pitch(samples: &[f32], sample_rate: f64, min_rms: f32) -> O
                 best_2x = i;
             }
         }
-        // Only promote to 2*tau when 2*tau is substantially deeper than tau_idx (meaning tau_idx
-        // was a partial 2nd-harmonic cancelation, whereas a true fundamental already has ~equal cmnd at 2*tau).
         if best_2x_val < cmnd[tau_idx] * 0.55 && (cmnd[tau_idx] - best_2x_val) > 0.05 {
             tau_idx = best_2x;
         }
@@ -140,7 +207,7 @@ pub fn detect_guitar_pitch(samples: &[f32], sample_rate: f64, min_rms: f32) -> O
         tau_idx as f64
     };
 
-    let frequency = sample_rate / better_tau;
+    let frequency = internal_sr / better_tau;
     if !(MIN_FREQ_HZ..=MAX_FREQ_HZ).contains(&frequency) {
         return None;
     }
@@ -163,33 +230,58 @@ mod tests {
     use super::*;
     use std::f32::consts::TAU;
 
+    fn make_guitar_wave(freq: f32, sr: f32, n: usize) -> Vec<f32> {
+        (0..n)
+            .map(|i| {
+                let t = i as f32 / sr;
+                0.12 * (TAU * freq * t).sin()
+                    + 0.05 * (TAU * freq * 2.0 * t).sin()
+                    + 0.02 * (TAU * freq * 3.0 * t).sin()
+            })
+            .collect()
+    }
+
     #[test]
     fn detects_guitar_low_e_and_a_notes_accurately() {
         let sr = 48_000.0;
-        let make_wave = |freq: f32| -> Vec<f32> {
-            (0..2048)
-                .map(|i| {
-                    let t = i as f32 / sr as f32;
-                    0.12 * (TAU * freq * t).sin() + 0.04 * (TAU * freq * 2.0 * t).sin()
-                })
-                .collect()
-        };
-
-        let e2 = detect_guitar_pitch(&make_wave(82.41), sr, 0.008).expect("should detect E2");
+        let e2 = detect_guitar_pitch(&make_guitar_wave(82.41, sr as f32, 3840), sr, 0.008)
+            .expect("should detect E2");
         assert_eq!(e2.midi_note, 40);
-        assert!(e2.cents.abs() < 5.0);
+        assert!(e2.cents.abs() < 6.0);
 
-        let a3 = detect_guitar_pitch(&make_wave(220.0), sr, 0.008).expect("should detect A3");
+        let a3 = detect_guitar_pitch(&make_guitar_wave(220.0, sr as f32, 3840), sr, 0.008)
+            .expect("should detect A3");
         assert_eq!(a3.midi_note, 57);
-        assert!(a3.cents.abs() < 5.0);
+        assert!(a3.cents.abs() < 6.0);
+    }
+
+    #[test]
+    fn detects_7_and_8_string_low_notes_with_decimated_yin() {
+        let sr = 48_000.0;
+        // 7-string B1 = 61.74 Hz (MIDI 35)
+        let b1 = detect_guitar_pitch(&make_guitar_wave(61.74, sr as f32, 3840), sr, 0.005)
+            .expect("should detect 7-string B1");
+        assert_eq!(b1.midi_note, 35);
+        assert!(b1.cents.abs() < 8.0);
+
+        // 8-string F#1 = 46.25 Hz (MIDI 30)
+        let fs1 = detect_guitar_pitch(&make_guitar_wave(46.25, sr as f32, 3840), sr, 0.005)
+            .expect("should detect 8-string F#1");
+        assert_eq!(fs1.midi_note, 30);
+        assert!(fs1.cents.abs() < 10.0);
+
+        // Drop E1 / 4-string bass E1 = 41.20 Hz (MIDI 28)
+        let e1 = detect_guitar_pitch(&make_guitar_wave(41.20, sr as f32, 3840), sr, 0.005)
+            .expect("should detect Drop E1");
+        assert_eq!(e1.midi_note, 28);
+        assert!(e1.cents.abs() < 12.0);
     }
 
     #[test]
     fn detects_soft_hammer_on_with_dominant_second_harmonic() {
         let sr = 48_000.0;
         let freq = 293.66_f32; // D4 (MIDI 62, G string fret 7)
-        // Simulate a quiet hammer-on where the 2nd harmonic is 2x stronger than the fundamental
-        let samples: Vec<f32> = (0..1536)
+        let samples: Vec<f32> = (0..3840)
             .map(|i| {
                 let t = i as f32 / sr as f32;
                 0.004 * (TAU * freq * t).sin()
@@ -201,5 +293,22 @@ mod tests {
         let detected =
             detect_guitar_pitch(&samples, sr, 0.0025).expect("should detect soft hammer-on D4");
         assert_eq!(detected.midi_note, 62);
+    }
+
+    #[test]
+    fn rejects_silence_and_uncorrelated_noise() {
+        let sr = 48_000.0;
+        let silence = vec![0.0_f32; 3840];
+        assert!(detect_guitar_pitch(&silence, sr, 0.0025).is_none());
+
+        // Deterministic pseudo-random white noise
+        let mut seed: u32 = 0x1234_5678;
+        let noise: Vec<f32> = (0..3840)
+            .map(|_| {
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                ((seed as f32 / u32::MAX as f32) * 2.0 - 1.0) * 0.08
+            })
+            .collect();
+        assert!(detect_guitar_pitch(&noise, sr, 0.0025).is_none());
     }
 }

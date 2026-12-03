@@ -578,6 +578,13 @@ export function TabBuilderEditor({
       }
       lastPitchRef.current = { midi: midiNote, atMs: compensatedAtMs };
     },
+    onAudioFrame: (samples, sampleRate, compensatedAtMs) => {
+      if (!matchEnabledRef.current) return;
+      const res = matchSessionRef.current.recordSpectralFrame(samples, sampleRate, compensatedAtMs);
+      if (res.changed) {
+        setMatchMap(res.visibleMap);
+      }
+    },
     onPickOnset: (compensatedAtMs) => {
       if (matchEnabledRef.current) {
         const recent = recentMatchMidiRef.current;
