@@ -158,13 +158,13 @@ let
     extraPreBwrapCmds = ''
       export APPIMAGE_EXTRACT_AND_RUN=1
       export PKG_CONFIG_PATH="/usr/lib/pkgconfig:/usr/share/pkgconfig''${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+      # linuxdeploy resolves dependencies with `ldd`; the FHS loader needs the
+      # explicit paths to find host-provided libraries such as libasound and
+      # libgpg-error, which linuxdeploy then leaves out of the AppImage.
+      export LD_LIBRARY_PATH="/usr/lib64:/usr/lib:${pkgs.libgpg-error.out}/lib:${pkgs.zlib.out}/lib''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 
-      # Host libraries that linuxdeploy treats as system dependencies.
-      export ZLIB_LIB_DIR="${pkgs.zlib.out}/lib"
+      # Libraries linuxdeploy does not treat as host-provided.
       export ZSTD_LIB_DIR="${pkgs.zstd.out}/lib"
-      export ALSA_LIB_DIR="${pkgs.alsa-lib.out}/lib"
-      export GCC_LIB_DIR="${pkgs.stdenv.cc.cc.lib}/lib"
-      export GPG_ERROR_LIB_DIR="${pkgs.libgpg-error.out}/lib"
       export GST_CODECPARSERS_LIB="${gst.gst-plugins-bad.out}/lib"
 
       # Tauri's GStreamer plugin copies these files with plain `cp`, which
