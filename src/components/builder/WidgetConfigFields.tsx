@@ -221,6 +221,7 @@ export function WidgetConfigFields({
             >
               <option value="regular">Regular Bends</option>
               <option value="unison">Unison Bends</option>
+              <option value="curve">Bend Curve Tracking</option>
             </select>
           </label>
 

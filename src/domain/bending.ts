@@ -5,7 +5,7 @@ import {
   type GuitarTuningConfig,
 } from './tuning';
 
-export type BendMode = 'regular' | 'unison';
+export type BendMode = 'regular' | 'unison' | 'curve';
 
 export type BendIntervalId = 'quarter' | 'half' | 'full' | 'one-half' | 'two-step';
 
@@ -196,9 +196,10 @@ function buildPromptForPosition(
     };
   }
   const targetMidiExact = baseMidi + interval.semitones;
+  const resolvedMode = mode === 'curve' ? 'curve' : 'regular';
   return {
-    id: `regular-${interval.id}-s${bendStringIndex}-f${bendFret}`,
-    mode: 'regular',
+    id: `${resolvedMode}-${interval.id}-s${bendStringIndex}-f${bendFret}`,
+    mode: resolvedMode,
     interval,
     bendStringIndex,
     bendStringLabel: stringLabels[bendStringIndex] ?? 'G',
@@ -251,7 +252,7 @@ function enumerateRawBendPrompts(opts: {
         for (let bendFret = interval.minFret; bendFret <= interval.maxFret; bendFret++) {
           out.push(
             buildPromptForPosition(
-              'regular',
+              opts.mode === 'curve' ? 'curve' : 'regular',
               interval,
               bendStringIndex,
               bendFret,
@@ -535,12 +536,13 @@ export function createBendPrompt(opts: {
     const bendFret = interval.minFret + Math.floor(rand() * span);
     const baseMidi = bendStringRoot + bendFret;
     const targetMidiExact = baseMidi + interval.semitones;
-    const id = `regular-${interval.id}-s${bendStringIndex}-f${bendFret}`;
+    const resolvedMode = opts.mode === 'curve' ? 'curve' : 'regular';
+    const id = `${resolvedMode}-${interval.id}-s${bendStringIndex}-f${bendFret}`;
     if (id === opts.previousId && attempt < 12) continue;
 
     return {
       id,
-      mode: 'regular',
+      mode: resolvedMode,
       interval,
       bendStringIndex,
       bendStringLabel: stringLabels[bendStringIndex] ?? 'G',

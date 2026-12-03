@@ -1,0 +1,222 @@
+@layer components {
+  .curveWrap {
+    display: flex;
+    flex-direction: column;
+    gap: 0.55rem;
+    flex: 1;
+  }
+
+  .curveHeader {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+  }
+
+  .statusPill {
+    display: inline-flex;
+    align-items: center;
+    padding: 0.22rem 0.58rem;
+    border-radius: var(--radius-full);
+    border: 1px solid var(--border-subtle);
+    background: var(--surface-sunken);
+    color: var(--text-secondary);
+    font-size: var(--text-xs);
+    font-weight: var(--weight-medium);
+  }
+
+  .pillHit {
+    border-color: color-mix(in oklab, var(--status-success) 55%, var(--border-subtle));
+    background: color-mix(in oklab, var(--status-success) 14%, var(--surface-sunken));
+    color: var(--status-success);
+  }
+
+  .pillWarn {
+    border-color: color-mix(in oklab, var(--status-warning) 55%, var(--border-subtle));
+    background: color-mix(in oklab, var(--status-warning) 14%, var(--surface-sunken));
+    color: var(--status-warning);
+  }
+
+  .metricsCluster {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 0.45rem;
+  }
+
+  .metricChip {
+    font-size: var(--text-lg);
+    font-weight: var(--weight-bold);
+    color: var(--text-primary);
+  }
+
+  .metricSub {
+    font-size: var(--text-xs);
+    color: var(--text-muted);
+  }
+
+  .shapeBar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.4rem;
+    flex-wrap: wrap;
+  }
+
+  .shapeChips,
+  .durationGroup {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    flex-wrap: wrap;
+  }
+
+  .shapeBtn,
+  .durBtn {
+    min-block-size: 1.5rem;
+    padding: 0.12rem 0.48rem;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-subtle);
+    background: var(--surface-sunken);
+    color: var(--text-secondary);
+    font-size: 0.72rem;
+    font-weight: var(--weight-medium);
+    cursor: pointer;
+    transition: background-color 110ms ease, border-color 110ms ease, color 110ms ease;
+  }
+
+  .shapeBtn:hover,
+  .durBtn:hover {
+    color: var(--text-primary);
+    border-color: var(--border-strong);
+  }
+
+  .shapeBtnActive,
+  .durBtnActive {
+    background: color-mix(in oklab, var(--accent-primary) 16%, var(--surface-raised));
+    border-color: color-mix(in oklab, var(--accent-primary) 55%, var(--border-subtle));
+    color: var(--text-primary);
+    font-weight: var(--weight-semibold);
+  }
+
+  .canvasBox {
+    display: flex;
+    flex-direction: column;
+    gap: 0.45rem;
+    flex: 1;
+  }
+
+  .curveSvg {
+    inline-size: 100%;
+    block-size: 11.2rem;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-subtle);
+    background: var(--surface-sunken);
+    display: block;
+  }
+
+  .refTargetLine {
+    stroke: color-mix(in oklab, var(--accent-primary) 42%, transparent);
+    stroke-width: 1;
+    stroke-dasharray: 3 3;
+  }
+
+  .refBaseLine {
+    stroke: var(--border-strong);
+    stroke-width: 1;
+    opacity: 0.6;
+  }
+
+  .axisLabel {
+    fill: var(--text-muted);
+    font-family: var(--font-mono);
+    font-size: 9px;
+  }
+
+  .axisLabelAccent {
+    fill: var(--accent-primary);
+    font-family: var(--font-mono);
+    font-size: 9px;
+    font-weight: 600;
+  }
+
+  .corridorFill {
+    fill: color-mix(in oklab, var(--accent-primary) 16%, transparent);
+    stroke: color-mix(in oklab, var(--accent-primary) 34%, transparent);
+    stroke-width: 0.85;
+  }
+
+  .centerCurve {
+    stroke: var(--accent-primary);
+    stroke-width: 1.5;
+    stroke-dasharray: 4 3;
+    opacity: 0.9;
+  }
+
+  .playheadLine {
+    stroke: var(--text-primary);
+    stroke-width: 1.25;
+    opacity: 0.65;
+  }
+
+  .traceSegmentHit {
+    stroke: var(--status-success);
+    stroke-width: 2.6;
+    stroke-linecap: round;
+  }
+
+  .traceSegmentClose {
+    stroke: var(--status-warning);
+    stroke-width: 2.4;
+    stroke-linecap: round;
+  }
+
+  .traceSegmentOff {
+    stroke: var(--status-danger);
+    stroke-width: 2.4;
+    stroke-linecap: round;
+  }
+
+  .liveDotHit {
+    fill: var(--status-success);
+    stroke: var(--surface-panel);
+    stroke-width: 1.5;
+  }
+
+  .liveDotOff {
+    fill: var(--status-warning);
+    stroke: var(--surface-panel);
+    stroke-width: 1.5;
+  }
+
+  .canvasFooter {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+  }
+
+  .curveHint {
+    font-size: 0.72rem;
+    color: var(--text-muted);
+    line-height: 1.35;
+  }
+
+  .armBtn {
+    flex-shrink: 0;
+    min-block-size: 1.65rem;
+    padding: 0 0.58rem;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-subtle);
+    background: var(--surface-elevated);
+    color: var(--text-secondary);
+    font-size: var(--text-xs);
+    font-weight: var(--weight-medium);
+    cursor: pointer;
+  }
+
+  .armBtn:hover {
+    color: var(--text-primary);
+    border-color: var(--border-strong);
+  }
+}

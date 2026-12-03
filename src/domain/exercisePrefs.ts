@@ -210,7 +210,7 @@ export function normalizeExercisePreferences(raw: unknown): ExercisePreferences 
         : DEFAULT_EXERCISE_PREFS.gallop.bufferFrames,
     },
     bending: {
-      mode: b.mode === 'unison' ? 'unison' : 'regular',
+      mode: b.mode === 'unison' ? 'unison' : b.mode === 'curve' ? 'curve' : 'regular',
       intervalId:
         typeof b.intervalId === 'string' && VALID_BEND_INTERVALS.has(b.intervalId)
           ? (b.intervalId as BendIntervalId | 'mix')

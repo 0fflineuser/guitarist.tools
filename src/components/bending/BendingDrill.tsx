@@ -14,11 +14,18 @@ import {
   type BendPrompt,
   type BendStringFilter,
 } from '../../domain/bending';
+import {
+  BendCurveTracker,
+  getBendCurveShapeSpec,
+  type BendCurveShapeId,
+  type BendCurveSnapshot,
+} from '../../domain/bendCurve';
 import { playBendReference, TargetPitchDrone } from '../../audio/bendReferenceAudio';
 import { getRuntimeCapabilities } from '../../audio/runtimeCapabilities';
 import { primeLivePitchAudioContext, useLivePitch } from '../../state/useLivePitch';
 import { usePractice } from '../../state/store';
 import { Badge, Card, SegmentedControl } from '../ui/Primitives';
+import { BendCurveCard } from './BendCurveCard';
 import { BendFretboardSvg } from './BendFretboardSvg';
 import { BendMeterCard } from './BendMeterCard';
 import styles from './BendingDrill.module.css';
@@ -41,6 +48,21 @@ const INITIAL_EVAL: BendEvaluationSnapshot = {
   justLocked: false,
   sawBendRamp: false,
   lockedErrorCents: null,
+};
+
+const INITIAL_CURVE_SNAP: BendCurveSnapshot = {
+  status: 'ready',
+  progress: 0,
+  centsAboveBase: null,
+  targetCentsNow: 0,
+  errorCents: null,
+  inCorridor: false,
+  accuracyPct: 0,
+  rmsErrorCents: null,
+  avgSignedErrorCents: null,
+  passed: false,
+  justCompleted: false,
+  samples: [],
 };
 
 interface SessionStats {
@@ -133,11 +155,17 @@ export function BendingDrill({
   const [sequenceTotal, setSequenceTotal] = useState<number>(initialAssignment.sequenceTotal);
   const [evalSnap, setEvalSnap] = useState<BendEvaluationSnapshot>(INITIAL_EVAL);
   const [trace, setTrace] = useState<number[]>([]);
+  const [curveShape, setCurveShape] = useState<BendCurveShapeId>('bend-release');
+  const [curveDurationMs, setCurveDurationMs] = useState<number>(3000);
   const [stats, setStats] = useState<SessionStats>(EMPTY_STATS);
   const [announcement, setAnnouncement] = useState('');
 
   const toleranceCents = BEND_PRECISION_TOLERANCE_CENTS[precision];
   const trackerRef = useRef<BendIntonationTracker>(new BendIntonationTracker(prompt, toleranceCents));
+  const curveTrackerRef = useRef<BendCurveTracker>(
+    new BendCurveTracker(prompt, curveShape, toleranceCents, curveDurationMs),
+  );
+  const [curveSnap, setCurveSnap] = useState<BendCurveSnapshot>(INITIAL_CURVE_SNAP);
   const droneRef = useRef<TargetPitchDrone>(new TargetPitchDrone());
   const droneHelpPopoverRef = useRef<HTMLDivElement | null>(null);
   const autoNextTimerRef = useRef<number | null>(null);
@@ -217,6 +245,12 @@ export function BendingDrill({
       setSequenceIndex(resolved.sequenceIndex);
       setSequenceTotal(resolved.sequenceTotal);
       trackerRef.current.setPrompt(resolved.prompt, toleranceCents);
+      curveTrackerRef.current.configure({
+        prompt: resolved.prompt,
+        toleranceCents,
+        reset: true,
+      });
+      setCurveSnap(curveTrackerRef.current.getSnapshot());
       setEvalSnap(INITIAL_EVAL);
       setTrace([]);
     },
@@ -225,6 +259,7 @@ export function BendingDrill({
 
   useEffect(() => {
     trackerRef.current.setTolerance(toleranceCents);
+    curveTrackerRef.current.configure({ toleranceCents, reset: false });
   }, [toleranceCents]);
 
   useEffect(() => {
@@ -349,12 +384,89 @@ export function BendingDrill({
   const handleRetrySame = () => {
     clearAutoNext();
     trackerRef.current.reset();
+    curveTrackerRef.current.reset();
+    setCurveSnap(curveTrackerRef.current.getSnapshot());
     setEvalSnap(INITIAL_EVAL);
     setTrace([]);
   };
 
+  const handleCurveShapeChange = (nextShape: BendCurveShapeId) => {
+    clearAutoNext();
+    setCurveShape(nextShape);
+    curveTrackerRef.current.configure({ shapeId: nextShape, reset: true });
+    setCurveSnap(curveTrackerRef.current.getSnapshot());
+  };
+
+  const handleCurveDurationChange = (nextDurationMs: number) => {
+    clearAutoNext();
+    setCurveDurationMs(nextDurationMs);
+    curveTrackerRef.current.configure({ durationMs: nextDurationMs, reset: true });
+    setCurveSnap(curveTrackerRef.current.getSnapshot());
+  };
+
+  const handleCurveCompletion = useCallback(
+    (snap: BendCurveSnapshot) => {
+      const err = snap.avgSignedErrorCents ?? 0;
+      if (snap.passed) {
+        setStats((prev) => {
+          const nextStreak = prev.streak + 1;
+          return {
+            completed: prev.completed + 1,
+            streak: nextStreak,
+            bestStreak: Math.max(prev.bestStreak, nextStreak),
+            errors: [...prev.errors.slice(-29), err],
+          };
+        });
+        setAnnouncement(
+          `Curve nailed: ${getBendCurveShapeSpec(curveShape).label} on ${prompt.targetNoteName}, ${snap.accuracyPct}% in corridor.`,
+        );
+        if (autoAdvance) {
+          clearAutoNext();
+          autoNextTimerRef.current = window.setTimeout(() => {
+            autoNextTimerRef.current = null;
+            handleNextPrompt();
+          }, 1350);
+        }
+      } else {
+        setStats((prev) => ({ ...prev, streak: 0 }));
+        setAnnouncement(
+          `Curve sweep finished at ${snap.accuracyPct}% in corridor. Try again to lock the contour.`,
+        );
+      }
+    },
+    [autoAdvance, clearAutoNext, curveShape, handleNextPrompt, prompt.targetNoteName],
+  );
+
+  // Keep the curve sweep playhead moving smoothly even during silence/note fade-out
+  useEffect(() => {
+    if (mode !== 'curve' || curveSnap.status !== 'tracking') return;
+    let rafId = 0;
+    const tick = () => {
+      const next = curveTrackerRef.current.advanceClock(performance.now());
+      setCurveSnap(next);
+      if (next.justCompleted) {
+        handleCurveCompletion(next);
+        return;
+      }
+      if (next.status === 'tracking') {
+        rafId = window.requestAnimationFrame(tick);
+      }
+    };
+    rafId = window.requestAnimationFrame(tick);
+    return () => window.cancelAnimationFrame(rafId);
+  }, [curveSnap.status, handleCurveCompletion, mode]);
+
   const pitch = useLivePitch(listenEnabled, {
     onPitchSample: (_midiNote, compensatedAtMs, frequencyHz) => {
+      if (mode === 'curve') {
+        const snap = curveTrackerRef.current.update(frequencyHz, compensatedAtMs);
+        setCurveSnap(snap);
+        if (snap.justCompleted) {
+          handleCurveCompletion(snap);
+        }
+        return;
+      }
+
       const snap = trackerRef.current.update(frequencyHz, compensatedAtMs);
       setEvalSnap(snap);
 
@@ -450,6 +562,7 @@ export function BendingDrill({
             options={[
               { value: 'regular', label: 'Regular Bend' },
               { value: 'unison', label: 'Unison Bend' },
+              { value: 'curve', label: 'Bend Curve' },
             ]}
           />
 
@@ -767,8 +880,12 @@ export function BendingDrill({
           <div className={styles.promptHeader}>
             <div>
               <span className={styles.promptKicker}>
-                {prompt.mode === 'unison' ? 'Unison Double-Stop Bend' : 'Single-String Bend'} ·{' '}
-                {prompt.interval.label} (+{prompt.targetCents}¢)
+                {prompt.mode === 'unison'
+                  ? 'Unison Double-Stop Bend'
+                  : prompt.mode === 'curve'
+                    ? `Continuous Bend Curve · ${getBendCurveShapeSpec(curveShape).label}`
+                    : 'Single-String Bend'}{' '}
+                · {prompt.interval.label} (+{prompt.targetCents}¢)
               </span>
               <h2 className={styles.promptTitle}>
                 {prompt.mode === 'unison' ? (
@@ -790,25 +907,58 @@ export function BendingDrill({
             </button>
           </div>
 
-          <BendFretboardSvg prompt={prompt} zone={evalSnap.zone} tuning={guitarTuning} />
+          <BendFretboardSvg
+            prompt={prompt}
+            zone={
+              mode === 'curve'
+                ? curveSnap.status === 'complete' && curveSnap.passed
+                  ? 'locked'
+                  : curveSnap.inCorridor
+                    ? 'in-tune'
+                    : (curveSnap.errorCents ?? 0) > toleranceCents
+                      ? 'sharp'
+                      : curveSnap.status === 'tracking'
+                        ? 'below'
+                        : 'idle'
+                : evalSnap.zone
+            }
+            tuning={guitarTuning}
+          />
 
           <p className={styles.promptTip}>
             {prompt.mode === 'unison'
               ? `Strike ${prompt.anchorStringLabel}-${prompt.anchorFret} and ${prompt.bendStringLabel}-${prompt.bendFret} together. Push the ${prompt.bendStringLabel} string up ${prompt.interval.label.toLowerCase()} until the acoustic beat wobble completely disappears.`
-              : `${prompt.interval.description}. Reinforce with 2–3 fingers behind fret ${prompt.bendFret} and rotate from the wrist.`}
+              : prompt.mode === 'curve'
+                ? `${getBendCurveShapeSpec(curveShape).description} Keep your live trace inside the shaded ±${toleranceCents}¢ corridor.`
+                : `${prompt.interval.description}. Reinforce with 2–3 fingers behind fret ${prompt.bendFret} and rotate from the wrist.`}
           </p>
         </Card>
 
         <Card className={styles.meterCard}>
-          <BendMeterCard
-            prompt={prompt}
-            evalSnap={evalSnap}
-            trace={trace}
-            traceMaxPoints={TRACE_MAX_POINTS}
-            toleranceCents={toleranceCents}
-            statusText={statusText}
-            announcement={announcement}
-          />
+          {mode === 'curve' ? (
+            <BendCurveCard
+              prompt={prompt}
+              shapeId={curveShape}
+              durationMs={curveDurationMs}
+              toleranceCents={toleranceCents}
+              snapshot={curveSnap}
+              isListening={isConnected}
+              announcement={announcement}
+              onShapeChange={handleCurveShapeChange}
+              onDurationChange={handleCurveDurationChange}
+              onArmOrReset={handleRetrySame}
+            />
+          ) : (
+            <BendMeterCard
+              prompt={prompt}
+              evalSnap={evalSnap}
+              trace={trace}
+              traceMaxPoints={TRACE_MAX_POINTS}
+              toleranceCents={toleranceCents}
+              statusText={statusText}
+              announcement={announcement}
+            />
+          )}
         </Card>
       </div>
 
