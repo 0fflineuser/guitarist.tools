@@ -162,6 +162,7 @@ jobs:
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GUITARIST_LINUX_APPIMAGE_BUILD: ${{ matrix.platform == 'ubuntu-22.04' && '1' || '' }}
         with:
           tagName: ${{ needs.verify.outputs.tag }}
           releaseName: "Guitarist Tools ${{ needs.verify.outputs.tag }}"
@@ -238,7 +239,7 @@ jobs:
         if: matrix.os == 'linux'
         env:
           # The Linux pack is CPU-only so it stays under GitHub's 2 GiB asset limit.
-          # GPU users are provisioned through uv's auto-detected backend instead.
+          # GPU users opt in with a non-CPU UV_TORCH_BACKEND before setup.
           UV_TORCH_BACKEND: cpu
         run: node scripts/build-runtime-pack.mjs --out-dir dist-runtime --os ${{ matrix.os }} --arch ${{ matrix.arch }}
 

@@ -11,6 +11,7 @@ if (process.platform !== "linux") {
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const output = path.join(root, "src-tauri", "appimage-libs");
 const bundle = path.join(root, "src-tauri", "target", "release", "bundle", "appimage");
+const requireAppImageLibs = process.env.GUITARIST_LINUX_APPIMAGE_BUILD === "1";
 
 fs.rmSync(output, { recursive: true, force: true });
 fs.mkdirSync(output, { recursive: true });
@@ -86,8 +87,12 @@ for (const [name, envDirectory] of libraries) {
 }
 
 if (missing.length > 0) {
-  throw new Error(
+  const message =
     `Missing Linux AppImage runtime libraries: ${missing.join(", ")}. ` +
-      "Install them or point ZSTD_LIB_DIR and GST_CODECPARSERS_LIB at their directories before building the AppImage.",
-  );
+    "Install them or point ZSTD_LIB_DIR and GST_CODECPARSERS_LIB at their directories before building the AppImage.";
+
+  if (requireAppImageLibs) {
+    throw new Error(message);
+  }
+  console.warn(`warning: ${message}`);
 }
