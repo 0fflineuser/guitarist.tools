@@ -306,6 +306,20 @@ fn venv_python_path(venv_dir: &Path) -> PathBuf {
     }
 }
 
+/// Linux ships a CPU-only runtime pack, so it is the default unless the user
+/// explicitly requests GPU-aware uv provisioning. Other platforms always have
+/// a matching pack and use it regardless of the backend.
+fn use_prebuilt_runtime_pack() -> bool {
+    use_prebuilt_runtime_pack_for(
+        cfg!(target_os = "linux"),
+        uv_bootstrap::gpu_backend_requested(),
+    )
+}
+
+fn use_prebuilt_runtime_pack_for(linux: bool, gpu_requested: bool) -> bool {
+    !linux || !gpu_requested
+}
+
 fn candidate_pythons(storage: &DesktopStorage, engine_dir: Option<&Path>) -> Vec<PathBuf> {
     let mut candidates: Vec<PathBuf> = Vec::new();
 
@@ -315,10 +329,10 @@ fn candidate_pythons(storage: &DesktopStorage, engine_dir: Option<&Path>) -> Vec
         }
     }
 
-    // 1. Pre-built SHA-256 verified CI Runtime Pack (highest priority). Linux
-    // packs are CPU-only, so they are only considered when the user explicitly
-    // selected the CPU backend; otherwise uv picks CUDA/ROCm/XPU wheels.
-    if !cfg!(target_os = "linux") || uv_bootstrap::explicit_cpu_backend() {
+    // 1. Pre-built SHA-256 verified CI Runtime Pack (highest priority). The
+    // Linux pack is CPU-only, so it is the default unless the user explicitly
+    // requests a non-CPU PyTorch backend with UV_TORCH_BACKEND.
+    if use_prebuilt_runtime_pack() {
         candidates.push(runtime_pack::runtime_pack_python_path(storage));
     }
 
@@ -729,6 +743,9 @@ fn is_healthy_python_env(python: &Path) -> bool {
 fn should_force_linux_cpu_torch() -> bool {
     #[cfg(target_os = "linux")]
     {
+        if uv_bootstrap::gpu_backend_requested() {
+            return false;
+        }
         !Path::new("/dev/nvidiactl").exists() && !Path::new("/dev/nvidia0").exists()
     }
     #[cfg(not(target_os = "linux"))]
@@ -836,15 +853,14 @@ fn run_venv_setup(
     engine_dir: &Path,
 ) -> Result<(), String> {
     // 1. Prefer the CI-built, SHA-256-verified standalone Studio Runtime Pack on
-    // platforms where it exists. Linux packs are CPU-only, so they are only used
-    // when the user explicitly asks for the CPU backend; the default path lets
-    // uv select CUDA/ROCm/XPU wheels and never probes the pack URL.
-    let use_runtime_pack =
-        !cfg!(target_os = "linux") || uv_bootstrap::explicit_cpu_backend();
+    // platforms where it exists. The Linux pack is CPU-only, so it is used by
+    // default; an explicit non-CPU UV_TORCH_BACKEND switches to GPU-aware uv
+    // provisioning instead.
+    let use_runtime_pack = use_prebuilt_runtime_pack();
     if !use_runtime_pack {
         let _ = app.emit(
             "tracks:setup-log",
-            "Using GPU-aware uv provisioning for Linux (set UV_TORCH_BACKEND=cpu to use the pre-built CPU runtime pack)...",
+            "UV_TORCH_BACKEND requests a GPU backend; provisioning GPU-aware PyTorch wheels with uv...",
         );
     } else {
         match runtime_pack::install_verified_runtime_pack(app, storage) {
@@ -1028,6 +1044,14 @@ mod tests {
                 && !pyproject.contains("python-multipart>=0.12."),
             "pyproject.toml must pin valid python-multipart>=0.0.x"
         );
+    }
+
+    #[test]
+    fn linux_prefers_the_cpu_runtime_pack_unless_a_gpu_backend_is_requested() {
+        assert!(use_prebuilt_runtime_pack_for(true, false));
+        assert!(!use_prebuilt_runtime_pack_for(true, true));
+        assert!(use_prebuilt_runtime_pack_for(false, false));
+        assert!(use_prebuilt_runtime_pack_for(false, true));
     }
 
     #[test]

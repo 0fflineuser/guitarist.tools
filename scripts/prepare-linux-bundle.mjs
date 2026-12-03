@@ -50,7 +50,12 @@ function findLibrary(name, envDirectory) {
   if (envDirectory) {
     candidates.push(path.join(envDirectory, name));
   }
-  for (const directory of ["/usr/lib/x86_64-linux-gnu", "/usr/lib64", "/usr/lib"]) {
+  for (const directory of [
+    "/usr/lib/x86_64-linux-gnu",
+    "/usr/lib/aarch64-linux-gnu",
+    "/usr/lib64",
+    "/usr/lib",
+  ]) {
     candidates.push(path.join(directory, name));
   }
 
@@ -67,14 +72,22 @@ const libraries = [
   ["libgstcodecparsers-1.0.so.0", process.env.GST_CODECPARSERS_LIB],
 ];
 
+const missing = [];
 for (const [name, envDirectory] of libraries) {
   const source = findLibrary(name, envDirectory);
   if (!source) {
-    console.warn(`warning: ${name} not found; the AppImage may rely on the host`);
+    missing.push(name);
     continue;
   }
 
   const destination = path.join(output, name);
   fs.copyFileSync(source, destination);
   fs.chmodSync(destination, 0o755);
+}
+
+if (missing.length > 0) {
+  throw new Error(
+    `Missing Linux AppImage runtime libraries: ${missing.join(", ")}. ` +
+      "Install them or point ZSTD_LIB_DIR and GST_CODECPARSERS_LIB at their directories before building the AppImage.",
+  );
 }

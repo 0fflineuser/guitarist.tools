@@ -20,7 +20,7 @@ dependencies = [
     "audio-separator[cpu]>=0.28.0",
     "demucs>=4.0.1",
     "beat-this>=1.1.0",
-    "certifi>=2026.11.20",
+    "certifi>=2024.8.30",
 ]
 
 [project.optional-dependencies]

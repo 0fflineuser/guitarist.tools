@@ -45,7 +45,7 @@ Splits any audio/video song locally into Vocals, Drums, Bass, Lead/Rhythm Guitar
    - **Linux (Ubuntu/Debian):** `sudo apt install python3.12 python3.12-venv ffmpeg`
 2. Open **Songs** in the app and click **Install Extraction Engine** (one-time automatic setup).
 
-**GPU acceleration:** on Linux the engine provisions its Python environment with `uv` and asks it to detect the installed GPU, picking matching CUDA, ROCm, or XPU PyTorch wheels. When `uv` cannot determine a compatible driver it falls back to CPU; AMD users can force ROCm wheels by launching with `UV_TORCH_BACKEND=rocm7.2`. Override the choice before launching the app (for example `cpu`, `cu130`, `rocm7.2`); an explicit value always wins over automatic detection. Setting `UV_TORCH_BACKEND=cpu` on Linux also opts into the pre-built CPU-only Studio Runtime Pack instead of installing wheels with `uv`.
+**GPU acceleration:** on Linux the engine uses the pre-built, SHA-256-verified CPU Studio Runtime Pack by default, so first-run setup is fast and does not download multi-gigabyte CUDA wheels. To provision GPU-aware PyTorch wheels with `uv` instead, launch the app with `UV_TORCH_BACKEND` set to a non-CPU value before setup: `auto` lets uv detect the installed CUDA, ROCm, or XPU driver, and AMD users can force ROCm with `UV_TORCH_BACKEND=rocm7.2` (or `cu130` for CUDA). An explicit value always wins; `cpu` keeps the pre-built pack.
 
 ### Smart Speech to Text Features (Voice Routine Builder — Desktop)
 Lets you speak naturally in **Builder** (e.g. *"10 minutes of galloping at 140 BPM and play the solo of The Trooper at 85%"*) to assemble and edit routines 100% offline.

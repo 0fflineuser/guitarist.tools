@@ -15,13 +15,35 @@ use std::process::Command;
 #[cfg(target_os = "linux")]
 const APPIMAGE_RUNTIME_LIBS_SUBDIR: &str = "usr/lib/guitarist-runtime-libs";
 
+/// Variables that can make a managed Python or uv process use the wrong
+/// interpreter, site-packages directory, or shared library.
+const LAUNCHER_ENV_VARS: &[&str] = &[
+    "PYTHONHOME",
+    "PYTHONPATH",
+    "PYTHONSTARTUP",
+    "PYTHONUSERBASE",
+    "PYTHONEXECUTABLE",
+    "VIRTUAL_ENV",
+    "CONDA_PREFIX",
+    "UV_PYTHON",
+    "UV_SYSTEM_PYTHON",
+    "PYENV_VERSION",
+];
+
 /// Removes launcher environment variables that would poison app-managed runtimes.
 pub fn sanitize(cmd: &mut Command) {
-    cmd.env_remove("PYTHONHOME").env_remove("PYTHONPATH");
+    for &var in LAUNCHER_ENV_VARS {
+        cmd.env_remove(var);
+    }
+    cmd.env("PYTHONNOUSERSITE", "1");
 
     #[cfg(target_os = "linux")]
     if let Some(app_dir) = std::env::var_os("APPDIR") {
         let app_dir = Path::new(&app_dir);
+        if app_dir.as_os_str().is_empty() {
+            return;
+        }
+
         let fallback_dir = app_dir.join(APPIMAGE_RUNTIME_LIBS_SUBDIR);
         let fallback = fallback_dir.is_dir().then_some(fallback_dir.as_path());
         let library_path = std::env::var_os("LD_LIBRARY_PATH");
@@ -35,6 +57,12 @@ pub fn sanitize(cmd: &mut Command) {
             }
             None => {
                 cmd.env_remove("LD_LIBRARY_PATH");
+            }
+        }
+
+        if let Some(ld_preload) = std::env::var_os("LD_PRELOAD") {
+            if ld_preload_references_appdir(ld_preload.to_string_lossy().as_ref(), app_dir) {
+                cmd.env_remove("LD_PRELOAD");
             }
         }
     }
@@ -85,6 +113,15 @@ pub fn ca_bundle_for_python(python: &Path) -> Option<PathBuf> {
         .find(|bundle| bundle.is_file())
 }
 
+/// True when `LD_PRELOAD` names a library inside the AppImage mount.
+#[cfg(target_os = "linux")]
+fn ld_preload_references_appdir(value: &str, app_dir: &Path) -> bool {
+    value
+        .split([':', ' '])
+        .filter(|entry| !entry.is_empty())
+        .any(|entry| Path::new(entry).starts_with(app_dir))
+}
+
 /// Drops `LD_LIBRARY_PATH` entries that live under the AppImage mount while
 /// keeping a curated fallback directory for libraries the host may not have.
 ///
@@ -132,8 +169,24 @@ mod tests {
             .map(|(key, _)| key.to_string_lossy().into_owned())
             .collect();
 
-        assert!(removed.iter().any(|key| key == "PYTHONHOME"));
-        assert!(removed.iter().any(|key| key == "PYTHONPATH"));
+        for var in LAUNCHER_ENV_VARS {
+            assert!(
+                removed.iter().any(|key| key.as_str() == *var),
+                "expected {var} to be removed"
+            );
+        }
+    }
+
+    #[test]
+    fn keeps_python_from_loading_user_site_packages() {
+        let cmd = python_command(Path::new("python"));
+        let no_user_site = cmd
+            .get_envs()
+            .find(|(key, _)| key.to_string_lossy() == "PYTHONNOUSERSITE")
+            .and_then(|(_, value)| value)
+            .map(|value| value.to_string_lossy().into_owned());
+
+        assert_eq!(no_user_site.as_deref(), Some("1"));
     }
 
     #[test]
@@ -259,6 +312,28 @@ mod tests {
                     .as_deref(),
                 Some(FALLBACK)
             );
+        }
+
+        #[test]
+        fn detects_ld_preload_entries_from_the_appimage() {
+            let app_dir = Path::new(APP_DIR);
+
+            assert!(ld_preload_references_appdir(
+                "/tmp/.mount_Guitarist/usr/lib/libfoo.so",
+                app_dir
+            ));
+            assert!(ld_preload_references_appdir(
+                "/usr/lib/libbar.so:/tmp/.mount_Guitarist/usr/lib/libfoo.so",
+                app_dir
+            ));
+            assert!(!ld_preload_references_appdir(
+                "/usr/lib/libfoo.so:/opt/custom/lib/libbar.so",
+                app_dir
+            ));
+            assert!(!ld_preload_references_appdir(
+                "/tmp/.mount_Guitarist-old/lib/libfoo.so",
+                app_dir
+            ));
         }
     }
 }
