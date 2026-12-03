@@ -1,6 +1,17 @@
 import type { MetronomeSound } from '../domain/types';
-import type { TabBar, TabColumn, TabNote } from '../domain/tabModel';
+import type { DynamicLevel, TabBar, TabColumn, TabNote } from '../domain/tabModel';
 import { buildPlaybackBarOrder } from '../domain/tabAuthoringOps';
+
+const DYNAMIC_VELOCITY_MAP: Record<DynamicLevel, number> = {
+  ppp: 0.36,
+  pp: 0.48,
+  p: 0.62,
+  mp: 0.78,
+  mf: 0.94,
+  f: 1.08,
+  ff: 1.24,
+  fff: 1.38,
+};
 import { createDefaultPedalboard, type PedalboardConfig } from '../domain/pedalboard';
 import { getSharedAudioContext } from './audioContext';
 import { triggerMetronomeClick } from './clickSynth';
@@ -177,8 +188,10 @@ export class TabPlaybackEngine {
   private lastBoardSig = '';
 
   private bars: TabBar[] = [];
-  private backingTracks: Array<{ bars: TabBar[]; volume: number }> = [];
+  private backingTracks: Array<{ bars: TabBar[]; volume: number; capo?: number; autoLetRing?: boolean }> = [];
   private activeTrackMuted = false;
+  private capo = 0;
+  private autoLetRing = false;
   private baseBpm = 120;
   private speedRatio = 1.0;
   private pedalboard: PedalboardConfig = createDefaultPedalboard();
@@ -211,8 +224,10 @@ export class TabPlaybackEngine {
 
   public configure(opts: {
     bars: TabBar[];
-    backingTracks?: Array<{ bars: TabBar[]; volume: number }>;
+    backingTracks?: Array<{ bars: TabBar[]; volume: number; capo?: number; autoLetRing?: boolean }>;
     activeTrackMuted?: boolean;
+    capo?: number;
+    autoLetRing?: boolean;
     baseBpm: number;
     speedRatio: number;
     pedalboard: PedalboardConfig;
@@ -227,6 +242,8 @@ export class TabPlaybackEngine {
     this.playbackOrder = buildPlaybackBarOrder(opts.bars);
     this.backingTracks = opts.backingTracks ?? [];
     this.activeTrackMuted = Boolean(opts.activeTrackMuted);
+    this.capo = Math.max(0, Math.min(12, Math.round(opts.capo ?? 0)));
+    this.autoLetRing = Boolean(opts.autoLetRing);
     this.baseBpm = Math.max(30, Math.min(280, opts.baseBpm));
     this.speedRatio = Math.max(0.25, Math.min(1.5, opts.speedRatio));
     this.pedalboard = opts.pedalboard;
@@ -500,6 +517,27 @@ export class TabPlaybackEngine {
     return rawBpm * this.speedRatio;
   }
 
+  private getEffectiveTripletFeel(barIndex: number): 'none' | '8th' | '16th' {
+    for (let i = Math.min(barIndex, this.bars.length - 1); i >= 0; i--) {
+      const feel = this.bars[i]?.tripletFeel;
+      if (feel) return feel;
+    }
+    return 'none';
+  }
+
+  private getEffectiveDynamicMultiplier(barIndex: number, stepInBar: number): number {
+    for (let b = Math.min(barIndex, this.bars.length - 1); b >= 0; b--) {
+      const bar = this.bars[b];
+      if (!bar) continue;
+      const startS = b === barIndex ? stepInBar : bar.columns.length - 1;
+      for (let s = startS; s >= 0; s--) {
+        const dyn = bar.columns[s]?.dynamic;
+        if (dyn) return DYNAMIC_VELOCITY_MAP[dyn] ?? 1.0;
+      }
+    }
+    return 1.0;
+  }
+
   private scheduleLoop(): void {
     if (!this.isPlaying || !this.ctx) return;
     while (this.nextStepTime < this.ctx.currentTime + 0.12) {
@@ -511,11 +549,31 @@ export class TabPlaybackEngine {
       }
 
       const col = bar.columns[this.curStep];
-      const effectiveBpm = this.getEffectiveBpmAtBar(this.curBar);
+      const baseBarBpm = this.getEffectiveBpmAtBar(this.curBar);
+      const stepProgress = this.curStep / Math.max(1, bar.stepsPerBar);
+      const rampFactor =
+        bar.tempoRamp === 'rit'
+          ? 1 - stepProgress * 0.22
+          : bar.tempoRamp === 'accel'
+            ? 1 + stepProgress * 0.22
+            : 1;
+      const effectiveBpm = Math.max(25, baseBarBpm * rampFactor);
       const beats = bar.beats ?? 4;
       const beatType = bar.beatType ?? 4;
-      const barSec = (60 / effectiveBpm) * (beats * (4 / beatType));
-      const stepSec = barSec / Math.max(1, bar.stepsPerBar);
+      const fermataScale = bar.fermata ? 1.4 : 1.0;
+      const barSec = (60 / effectiveBpm) * (beats * (4 / beatType)) * fermataScale;
+      const baseStepSec = barSec / Math.max(1, bar.stepsPerBar);
+
+      // Honor GP8 Swing / Triplet Feel (`8th` or `16th`) by lengthening on-beat & shortening off-beat pairs
+      let stepSec = baseStepSec;
+      const activeFeel = this.getEffectiveTripletFeel(this.curBar);
+      if (activeFeel === '16th' && bar.stepsPerBar >= 8) {
+        stepSec = this.curStep % 2 === 0 ? baseStepSec * 1.24 : baseStepSec * 0.76;
+      } else if (activeFeel === '8th') {
+        const stepsPer8th = Math.max(1, Math.round(bar.stepsPerBar / Math.max(1, beats * (8 / beatType))));
+        const eighthIdx = Math.floor(this.curStep / stepsPer8th);
+        stepSec = eighthIdx % 2 === 0 ? baseStepSec * 1.24 : baseStepSec * 0.76;
+      }
 
       if (col) {
         this.scheduleColumn(bar, col, this.nextStepTime, stepSec, this.loopIteration);
@@ -642,8 +700,9 @@ export class TabPlaybackEngine {
       scanStep += tiedSteps;
     }
 
-    const letRingMultiplier = note.letRing ? 2.4 : 1.0;
-    return Math.min(4.1, Math.max(0.12, totalSec * letRingMultiplier));
+    const letRingMultiplier = note.letRing || this.autoLetRing ? 2.4 : 1.0;
+    const staccatoMultiplier = note.staccato ? 0.42 : 1.0;
+    return Math.min(4.1, Math.max(0.06, totalSec * letRingMultiplier * staccatoMultiplier));
   }
 
   private scheduleColumn(
@@ -664,27 +723,93 @@ export class TabPlaybackEngine {
     }
 
     // Only pluck newly attacked notes (skip `tied: true` sustain continuations so they ring cleanly!)
-    const attackNotes = col.notes.filter((n) => !n.tied);
-    if (!this.activeTrackMuted && attackNotes.length > 0) {
-      const strokeAccent = this.pickStrokeCount++ % 2 === 0 ? 1.0 : 0.91;
-      attackNotes.forEach((note, idx) => {
+    const rawAttackNotes = col.notes.filter((n) => !n.tied);
+    if (!this.activeTrackMuted && rawAttackNotes.length > 0) {
+      const strokeAccent =
+        col.pickStroke === 'down'
+          ? 1.03
+          : col.pickStroke === 'up'
+            ? 0.92
+            : this.pickStrokeCount++ % 2 === 0
+              ? 1.0
+              : 0.91;
+      const dynamicMarkScale = this.getEffectiveDynamicMultiplier(bar.index, col.stepInBar);
+
+      // Order strum/arpeggio direction cleanly (down = low E -> high e, up = high e -> low E)
+      const isUpBrush = col.brush === 'brush-up' || col.brush === 'arpeggio-up';
+      const isDownBrush = col.brush === 'brush-down' || col.brush === 'arpeggio-down' || col.brush === 'rasgueado';
+      const orderedNotes = isDownBrush
+        ? [...rawAttackNotes].sort((a, b) => b.stringIndex - a.stringIndex)
+        : isUpBrush
+          ? [...rawAttackNotes].sort((a, b) => a.stringIndex - b.stringIndex)
+          : rawAttackNotes;
+
+      const strumGapSec =
+        col.brush === 'arpeggio-down' || col.brush === 'arpeggio-up'
+          ? 0.036
+          : col.brush === 'brush-down' || col.brush === 'brush-up'
+            ? 0.018
+            : col.brush === 'rasgueado'
+              ? 0.014
+              : 0.004;
+
+      orderedNotes.forEach((note, idx) => {
         const effectiveTech = note.technique ?? (col.isPalmMuted ? 'pm' : undefined);
         const sustainSec = this.computeNoteSustainSec(bar, col.stepInBar, note, stepSec);
-        const dynamicScale = note.ghost ? 0.45 : note.accent ? 1.25 : 1.0;
-        this.pluckMidi(
-          note.midiNote,
-          time + idx * 0.004,
-          sustainSec,
-          effectiveTech,
-          note.stringIndex,
-          strokeAccent * dynamicScale,
-          {
-            bendSemitones: note.bendSemitones,
-            bendStyle: note.bendStyle,
-            dead: note.dead,
-            harmonic: note.harmonic,
-          },
-        );
+        const noteAccentScale = note.ghost
+          ? 0.45
+          : note.heavyAccent
+            ? 1.38
+            : note.accent
+              ? 1.24
+              : 1.0;
+        const soundingMidi = note.midiNote + this.capo;
+        const noteTime = Math.max(this.ctx!.currentTime, time + idx * strumGapSec - (note.grace ? 0.032 : 0));
+        const extras = {
+          bendSemitones: note.bendSemitones,
+          bendStyle: note.bendStyle,
+          dead: note.dead,
+          harmonic: note.harmonic,
+          tapped: note.tapped,
+          slideKind: note.slideKind,
+          vibratoKind: note.vibratoKind,
+          whammy: note.whammy,
+          fade: note.fade,
+          trillSemitones: note.trillFret !== undefined ? note.trillFret - note.fret : undefined,
+        };
+
+        if (note.tremoloPick && !note.dead) {
+          const effectiveBpm = this.getEffectiveBpmAtBar(bar.index);
+          const beatSec = 60 / Math.max(30, effectiveBpm);
+          const pickPeriod =
+            note.tremoloPick === '1/32'
+              ? beatSec / 8
+              : note.tremoloPick === '1/16'
+                ? beatSec / 4
+                : beatSec / 2;
+          const reps = Math.max(1, Math.min(16, Math.floor(sustainSec / Math.max(0.035, pickPeriod))));
+          for (let r = 0; r < reps; r += 1) {
+            this.pluckMidi(
+              soundingMidi,
+              noteTime + r * pickPeriod,
+              Math.max(0.05, pickPeriod * 1.1),
+              effectiveTech,
+              note.stringIndex,
+              strokeAccent * noteAccentScale * dynamicMarkScale * (r % 2 === 0 ? 1.0 : 0.9),
+              extras,
+            );
+          }
+        } else {
+          this.pluckMidi(
+            soundingMidi,
+            noteTime,
+            note.grace ? Math.min(0.08, sustainSec) : sustainSec,
+            effectiveTech,
+            note.stringIndex,
+            strokeAccent * noteAccentScale * dynamicMarkScale,
+            extras,
+          );
+        }
       });
     }
 
@@ -700,11 +825,12 @@ export class TabPlaybackEngine {
         const btCol = btBar.columns[btStep];
         if (!btCol) continue;
         const btAttacks = btCol.notes.filter((n) => !n.tied);
+        const btCapo = Math.max(0, Math.min(12, Math.round(bt.capo ?? 0)));
         btAttacks.forEach((note, idx) => {
           const effectiveTech = note.technique ?? (btCol.isPalmMuted ? 'pm' : undefined);
-          const durSec = Math.max(0.12, (note.durationSteps ?? 1) * stepSec);
+          const durSec = Math.max(0.12, (note.durationSteps ?? 1) * stepSec * (bt.autoLetRing ? 2.2 : 1.0));
           this.pluckMidi(
-            note.midiNote,
+            note.midiNote + btCapo,
             time + idx * 0.004,
             durSec,
             effectiveTech,
@@ -715,11 +841,18 @@ export class TabPlaybackEngine {
               bendStyle: note.bendStyle,
               dead: note.dead,
               harmonic: note.harmonic,
+              tapped: note.tapped,
+              slideKind: note.slideKind,
+              vibratoKind: note.vibratoKind,
+              whammy: note.whammy,
+              fade: note.fade,
             },
           );
         });
       }
     }
+
+    const attackNotes = rawAttackNotes;
 
     // Notify low-latency tab matcher only for newly attacked notes (never penalize holding a tie!)
     if (this.onColumnScheduled && attackNotes.length > 0) {
@@ -758,6 +891,12 @@ export class TabPlaybackEngine {
       bendStyle?: TabNote['bendStyle'];
       dead?: boolean;
       harmonic?: TabNote['harmonic'];
+      tapped?: boolean;
+      slideKind?: TabNote['slideKind'];
+      vibratoKind?: TabNote['vibratoKind'];
+      whammy?: TabNote['whammy'];
+      fade?: TabNote['fade'];
+      trillSemitones?: number;
     },
   ): void {
     if (!this.ctx || !this.chain) return;
@@ -839,11 +978,23 @@ export class TabPlaybackEngine {
       bendStyle?: TabNote['bendStyle'];
       dead?: boolean;
       harmonic?: TabNote['harmonic'];
+      tapped?: boolean;
+      slideKind?: TabNote['slideKind'];
+      vibratoKind?: TabNote['vibratoKind'];
+      whammy?: TabNote['whammy'];
+      fade?: TabNote['fade'];
+      trillSemitones?: number;
     },
   ): ActiveVoiceHandle | null {
     if (!this.ctx || !this.chain) return null;
 
-    const effectiveMidi = extras?.harmonic === 'pinch' ? midiNote + 12 : midiNote;
+    const harmonicShift =
+      extras?.harmonic === 'pinch' || extras?.harmonic === 'artificial' || extras?.harmonic === 'tapped'
+        ? 12
+        : extras?.harmonic === 'semi'
+          ? 7
+          : 0;
+    const effectiveMidi = midiNote + harmonicShift;
     const realSample = this.sampleBank?.getNoteSample(
       effectiveMidi,
       take.strokeIndex,
@@ -866,7 +1017,11 @@ export class TabPlaybackEngine {
       const style = extras?.bendStyle ?? 'bend';
       if (style === 'pre-bend') {
         src.playbackRate.setValueAtTime(bentRate, time);
+      } else if (style === 'pre-bend-release') {
+        src.playbackRate.setValueAtTime(bentRate, time);
         src.playbackRate.linearRampToValueAtTime(detunedRate, time + Math.min(0.28, durSec * 0.72));
+      } else if (style === 'hold') {
+        src.playbackRate.setValueAtTime(bentRate, time);
       } else if (style === 'bend-release') {
         const upEnd = time + Math.min(0.14, durSec * 0.38);
         const downEnd = time + Math.min(0.32, durSec * 0.82);
@@ -876,13 +1031,50 @@ export class TabPlaybackEngine {
         src.playbackRate.linearRampToValueAtTime(bentRate, time + Math.min(0.16, durSec * 0.55));
       }
     } else if (technique === 's' && !extras?.dead) {
-      src.playbackRate.setValueAtTime(detunedRate * Math.pow(2, -2 / 12), time);
-      src.playbackRate.linearRampToValueAtTime(detunedRate, time + Math.min(0.09, durSec * 0.35));
+      const sk = extras?.slideKind ?? 'shift';
+      if (sk === 'in-above') {
+        src.playbackRate.setValueAtTime(detunedRate * Math.pow(2, 3 / 12), time);
+        src.playbackRate.linearRampToValueAtTime(detunedRate, time + Math.min(0.09, durSec * 0.35));
+      } else if (sk === 'out-down') {
+        src.playbackRate.setValueAtTime(detunedRate, time);
+        src.playbackRate.linearRampToValueAtTime(detunedRate * Math.pow(2, -4 / 12), time + Math.min(0.22, durSec * 0.85));
+      } else if (sk === 'out-up') {
+        src.playbackRate.setValueAtTime(detunedRate, time);
+        src.playbackRate.linearRampToValueAtTime(detunedRate * Math.pow(2, 4 / 12), time + Math.min(0.22, durSec * 0.85));
+      } else {
+        src.playbackRate.setValueAtTime(detunedRate * Math.pow(2, -2 / 12), time);
+        src.playbackRate.linearRampToValueAtTime(detunedRate, time + Math.min(0.09, durSec * 0.35));
+      }
+    }
+
+    // Whammy bar pitch contours
+    if (extras?.whammy && !extras?.dead) {
+      if (extras.whammy === 'dive') {
+        src.playbackRate.linearRampToValueAtTime(detunedRate * Math.pow(2, -7 / 12), time + Math.min(0.35, durSec * 0.85));
+      } else if (extras.whammy === 'dip') {
+        const mid = time + Math.min(0.12, durSec * 0.4);
+        const end = time + Math.min(0.26, durSec * 0.85);
+        src.playbackRate.linearRampToValueAtTime(detunedRate * Math.pow(2, -3 / 12), mid);
+        src.playbackRate.linearRampToValueAtTime(detunedRate, end);
+      } else if (extras.whammy === 'pre-dive') {
+        src.playbackRate.setValueAtTime(detunedRate * Math.pow(2, -4 / 12), time);
+        src.playbackRate.linearRampToValueAtTime(detunedRate, time + Math.min(0.22, durSec * 0.65));
+      }
+    }
+
+    // Trill rapid alternating pitch oscillation
+    if (extras?.trillSemitones && extras.trillSemitones !== 0 && !extras?.dead) {
+      const trillRate = detunedRate * Math.pow(2, extras.trillSemitones / 12);
+      const stepDur = 0.055;
+      const flips = Math.max(2, Math.min(16, Math.floor(durSec / stepDur)));
+      for (let f = 1; f < flips; f += 1) {
+        src.playbackRate.setValueAtTime(f % 2 === 1 ? trillRate : detunedRate, time + f * stepDur);
+      }
     }
 
     const isDead = Boolean(extras?.dead);
     const isPm = technique === 'pm' || isDead;
-    const isLegato = technique === 'h' || technique === 'p';
+    const isLegato = technique === 'h' || technique === 'p' || Boolean(extras?.tapped);
 
     // Real FreePats DI peaks at 0 dBFS; scale cleanly to authentic guitar DI level (-11.7 dBFS)
     const diCalib = isRealSample ? (isPm ? 0.31 : 0.26) : 1.0;
@@ -892,28 +1084,45 @@ export class TabPlaybackEngine {
     );
 
     const rawHold = isDead ? 0.042 : isPm ? Math.min(0.135, durSec * 0.72) : durSec;
-    const holdDur = isDead ? 0.042 : isPm ? Math.max(0.075, rawHold) : Math.min(3.8, Math.max(0.12, rawHold));
+    const holdDur = isDead ? 0.042 : isPm ? Math.max(0.075, rawHold) : Math.min(3.8, Math.max(0.08, rawHold));
     const releaseDur = isDead ? 0.015 : isPm ? 0.024 : 0.055;
     const releaseStart = Math.max(time + 0.025, time + holdDur - releaseDur);
 
     const env = this.ctx.createGain();
     env.gain.setValueAtTime(0, this.ctx.currentTime);
     env.gain.setValueAtTime(0, time);
-    env.gain.linearRampToValueAtTime(gainLevel, time + (isLegato ? 0.008 : 0.002));
-    env.gain.setValueAtTime(gainLevel, releaseStart);
+    if (extras?.fade === 'in') {
+      env.gain.linearRampToValueAtTime(gainLevel, time + Math.max(0.08, holdDur * 0.78));
+      env.gain.setValueAtTime(gainLevel, releaseStart);
+    } else if (extras?.fade === 'out') {
+      env.gain.linearRampToValueAtTime(gainLevel, time + 0.004);
+      env.gain.linearRampToValueAtTime(0.01, releaseStart);
+    } else if (extras?.fade === 'swell') {
+      const peakT = time + Math.max(0.06, holdDur * 0.5);
+      env.gain.linearRampToValueAtTime(gainLevel, peakT);
+      env.gain.linearRampToValueAtTime(0.01, releaseStart);
+    } else {
+      env.gain.linearRampToValueAtTime(gainLevel, time + (isLegato ? 0.008 : 0.002));
+      env.gain.setValueAtTime(gainLevel, releaseStart);
+    }
     env.gain.exponentialRampToValueAtTime(0.0005, time + holdDur + 0.018);
     env.gain.linearRampToValueAtTime(0, time + holdDur + 0.026);
 
     const extraNodes: AudioNode[] = [];
     let tail: AudioNode = src;
 
-    if (technique === 'v' && typeof this.ctx.createOscillator === 'function') {
+    if ((technique === 'v' || extras?.whammy === 'flutter') && typeof this.ctx.createOscillator === 'function') {
       const lfo = this.ctx.createOscillator();
       const lfoGain = this.ctx.createGain();
       lfo.type = 'sine';
-      lfo.frequency.setValueAtTime(5.5, time);
+      const isFlutter = extras?.whammy === 'flutter';
+      const isWide = extras?.vibratoKind === 'wide';
+      lfo.frequency.setValueAtTime(isFlutter ? 15 : isWide ? 6.2 : 5.5, time);
       lfoGain.gain.setValueAtTime(0, time);
-      lfoGain.gain.linearRampToValueAtTime(26, time + Math.min(0.08, holdDur * 0.35));
+      lfoGain.gain.linearRampToValueAtTime(
+        isFlutter ? 65 : isWide ? 56 : 26,
+        time + Math.min(0.08, holdDur * 0.35),
+      );
       lfo.connect(lfoGain);
       lfoGain.connect(src.detune);
       lfo.start(time);

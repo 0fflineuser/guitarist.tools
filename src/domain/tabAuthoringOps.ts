@@ -502,14 +502,18 @@ export function cycleBarVolta(bars: readonly TabBar[], barIndex: number): TabBar
 
 /**
  * Expands a score's bars into the exact Guitar Pro playback sequence honoring repeat barlines
- * (`repeatStart` `|:`, `repeatEnd` `:| Nx`) and alternate endings (`volta` `1.` / `2.`).
- * Bounded safely so malformed repeat configurations can never infinite-loop.
+ * (`repeatStart` `|:`, `repeatEnd` `:| Nx`), alternate endings (`volta` `1.` / `2.`), and
+ * musical roadmaps (`Segno`, `Coda`, `To Coda`, `D.S. al Coda`, `D.C. al Coda`, `D.S./D.C. al Fine`, `Fine`).
+ * Bounded safely so malformed repeat/roadmap configurations can never infinite-loop.
  */
 export function buildPlaybackBarOrder(bars: readonly TabBar[], maxBars = 4096): number[] {
   if (bars.length === 0) return [];
   const order: number[] = [];
   const passCountByEndBar = new Map<number, number>();
+  const segnoIdx = bars.findIndex((b) => b.roadmap === 'segno');
+  const codaIdx = bars.findIndex((b) => b.roadmap === 'coda');
   let repeatAnchor = 0;
+  let tookRoadmapJump = false;
   let i = 0;
 
   while (i < bars.length && order.length < maxBars) {
@@ -540,6 +544,15 @@ export function buildPlaybackBarOrder(bars: readonly TabBar[], maxBars = 4096): 
 
     order.push(i);
 
+    // After jumping via D.S./D.C., honor Fine (end piece) and To Coda (jump to Coda)
+    if (tookRoadmapJump) {
+      if (bar.roadmap === 'fine') break;
+      if (bar.roadmap === 'to-coda' && codaIdx >= 0 && codaIdx !== i) {
+        i = codaIdx;
+        continue;
+      }
+    }
+
     if (bar.repeatEnd && bar.repeatEnd >= 2) {
       const completedPasses = (passCountByEndBar.get(i) ?? 0) + 1;
       passCountByEndBar.set(i, completedPasses);
@@ -549,6 +562,19 @@ export function buildPlaybackBarOrder(bars: readonly TabBar[], maxBars = 4096): 
       }
       // Repeat finished: advance anchor past this closed repeat block
       repeatAnchor = i + 1;
+    }
+
+    if (!tookRoadmapJump) {
+      if ((bar.roadmap === 'ds-al-coda' || bar.roadmap === 'ds-al-fine') && segnoIdx >= 0) {
+        tookRoadmapJump = true;
+        i = segnoIdx;
+        continue;
+      }
+      if (bar.roadmap === 'dc-al-coda' || bar.roadmap === 'dc-al-fine') {
+        tookRoadmapJump = true;
+        i = 0;
+        continue;
+      }
     }
 
     i += 1;

@@ -1549,4 +1549,431 @@
       outline: 2px solid Highlight;
     }
   }
+
+  /* ─── GP8 Measure Badges, Grace Notes, Double Barline & Lyrics ─── */
+  .measureDoubleBarline {
+    border-inline-end: 3px double var(--text-primary);
+  }
+
+  .measureGpBadge {
+    font-size: 0.62rem;
+    font-weight: var(--weight-semibold);
+    padding: 0.04rem 0.3rem;
+    border-radius: var(--radius-xs);
+    background: color-mix(in oklch, var(--accent-primary) 13%, transparent);
+    color: var(--text-secondary);
+    line-height: 1.25;
+    white-space: nowrap;
+  }
+
+  .measureItalicBadge {
+    font-style: italic;
+  }
+
+  .measureRoadmapBadge {
+    font-size: 0.64rem;
+    font-weight: var(--weight-bold);
+    padding: 0.04rem 0.32rem;
+    border-radius: var(--radius-xs);
+    background: color-mix(in oklch, var(--accent-primary) 22%, transparent);
+    color: var(--accent-primary);
+    line-height: 1.25;
+    white-space: nowrap;
+  }
+
+  .cellGrace .fretGlyph {
+    font-size: 0.72em;
+    vertical-align: super;
+  }
+
+  .fingerSub {
+    font-size: 0.56em;
+    opacity: 0.72;
+    margin-inline-start: 1px;
+  }
+
+  .lyricGrid {
+    display: grid;
+    margin-top: 0.15rem;
+    padding-inline: 0.12rem;
+    font-size: 0.66rem;
+    color: var(--text-secondary);
+    font-style: italic;
+    line-height: 1.2;
+  }
+
+  .lyricSyllable {
+    text-align: center;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  /* ─── GP8 Progressive-Disclosure Popovers (Effects ▾, Tools ▾, Check F4) ─── */
+  .popoverWrap {
+    display: inline-flex;
+    align-items: center;
+  }
+
+  .tbBtnMenuActive {
+    border-color: color-mix(in oklch, var(--accent-primary) 60%, var(--border-subtle));
+    background: color-mix(in oklch, var(--accent-primary) 14%, var(--surface-elevated));
+  }
+
+  .activeMenuDot {
+    width: 0.36rem;
+    height: 0.36rem;
+    border-radius: 999px;
+    background: var(--accent-primary);
+  }
+
+  .checkScoreBtn {
+    gap: 0.25rem;
+    font-weight: var(--weight-semibold);
+  }
+
+  .checkScoreOk {
+    color: var(--status-success, #22c55e);
+  }
+
+  .checkScoreWarn {
+    color: var(--status-warning, #f59e0b);
+    border-color: color-mix(in oklch, #f59e0b 45%, var(--border-subtle));
+  }
+
+  .checkScoreError {
+    color: var(--status-error, #ef4444);
+    border-color: color-mix(in oklch, #ef4444 55%, var(--border-subtle));
+  }
+
+  .gpPopoverPanel {
+    margin: 0;
+    padding: var(--space-3);
+    width: min(26rem, calc(100vw - 1.5rem));
+    max-height: min(76vh, 36rem);
+    overflow-y: auto;
+    border-radius: var(--radius-lg);
+    border: 1px solid var(--border-strong);
+    background: var(--surface-elevated);
+    color: var(--text-primary);
+    box-shadow: 0 18px 42px oklch(0% 0 0 / 0.42);
+    z-index: 60;
+  }
+
+  .gpPopoverPanelWide {
+    width: min(30rem, calc(100vw - 1.5rem));
+  }
+
+  .gpValidationPanel {
+    width: min(29rem, calc(100vw - 1.5rem));
+  }
+
+  @supports (position-area: block-end) {
+    .gpPopoverPanel {
+      position: fixed;
+      inset: auto;
+      position-area: block-end span-inline-end;
+      position-try-fallbacks: flip-inline, flip-block;
+      margin-top: 0.35rem;
+    }
+  }
+
+  .gpPopSection {
+    display: flex;
+    flex-direction: column;
+    gap: 0.45rem;
+    padding-block: 0.55rem;
+    border-bottom: 1px solid var(--border-subtle);
+  }
+
+  .gpPopSection:first-child {
+    padding-top: 0;
+  }
+
+  .gpPopSection:last-child {
+    padding-bottom: 0;
+    border-bottom: none;
+  }
+
+  .gpPopHeading {
+    font-size: 0.68rem;
+    font-weight: var(--weight-semibold);
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--text-muted);
+  }
+
+  .gpChipRow {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.3rem;
+  }
+
+  .gpRowSubLabel {
+    font-size: 0.7rem;
+    color: var(--text-secondary);
+    margin-inline-end: 0.15rem;
+  }
+
+  .gpChipDiv {
+    width: 1px;
+    height: 1.1rem;
+    background: var(--border-subtle);
+    margin-inline: 0.15rem;
+  }
+
+  .gpChip {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.2rem;
+    padding: 0.22rem 0.5rem;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-subtle);
+    background: var(--surface-sunken);
+    color: var(--text-primary);
+    font-size: 0.74rem;
+    font-weight: var(--weight-medium);
+    cursor: pointer;
+    transition: background-color 120ms ease, border-color 120ms ease;
+  }
+
+  .gpChip:hover:not(:disabled) {
+    border-color: var(--border-strong);
+    background: var(--surface-card);
+  }
+
+  .gpChip:disabled {
+    opacity: 0.42;
+    cursor: not-allowed;
+  }
+
+  .gpChip[aria-pressed='true'],
+  .gpChipPrimary {
+    border-color: var(--accent-primary);
+    background: color-mix(in oklch, var(--accent-primary) 20%, var(--surface-sunken));
+    color: var(--text-primary);
+  }
+
+  .gpChipItalic {
+    font-style: italic;
+    font-family: Georgia, serif;
+    font-weight: 700;
+  }
+
+  .gpFormGrid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.45rem;
+  }
+
+  .gpSelectField {
+    display: flex;
+    flex-direction: column;
+    gap: 0.18rem;
+    font-size: 0.68rem;
+    color: var(--text-secondary);
+  }
+
+  .gpSelectField select,
+  .gpTextInput {
+    height: 1.85rem;
+    padding: 0 0.45rem;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-subtle);
+    background: var(--surface-sunken);
+    color: var(--text-primary);
+    font-size: 0.76rem;
+    min-width: 0;
+  }
+
+  .gpInlineInputRow {
+    display: flex;
+    align-items: center;
+    gap: 0.35rem;
+  }
+
+  .gpInlineInputRow .gpTextInput {
+    flex: 1;
+  }
+
+  /* ─── F4 Score Validation Inspector ─── */
+  .gpValidationHeader {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-3);
+    padding-bottom: 0.6rem;
+    border-bottom: 1px solid var(--border-subtle);
+  }
+
+  .gpValidationSummary {
+    font-size: 0.75rem;
+    color: var(--text-secondary);
+    margin-top: 0.12rem;
+  }
+
+  .gpValidationClean {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    padding: 0.9rem 0.25rem 0.25rem;
+    font-size: 0.8rem;
+    color: var(--status-success, #22c55e);
+  }
+
+  .gpIssueList {
+    list-style: none;
+    margin: 0.5rem 0 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 0.4rem;
+  }
+
+  .gpIssueRow {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.45rem;
+    padding: 0.45rem 0.5rem;
+    border-radius: var(--radius-sm);
+    background: var(--surface-sunken);
+    border: 1px solid var(--border-subtle);
+  }
+
+  .issueIconErr {
+    font-size: 1rem;
+    color: var(--status-error, #ef4444);
+    flex-shrink: 0;
+    margin-top: 0.05rem;
+  }
+
+  .issueIconWarn {
+    font-size: 1rem;
+    color: var(--status-warning, #f59e0b);
+    flex-shrink: 0;
+    margin-top: 0.05rem;
+  }
+
+  .gpIssueText {
+    flex: 1;
+    font-size: 0.75rem;
+    line-height: 1.35;
+    color: var(--text-primary);
+  }
+
+  .gpIssueActions {
+    display: flex;
+    align-items: center;
+    gap: 0.25rem;
+    flex-shrink: 0;
+  }
+
+  /* ─── GP8 Command Palette (⌘E) ─── */
+  .paletteBody {
+    display: flex;
+    flex-direction: column;
+    gap: 0.65rem;
+  }
+
+  .paletteInput {
+    width: 100%;
+    height: 2.4rem;
+    padding: 0 0.75rem;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--border-strong);
+    background: var(--surface-sunken);
+    color: var(--text-primary);
+    font-size: 0.9rem;
+  }
+
+  .paletteList {
+    display: flex;
+    flex-direction: column;
+    gap: 0.2rem;
+    max-height: min(55vh, 24rem);
+    overflow-y: auto;
+  }
+
+  .paletteItem {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    width: 100%;
+    padding: 0.48rem 0.65rem;
+    border-radius: var(--radius-sm);
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--text-primary);
+    text-align: start;
+    cursor: pointer;
+    font-size: 0.82rem;
+  }
+
+  .paletteItemActive {
+    background: color-mix(in oklch, var(--accent-primary) 18%, var(--surface-sunken));
+    border-color: color-mix(in oklch, var(--accent-primary) 50%, transparent);
+  }
+
+  .paletteItemLeft {
+    display: flex;
+    align-items: center;
+    gap: 0.55rem;
+    min-width: 0;
+  }
+
+  .paletteCategory {
+    font-size: 0.66rem;
+    font-weight: var(--weight-semibold);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    padding: 0.1rem 0.35rem;
+    border-radius: var(--radius-xs);
+    background: var(--surface-sunken);
+    color: var(--text-muted);
+    flex-shrink: 0;
+  }
+
+  .paletteLabel {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .paletteKbd {
+    padding: 0.1rem 0.38rem;
+    border-radius: var(--radius-xs);
+    border: 1px solid var(--border-strong);
+    background: var(--surface-elevated);
+    font-family: var(--font-mono);
+    font-size: 0.68rem;
+    color: var(--text-secondary);
+    flex-shrink: 0;
+  }
+
+  .paletteMenuTag {
+    font-size: 0.68rem;
+    color: var(--text-muted);
+    flex-shrink: 0;
+  }
+
+  .paletteEmpty {
+    padding: 1.5rem 0.5rem;
+    text-align: center;
+    color: var(--text-muted);
+    font-size: 0.84rem;
+  }
+
+  .shortcutsFooterNote {
+    margin: 0.85rem 0 0;
+    padding: 0.65rem 0.8rem;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--border-subtle);
+    background: var(--surface-sunken);
+    font-size: 0.76rem;
+    line-height: 1.45;
+    color: var(--text-secondary);
+  }
 }

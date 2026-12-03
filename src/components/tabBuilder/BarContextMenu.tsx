@@ -25,6 +25,10 @@ interface BarContextMenuProps {
   onCycleVolta: (barIndex: number) => void;
   onEditLabel: (barIndex: number) => void;
   onEditTempo: (barIndex: number) => void;
+  onToggleAnacrusis: (barIndex: number) => void;
+  onToggleFreeTime: (barIndex: number) => void;
+  onToggleDoubleBarline: (barIndex: number) => void;
+  onTrimBarOverlaps: (barIndex: number) => void;
   onDelete: (barIndex: number) => void;
 }
 
@@ -48,6 +52,10 @@ export function BarContextMenu({
   onCycleVolta,
   onEditLabel,
   onEditTempo,
+  onToggleAnacrusis,
+  onToggleFreeTime,
+  onToggleDoubleBarline,
+  onTrimBarOverlaps,
   onDelete,
 }: BarContextMenuProps) {
   const rawId = useId();
@@ -332,6 +340,60 @@ export function BarContextMenu({
               speed
             </span>
             <span>Set Tempo Change…</span>
+          </button>
+
+          <hr className={styles.barContextSep} />
+
+          <button
+            type="button"
+            role="menuitem"
+            className={styles.barContextItem}
+            onPointerMove={(e) => e.currentTarget.focus({ preventScroll: true })}
+            onClick={() => runAction(onToggleAnacrusis)}
+          >
+            <span className="material-symbols-outlined" aria-hidden="true">
+              first_page
+            </span>
+            <span>Toggle Pickup (Anacrusis)</span>
+          </button>
+
+          <button
+            type="button"
+            role="menuitem"
+            className={styles.barContextItem}
+            onPointerMove={(e) => e.currentTarget.focus({ preventScroll: true })}
+            onClick={() => runAction(onToggleFreeTime)}
+          >
+            <span className="material-symbols-outlined" aria-hidden="true">
+              all_inclusive
+            </span>
+            <span>Toggle Free Time</span>
+          </button>
+
+          <button
+            type="button"
+            role="menuitem"
+            className={styles.barContextItem}
+            onPointerMove={(e) => e.currentTarget.focus({ preventScroll: true })}
+            onClick={() => runAction(onToggleDoubleBarline)}
+          >
+            <span className="material-symbols-outlined" aria-hidden="true">
+              pause
+            </span>
+            <span>Toggle Double Barline (||)</span>
+          </button>
+
+          <button
+            type="button"
+            role="menuitem"
+            className={styles.barContextItem}
+            onPointerMove={(e) => e.currentTarget.focus({ preventScroll: true })}
+            onClick={() => runAction(onTrimBarOverlaps)}
+          >
+            <span className="material-symbols-outlined" aria-hidden="true">
+              auto_fix_high
+            </span>
+            <span>Trim Overlaps &amp; Overflows</span>
           </button>
 
           <hr className={styles.barContextSep} />

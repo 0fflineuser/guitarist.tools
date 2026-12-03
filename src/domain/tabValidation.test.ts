@@ -1,7 +1,15 @@
 import { describe, expect, it } from 'vitest';
-import { createBlankTabDocument, setDurationAtCursor, setFretAtCursor } from './tabBuilder';
+import { createBlankTabDocument, setDurationAtCursor, setFretAtCursor, updateMeasureMeta } from './tabBuilder';
 import { structuredBarsToTabBars } from './tabModel';
-import { validateTabBar, validateTabBars } from './tabValidation';
+import {
+  arrangeBarsToTimeSignature,
+  autoFixArticulations,
+  fixAllSafeIssues,
+  fixSingleIssue,
+  validateTabBar,
+  validateTabBars,
+  validateTabScore,
+} from './tabValidation';
 
 describe('tabValidation', () => {
   it('accepts full and partial measures whose note durations fit within 1 bar', () => {
@@ -61,5 +69,87 @@ describe('tabValidation', () => {
     const res = validateTabBar(bars[0]!);
     expect(res.isValid).toBe(false);
     expect(res.badgeLabel).toBe('>4/4');
+  });
+
+  it('respects freeTime bars and /8 compound meters in error labels', () => {
+    const doc = createBlankTabDocument('Compound Test', null, 120);
+    let bars = updateMeasureMeta(doc.bars, 0, { beats: 6, beatType: 8 });
+    bars = setFretAtCursor(bars, { barIndex: 0, stepInBar: 10, stringIndex: 5 }, 0, '1/4');
+    const invalid = validateTabBar(bars[0]!);
+    expect(invalid.isValid).toBe(false);
+    expect(invalid.badgeLabel).toBe('>6/8');
+
+    const freeBar = { ...bars[0]!, freeTime: true };
+    expect(validateTabBar(freeBar).isValid).toBe(true);
+  });
+
+  it('detects inverted H/P, dangling ties, note overlaps, and fixes them deterministically', () => {
+    const bars = structuredBarsToTabBars([
+      {
+        barNumber: 1,
+        steps: 16,
+        notes: [
+          { s: 3, f: 14, t: 0, d: 4, k: 'h' }, // descending H -> should flip to P + overlaps step 2!
+          { s: 3, f: 12, t: 2, d: 2 },
+          { s: 2, f: 10, t: 4, d: 2, tie: true }, // dangling tie
+        ],
+      },
+    ]);
+
+    const report = validateTabScore(bars);
+    const codes = report.issues.map((i) => i.code);
+    expect(codes).toContain('invalid-hammer-on');
+    expect(codes).toContain('note-overlap');
+    expect(codes).toContain('dangling-tie');
+
+    const fixed = fixAllSafeIssues(bars);
+    const afterReport = validateTabScore(fixed);
+    expect(afterReport.issues.filter((i) => i.fixable)).toHaveLength(0);
+    expect(fixed[0]!.columns[0]!.notes[0]!.technique).toBe('p');
+    expect(fixed[0]!.columns[0]!.notes[0]!.durationSteps).toBe(2);
+    expect(fixed[0]!.columns[4]!.notes[0]!.tied).toBeUndefined();
+  });
+
+  it('validates unmatched repeats, volta ordering, roadmap targets, and fret stretch', () => {
+    const doc = createBlankTabDocument('Structure Check', null, 120);
+    let bars = updateMeasureMeta(doc.bars, 0, { repeatStart: true });
+    bars = updateMeasureMeta(bars, 1, { volta: 2, roadmap: 'ds-al-coda' });
+    // Impossible 8-fret stretch (frets 1 and 9 on different strings at the same beat)
+    bars = setFretAtCursor(bars, { barIndex: 2, stepInBar: 0, stringIndex: 5 }, 1, '1/4');
+    bars = setFretAtCursor(bars, { barIndex: 2, stepInBar: 0, stringIndex: 1 }, 9, '1/4');
+
+    const report = validateTabScore(bars);
+    const codes = report.issues.map((i) => i.code);
+    expect(codes).toContain('unmatched-repeat');
+    expect(codes).toContain('invalid-volta');
+    expect(codes).toContain('invalid-roadmap');
+    expect(codes).toContain('impossible-fret-span');
+  });
+
+  it('reflows notes cleanly across barlines with Bar Arranger and fixes single issues', () => {
+    const bars = structuredBarsToTabBars([
+      {
+        barNumber: 1,
+        steps: 16,
+        notes: [
+          { s: 6, f: 0, t: 0, d: 8 },
+          { s: 6, f: 2, t: 4, d: 8 },
+          { s: 6, f: 3, t: 8, d: 8 },
+        ],
+      },
+    ]);
+
+    const arranged = arrangeBarsToTimeSignature(bars);
+    expect(arranged.length).toBe(2);
+    expect(validateTabBar(arranged[0]!).isValid).toBe(true);
+    expect(validateTabBar(arranged[1]!).isValid).toBe(true);
+
+    const singleReport = validateTabScore(bars);
+    const overflowIssue = singleReport.issues.find((i) => i.code === 'bar-overfilled')!;
+    const singleFixed = fixSingleIssue(bars, overflowIssue);
+    expect(validateTabBar(singleFixed[0]!).isValid).toBe(true);
+
+    const fixedArt = autoFixArticulations(bars);
+    expect(fixedArt).toHaveLength(1);
   });
 });

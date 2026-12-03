@@ -30,7 +30,8 @@ function sixteenthsToXmlType(sixteenths: number): string {
   if (sixteenths >= 7) return 'half';
   if (sixteenths >= 3.5) return 'quarter';
   if (sixteenths >= 1.75) return 'eighth';
-  return '16th';
+  if (sixteenths >= 0.85) return '16th';
+  return '32nd';
 }
 
 function buildStaffTuningXml(tuning: GuitarTuningConfig): string {
@@ -52,6 +53,7 @@ function buildNoteXml(
   durationDivs: number,
   sixteenths: number,
   isChordTone: boolean,
+  colExtras?: { pickStroke?: 'down' | 'up'; brush?: string; lyric?: string },
 ): string {
   const p = midiToXmlPitch(note.midiNote);
   const type = sixteenthsToXmlType(sixteenths);
@@ -67,32 +69,70 @@ function buildNoteXml(
       note.bendStyle === 'bend-release'
         ? '<release/>'
         : note.bendStyle === 'pre-bend'
-          ? '<pre-bend/><release/>'
-          : '';
+          ? '<pre-bend/>'
+          : note.bendStyle === 'pre-bend-release'
+            ? '<pre-bend/><release/>'
+            : '';
     technical.push(`<bend><bend-alter>${alter}</bend-alter>${release}</bend>`);
   }
   if (note.harmonic === 'natural') technical.push('<harmonic><natural/></harmonic>');
-  if (note.harmonic === 'pinch') technical.push('<harmonic><artificial/></harmonic>');
+  else if (note.harmonic) technical.push('<harmonic><artificial/></harmonic>');
+  if (note.tapped) technical.push('<tap>T</tap>');
+  if (note.finger) technical.push(`<fingering>${escapeXml(note.finger)}</fingering>`);
+  if (!isChordTone && colExtras?.pickStroke === 'down') technical.push('<down-bow/>');
+  if (!isChordTone && colExtras?.pickStroke === 'up') technical.push('<up-bow/>');
+
+  const articulations: string[] = [];
+  if (note.accent) articulations.push('<accent/>');
+  if (note.heavyAccent) articulations.push('<strong-accent/>');
+  if (note.staccato) articulations.push('<staccato/>');
+
+  const ornaments: string[] = [];
+  if (note.technique === 'v') ornaments.push('<wavy-line type="start"/>');
+  if (note.trillFret !== undefined) ornaments.push('<trill-mark/>');
+  if (note.tremoloPick) {
+    const marks = note.tremoloPick === '1/32' ? 3 : note.tremoloPick === '1/16' ? 2 : 1;
+    ornaments.push(`<tremolo type="single">${marks}</tremolo>`);
+  }
 
   const notations: string[] = [];
   if (note.tied) notations.push('<tied type="stop"/>');
   if (note.technique === 's') notations.push('<slide type="start"/>');
-  if (note.technique === 'v') notations.push('<ornaments><wavy-line type="start"/></ornaments>');
-  if (note.accent) notations.push('<articulations><accent/></articulations>');
+  if (ornaments.length > 0) notations.push(`<ornaments>${ornaments.join('')}</ornaments>`);
+  if (articulations.length > 0) notations.push(`<articulations>${articulations.join('')}</articulations>`);
+  if (colExtras?.brush) {
+    const dir = colExtras.brush.endsWith('up') ? ' direction="up"' : ' direction="down"';
+    notations.push(`<arpeggiate${dir}/>`);
+  }
   notations.push(`<technical>${technical.join('')}</technical>`);
 
   const lines = ['      <note>'];
+  if (note.grace) lines.push('        <grace slash="yes"/>');
   if (isChordTone) lines.push('        <chord/>');
   lines.push(
     `        <pitch><step>${p.step}</step>${p.alter ? `<alter>${p.alter}</alter>` : ''}<octave>${p.octave}</octave></pitch>`,
   );
-  lines.push(`        <duration>${durationDivs}</duration>`);
+  if (!note.grace) lines.push(`        <duration>${durationDivs}</duration>`);
   if (note.tied) lines.push('        <tie type="stop"/>');
   lines.push(`        <type>${type}</type>`);
-  if (note.dotted) lines.push('        <dot/>');
+  if (note.doubleDotted) {
+    lines.push('        <dot/>');
+    lines.push('        <dot/>');
+  } else if (note.dotted) {
+    lines.push('        <dot/>');
+  }
+  if (note.tuplet) {
+    const normalNotes = note.tuplet === 3 ? 2 : note.tuplet === 5 ? 4 : note.tuplet === 6 ? 4 : 4;
+    lines.push(
+      `        <time-modification><actual-notes>${note.tuplet}</actual-notes><normal-notes>${normalNotes}</normal-notes></time-modification>`,
+    );
+  }
   if (note.dead) lines.push('        <notehead>x</notehead>');
   else if (note.ghost) lines.push('        <notehead parentheses="yes">normal</notehead>');
   lines.push(`        <notations>${notations.join('')}</notations>`);
+  if (!isChordTone && colExtras?.lyric) {
+    lines.push(`        <lyric number="1"><text>${escapeXml(colExtras.lyric)}</text></lyric>`);
+  }
   lines.push('      </note>');
   return lines.join('\n');
 }
@@ -103,6 +143,7 @@ function buildMeasureXml(
   prevBar: TabBar | undefined,
   tuning: GuitarTuningConfig,
   baseBpm: number,
+  capo = 0,
 ): string {
   const beats = bar.beats ?? 4;
   const beatType = bar.beatType ?? 4;
@@ -111,7 +152,9 @@ function buildMeasureXml(
   const divisions = Math.max(1, Math.round(steps / Math.max(0.5, quartersPerBar)));
   const sixteenthsPerStep = (quartersPerBar * 4) / steps;
 
-  const out: string[] = [`    <measure number="${bar.barNumber ?? barIdx + 1}">`];
+  const out: string[] = [
+    `    <measure number="${bar.barNumber ?? barIdx + 1}"${bar.anacrusis ? ' implicit="yes"' : ''}>`,
+  ];
 
   if (bar.repeatStart || bar.volta) {
     const parts: string[] = [];
@@ -131,6 +174,7 @@ function buildMeasureXml(
     out.push('        <clef><sign>TAB</sign><line>5</line></clef>');
     out.push('        <staff-details>');
     out.push(buildStaffTuningXml(tuning));
+    if (capo > 0) out.push(`          <capo>${capo}</capo>`);
     out.push('        </staff-details>');
     out.push('      </attributes>');
   } else if (timeChanged) {
@@ -141,10 +185,14 @@ function buildMeasureXml(
   }
 
   const measureBpm = bar.bpm ?? (barIdx === 0 ? baseBpm : undefined);
-  if (bar.section || measureBpm) {
+  if (bar.section || measureBpm || bar.roadmap || bar.tempoRamp) {
     out.push('      <direction placement="above">');
     out.push('        <direction-type>');
     if (bar.section) out.push(`          <rehearsal>${escapeXml(bar.section)}</rehearsal>`);
+    if (bar.roadmap === 'segno') out.push('          <segno/>');
+    else if (bar.roadmap === 'coda') out.push('          <coda/>');
+    else if (bar.roadmap) out.push(`          <words>${escapeXml(bar.roadmap.toUpperCase())}</words>`);
+    if (bar.tempoRamp) out.push(`          <words font-style="italic">${bar.tempoRamp}.</words>`);
     if (measureBpm) {
       out.push(`          <metronome><beat-unit>quarter</beat-unit><per-minute>${measureBpm}</per-minute></metronome>`);
     }
@@ -163,6 +211,16 @@ function buildMeasureXml(
       out.push(`      <note><rest/><duration>${restDivs}</duration><type>${sixteenthsToXmlType(restDivs * sixteenthsPerStep)}</type></note>`);
     }
 
+    if (col.dynamic || col.annotation || col.chordName) {
+      out.push('      <direction placement="above">');
+      out.push('        <direction-type>');
+      if (col.chordName) out.push(`          <words font-weight="bold">${escapeXml(col.chordName)}</words>`);
+      if (col.annotation) out.push(`          <words font-style="italic">${escapeXml(col.annotation)}</words>`);
+      if (col.dynamic) out.push(`          <dynamics><${col.dynamic}/></dynamics>`);
+      out.push('        </direction-type>');
+      out.push('      </direction>');
+    }
+
     const minDur = Math.max(
       1,
       Math.min(
@@ -172,7 +230,13 @@ function buildMeasureXml(
     );
     const sixteenths = minDur * sixteenthsPerStep;
     col.notes.forEach((note, idx) => {
-      out.push(buildNoteXml(note, minDur, sixteenths, idx > 0));
+      out.push(
+        buildNoteXml(note, minDur, sixteenths, idx > 0, {
+          pickStroke: col.pickStroke,
+          brush: col.brush,
+          lyric: col.lyric,
+        }),
+      );
     });
     cursor = s + minDur;
   }
@@ -182,10 +246,12 @@ function buildMeasureXml(
     out.push(`      <note><rest/><duration>${restDivs}</duration><type>${sixteenthsToXmlType(restDivs * sixteenthsPerStep)}</type></note>`);
   }
 
-  if (bar.repeatEnd || bar.volta) {
+  if (bar.repeatEnd || bar.volta || bar.doubleBarline) {
     const parts: string[] = [];
     if (bar.repeatEnd) {
       parts.push(`<bar-style>light-heavy</bar-style><repeat direction="backward" times="${bar.repeatEnd}"/>`);
+    } else if (bar.doubleBarline) {
+      parts.push('<bar-style>light-light</bar-style>');
     }
     if (bar.volta) {
       parts.push(`<ending number="${bar.volta}" type="${bar.repeatEnd ? 'stop' : 'discontinue'}"/>`);
@@ -214,7 +280,7 @@ export function exportTabDocumentToMusicXml(doc: CustomTabDocument): string {
     .map((t, idx) => {
       const tuning = normalizeGuitarTuning(t.tuning ?? doc.tuning);
       const measures = t.bars
-        .map((b, bIdx) => buildMeasureXml(b, bIdx, t.bars[bIdx - 1], tuning, doc.bpm))
+        .map((b, bIdx) => buildMeasureXml(b, bIdx, t.bars[bIdx - 1], tuning, doc.bpm, t.capo ?? doc.capo ?? 0))
         .join('\n');
       return `  <part id="P${idx + 1}">\n${measures}\n  </part>`;
     })

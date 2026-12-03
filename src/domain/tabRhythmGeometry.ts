@@ -1,4 +1,4 @@
-import type { TabColumn } from './tabModel';
+import type { PickStrokeKind, TabColumn, TupletDivision } from './tabModel';
 import { computeBarColumnGeometry } from './tabSheetLayout';
 
 export interface RhythmStem {
@@ -7,6 +7,11 @@ export interface RhythmStem {
   readonly yTop: number;
   readonly yBottom: number;
   readonly isDotted: boolean;
+  readonly isDoubleDotted?: boolean;
+  readonly staccato?: boolean;
+  readonly accent?: boolean;
+  readonly heavyAccent?: boolean;
+  readonly pickStroke?: PickStrokeKind;
 }
 
 export interface RhythmBeamLine {
@@ -27,6 +32,7 @@ export interface RhythmTripletBracket {
   readonly x1: number;
   readonly x2: number;
   readonly midX: number;
+  readonly label?: string;
 }
 
 export interface BarRhythmGeometry {
@@ -42,7 +48,12 @@ interface RhythmEvent {
   readonly durSteps: number;
   readonly sixteenths: number;
   readonly dotted: boolean;
-  readonly tuplet?: 3;
+  readonly doubleDotted: boolean;
+  readonly tuplet?: TupletDivision;
+  readonly staccato: boolean;
+  readonly accent: boolean;
+  readonly heavyAccent: boolean;
+  readonly pickStroke?: PickStrokeKind;
 }
 
 function isDottedSixteenths(sixteenths: number): boolean {
@@ -89,13 +100,19 @@ export function computeBarRhythmGeometry(
       Infinity,
     );
     const durSteps = Math.max(1, minDurSteps);
+    const tupletNote = col.notes.find((note) => note.tuplet !== undefined);
     events.push({
       step: i,
       x: colGeom.centers[i] ?? (i + 0.5) * stepW,
       durSteps,
       sixteenths: durSteps * sixteenthsPerStep,
       dotted: col.notes.some((note) => Boolean(note.dotted)),
-      tuplet: col.notes.some((note) => note.tuplet === 3) ? 3 : undefined,
+      doubleDotted: col.notes.some((note) => Boolean(note.doubleDotted)),
+      tuplet: tupletNote?.tuplet,
+      staccato: col.notes.some((note) => Boolean(note.staccato)),
+      accent: col.notes.some((note) => Boolean(note.accent)),
+      heavyAccent: col.notes.some((note) => Boolean(note.heavyAccent)),
+      pickStroke: col.pickStroke,
     });
   }
 
@@ -108,6 +125,11 @@ export function computeBarRhythmGeometry(
       yTop: ev.sixteenths >= 7 ? yHalfTop : yFullTop,
       yBottom,
       isDotted: ev.dotted || isDottedSixteenths(ev.sixteenths),
+      isDoubleDotted: ev.doubleDotted || undefined,
+      staccato: ev.staccato || undefined,
+      accent: ev.accent || undefined,
+      heavyAccent: ev.heavyAccent || undefined,
+      pickStroke: ev.pickStroke,
     });
   }
 
@@ -151,8 +173,10 @@ export function computeBarRhythmGeometry(
   const flags: RhythmFlag[] = [];
   const primaryY = yBottom;
   const secondaryY = yBottom - 3.6 * safeZoom;
+  const tertiaryY = yBottom - 6.8 * safeZoom;
   const primaryThick = 2.4 * safeZoom;
   const secondaryThick = 1.9 * safeZoom;
+  const tertiaryThick = 1.6 * safeZoom;
 
   for (let gIdx = 0; gIdx < beamGroups.length; gIdx += 1) {
     const grp = beamGroups[gIdx]!;
@@ -172,6 +196,12 @@ export function computeBarRhythmGeometry(
           path: `M ${x.toFixed(1)} ${secondaryY.toFixed(1)} C ${(x + dx1).toFixed(1)} ${(secondaryY - 2 * safeZoom).toFixed(1)}, ${(x + dx2).toFixed(1)} ${(secondaryY - 5.5 * safeZoom).toFixed(1)}, ${(x + dx3).toFixed(1)} ${(secondaryY - 9.5 * safeZoom).toFixed(1)}`,
         });
       }
+      if (ev.sixteenths <= 0.65) {
+        flags.push({
+          key: `flag32-${gIdx}`,
+          path: `M ${x.toFixed(1)} ${tertiaryY.toFixed(1)} C ${(x + dx1).toFixed(1)} ${(tertiaryY - 1.8 * safeZoom).toFixed(1)}, ${(x + dx2).toFixed(1)} ${(tertiaryY - 4.8 * safeZoom).toFixed(1)}, ${(x + dx3).toFixed(1)} ${(tertiaryY - 8.2 * safeZoom).toFixed(1)}`,
+        });
+      }
       continue;
     }
 
@@ -183,7 +213,7 @@ export function computeBarRhythmGeometry(
       thickness: primaryThick,
     });
 
-    // Secondary 16th beams & partial stubs
+    // Secondary 16th beams & tertiary 32nd beams / partial stubs
     for (let i = 0; i < grp.length; i += 1) {
       const ev = grp[i]!;
       if (ev.sixteenths > 1.25) continue;
@@ -208,14 +238,37 @@ export function computeBarRhythmGeometry(
           thickness: secondaryThick,
         });
       }
+
+      if (ev.sixteenths <= 0.65) {
+        if (next && next.sixteenths <= 0.65) {
+          beams.push({
+            key: `beam32-${gIdx}-${ev.step}`,
+            x1: ev.x,
+            x2: next.x,
+            y: tertiaryY,
+            thickness: tertiaryThick,
+          });
+        } else if (!prev || prev.sixteenths > 0.65) {
+          const stubLen = Math.min(5 * safeZoom, stepW * 0.45);
+          const dir = next ? 1 : -1;
+          beams.push({
+            key: `stub32-${gIdx}-${ev.step}`,
+            x1: ev.x,
+            x2: ev.x + dir * stubLen,
+            y: tertiaryY,
+            thickness: tertiaryThick,
+          });
+        }
+      }
     }
   }
 
-  // Build triplet brackets (`└─ 3 ─┘`) across consecutive `tuplet: 3` events (up to 3 per bracket)
+  // Build general tuplet brackets (`└─ 3/5/6/7 ─┘`) across consecutive same-tuplet events
   const triplets: RhythmTripletBracket[] = [];
   let tripRun: RhythmEvent[] = [];
+  let activeTuplet: TupletDivision | undefined;
   const flushTriplet = () => {
-    if (tripRun.length === 0) return;
+    if (tripRun.length === 0 || !activeTuplet) return;
     const x1 = tripRun[0]!.x - 2 * safeZoom;
     const x2 = tripRun[tripRun.length - 1]!.x + 2 * safeZoom;
     triplets.push({
@@ -223,13 +276,17 @@ export function computeBarRhythmGeometry(
       x1,
       x2: Math.max(x1 + 8 * safeZoom, x2),
       midX: (x1 + Math.max(x1 + 8 * safeZoom, x2)) / 2,
+      label: String(activeTuplet),
     });
     tripRun = [];
+    activeTuplet = undefined;
   };
   for (const ev of events) {
-    if (ev.tuplet === 3) {
+    if (ev.tuplet) {
+      if (activeTuplet && activeTuplet !== ev.tuplet) flushTriplet();
+      activeTuplet = ev.tuplet;
       tripRun.push(ev);
-      if (tripRun.length === 3) flushTriplet();
+      if (tripRun.length >= ev.tuplet) flushTriplet();
     } else {
       flushTriplet();
     }

@@ -43,7 +43,10 @@ export const TabArticulationOverlay = memo(function TabArticulationOverlay({
     geom.vibratos.length === 0 &&
     geom.slides.length === 0 &&
     geom.ties.length === 0 &&
-    geom.harmonics.length === 0
+    geom.harmonics.length === 0 &&
+    geom.badges.length === 0 &&
+    geom.brushes.length === 0 &&
+    geom.tremoloSlashes.length === 0
   ) {
     return null;
   }
@@ -172,6 +175,73 @@ export const TabArticulationOverlay = memo(function TabArticulationOverlay({
           strokeWidth={strokeW}
           strokeLinecap="round"
         />
+      ))}
+
+      {/* GP8 expression badges (chords, dynamics, tap, trill, whammy, fades, annotations) */}
+      {geom.badges.map((b) => (
+        <text
+          key={b.key}
+          x={b.x}
+          y={b.y}
+          textAnchor="middle"
+          fontSize={
+            b.kind === 'chord'
+              ? labelFontSize * 0.98
+              : b.kind === 'dynamic'
+                ? labelFontSize * 0.92
+                : labelFontSize * 0.82
+          }
+          fontStyle={b.kind === 'dynamic' || b.kind === 'trill' || b.kind === 'annotation' ? 'italic' : 'normal'}
+          fontWeight={b.kind === 'chord' || b.kind === 'dynamic' || b.kind === 'tap' ? 800 : 700}
+          fill="currentColor"
+          opacity={b.kind === 'annotation' ? 0.78 : 0.95}
+        >
+          {b.label}
+        </text>
+      ))}
+
+      {/* Brush / Arpeggio arrows beside chords */}
+      {geom.brushes.map((br) => {
+        const arrowTipY = br.direction === 'down' ? br.y2 : br.y1;
+        const arrowBackY = br.direction === 'down' ? br.y2 - 4 * safeZoom : br.y1 + 4 * safeZoom;
+        return (
+          <g key={br.key} opacity={0.85}>
+            <line
+              x1={br.x}
+              y1={br.y1}
+              x2={br.x}
+              y2={br.y2}
+              stroke="currentColor"
+              strokeWidth={1.2 * safeZoom}
+              strokeDasharray={br.wavy ? `${2 * safeZoom} ${1.4 * safeZoom}` : undefined}
+            />
+            <path
+              d={`M ${br.x.toFixed(1)} ${arrowTipY.toFixed(1)} L ${(br.x - 2.6 * safeZoom).toFixed(1)} ${arrowBackY.toFixed(1)} L ${(br.x + 2.6 * safeZoom).toFixed(1)} ${arrowBackY.toFixed(1)} Z`}
+              fill="currentColor"
+            />
+          </g>
+        );
+      })}
+
+      {/* Tremolo picking slashes */}
+      {geom.tremoloSlashes.map((tr) => (
+        <g key={tr.key}>
+          {Array.from({ length: tr.count }, (_, idx) => {
+            const dy = idx * 2.5 * safeZoom;
+            return (
+              <line
+                key={idx}
+                x1={tr.x - 4 * safeZoom}
+                y1={tr.y + dy + 1.4 * safeZoom}
+                x2={tr.x + 4 * safeZoom}
+                y2={tr.y + dy - 1.4 * safeZoom}
+                stroke="currentColor"
+                strokeWidth={1.3 * safeZoom}
+                strokeLinecap="round"
+              />
+            );
+          })}
+        </g>
       ))}
     </svg>
   );

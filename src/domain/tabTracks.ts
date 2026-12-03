@@ -15,6 +15,8 @@ export function getDocumentTracks(doc: CustomTabDocument): TabEditorTrack[] {
       tuning: doc.tuning,
       bars: doc.bars,
       volume: 1,
+      capo: doc.capo,
+      autoLetRing: doc.autoLetRing,
     },
   ];
 }
@@ -37,6 +39,8 @@ export function selectActiveTrack(doc: CustomTabDocument, trackId: string): Cust
     tuning: target.tuning ?? doc.tuning,
     role: target.role,
     trackName: target.name,
+    capo: target.capo,
+    autoLetRing: target.autoLetRing,
   };
 }
 
@@ -105,11 +109,11 @@ export function addTrackToDocument(
   };
 }
 
-/** Updates mute / solo / name / volume on any track in the document. */
+/** Updates mute / solo / name / volume / capo / autoLetRing on any track in the document. */
 export function updateTrackProps(
   doc: CustomTabDocument,
   trackId: string,
-  patch: Partial<Pick<TabEditorTrack, 'name' | 'muted' | 'solo' | 'volume' | 'role'>>,
+  patch: Partial<Pick<TabEditorTrack, 'name' | 'muted' | 'solo' | 'volume' | 'role' | 'capo' | 'autoLetRing'>>,
 ): CustomTabDocument {
   const tracks = getDocumentTracks(doc);
   const nextTracks = tracks.map((t) => (t.id === trackId ? { ...t, ...patch } : t));
@@ -120,6 +124,8 @@ export function updateTrackProps(
     activeTrackId: active.id,
     trackName: active.name,
     role: active.role,
+    capo: active.capo,
+    autoLetRing: active.autoLetRing,
   };
 }
 

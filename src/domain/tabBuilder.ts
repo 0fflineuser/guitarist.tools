@@ -13,7 +13,7 @@ import {
 } from './tuning';
 
 export const SONGS_FOLDER_ID = 'folder-songs';
-export type NoteDurationId = '1/16' | '1/8' | '1/4' | '1/2' | '1/1';
+export type NoteDurationId = '1/32' | '1/16' | '1/8' | '1/4' | '1/2' | '1/1';
 export type TabTechniqueId = NonNullable<TabNote['technique']>;
 
 export interface TabFolder {
@@ -33,6 +33,10 @@ export interface TabEditorTrack {
   muted?: boolean;
   solo?: boolean;
   volume?: number;
+  /** Optional capo fret offset (0..12) shifting sounding pitch without altering written frets. */
+  capo?: number;
+  /** When true, notes ring naturally until another note sounds on the same string (GP8 Auto Let Ring). */
+  autoLetRing?: boolean;
 }
 
 export interface CustomTabDocument {
@@ -49,6 +53,10 @@ export interface CustomTabDocument {
   /** Optional multi-track score (Rhythm / Lead / Solo / Bass). Top-level `bars` & `tuning` stay synced with activeTrackId. */
   tracks?: TabEditorTrack[];
   activeTrackId?: string;
+  /** Optional capo fret (0..12) for the active track. */
+  capo?: number;
+  /** Optional Auto Let Ring flag for the active track. */
+  autoLetRing?: boolean;
   starred?: boolean;
   createdAt: string;
   updatedAt: string;
@@ -78,7 +86,7 @@ export interface TabSelectionRange {
   endStep: number;
 }
 
-export const DURATION_OPTIONS: readonly {
+export const PRIMARY_DURATION_OPTIONS: readonly {
   id: NoteDurationId;
   label: string;
   shortLabel: string;
@@ -89,6 +97,16 @@ export const DURATION_OPTIONS: readonly {
   { id: '1/4', label: 'Quarter note', shortLabel: '1/4', sixteenths: 4 },
   { id: '1/2', label: 'Half note', shortLabel: '1/2', sixteenths: 8 },
   { id: '1/1', label: 'Whole note', shortLabel: '1/1', sixteenths: 16 },
+];
+
+export const DURATION_OPTIONS: readonly {
+  id: NoteDurationId;
+  label: string;
+  shortLabel: string;
+  sixteenths: number;
+}[] = [
+  { id: '1/32', label: '32nd note', shortLabel: '1/32', sixteenths: 0.5 },
+  ...PRIMARY_DURATION_OPTIONS,
 ];
 
 export function createUid(prefix: string): string {
@@ -196,20 +214,12 @@ export function setFretAtCursor(
   const existing = col.notes.find((n) => n.stringIndex === strIdx);
 
   const nextNote: TabNote = {
+    ...(existing ?? {}),
     stringIndex: strIdx,
     fret: clampedFret,
     midiNote,
     durationSteps,
     ...(existing?.technique ? { technique: existing.technique } : col.isPalmMuted ? { technique: 'pm' } : {}),
-    ...(existing?.bendSemitones !== undefined ? { bendSemitones: existing.bendSemitones } : {}),
-    ...(existing?.bendStyle ? { bendStyle: existing.bendStyle } : {}),
-    ...(existing?.tied ? { tied: existing.tied } : {}),
-    ...(existing?.ghost ? { ghost: existing.ghost } : {}),
-    ...(existing?.accent ? { accent: existing.accent } : {}),
-    ...(existing?.letRing ? { letRing: existing.letRing } : {}),
-    ...(existing?.harmonic ? { harmonic: existing.harmonic } : {}),
-    ...(existing?.dotted ? { dotted: existing.dotted } : {}),
-    ...(existing?.tuplet ? { tuplet: existing.tuplet } : {}),
   };
 
   const nextNotes = [
@@ -368,7 +378,7 @@ export function toggleTieAtCursor(bars: readonly TabBar[], cursor: TabCursor): T
   );
 }
 
-/** Sets duration of the active note (or entire chord at cursor step), auto-upgrading 8th bars to 16th when `1/16` is picked. */
+/** Sets duration of the active note (or entire chord at cursor step), auto-upgrading bar grid for 16th/32nd notes. */
 export function setDurationAtCursor(
   bars: readonly TabBar[],
   cursor: TabCursor,
@@ -380,10 +390,18 @@ export function setDurationAtCursor(
   let stepInBar = cursor.stepInBar;
 
   const beats = bar.beats ?? 4;
-  const stepsPerBeat = bar.stepsPerBar / Math.max(1, beats);
-  if (durationId === '1/16' && stepsPerBeat < 4) {
+  const beatType = bar.beatType ?? 4;
+  const stepsPerQuarter = (bar.stepsPerBar / Math.max(1, beats)) * (beatType / 4);
+  if (durationId === '1/32' && stepsPerQuarter < 8) {
     const prevSteps = bar.stepsPerBar;
-    workingBars = updateMeasureMeta(workingBars, cursor.barIndex, { stepsPerBeat: 4 });
+    const neededStepsPerBeat: 2 | 4 | 8 = beatType === 8 ? 4 : 8;
+    workingBars = updateMeasureMeta(workingBars, cursor.barIndex, { stepsPerBeat: neededStepsPerBeat });
+    bar = workingBars[cursor.barIndex]!;
+    stepInBar = Math.min(bar.stepsPerBar - 1, Math.round((stepInBar * bar.stepsPerBar) / Math.max(1, prevSteps)));
+  } else if (durationId === '1/16' && stepsPerQuarter < 4) {
+    const prevSteps = bar.stepsPerBar;
+    const neededStepsPerBeat: 2 | 4 = beatType === 8 ? 2 : 4;
+    workingBars = updateMeasureMeta(workingBars, cursor.barIndex, { stepsPerBeat: neededStepsPerBeat });
     bar = workingBars[cursor.barIndex]!;
     stepInBar = Math.min(bar.stepsPerBar - 1, Math.round((stepInBar * bar.stepsPerBar) / Math.max(1, prevSteps)));
   }
@@ -470,17 +488,27 @@ export function deleteMeasure(bars: readonly TabBar[], barIndex: number): TabBar
   return reindexBars(bars.filter((_, idx) => idx !== barIndex));
 }
 
-/** Updates a bar's time signature, grid subdivision (8th vs 16th), section label, volta, or tempo mark. */
+/** Updates a bar's time signature, grid subdivision (8th/16th/32nd), section label, volta, tempo, or GP8 structural markers. */
 export function updateMeasureMeta(
   bars: readonly TabBar[],
   barIndex: number,
   patch: {
     beats?: number;
     beatType?: 4 | 8;
-    stepsPerBeat?: 2 | 4;
+    stepsPerBeat?: 2 | 4 | 8;
     section?: string;
     bpm?: number | undefined;
     volta?: number | undefined;
+    repeatStart?: boolean | undefined;
+    repeatEnd?: number | undefined;
+    anacrusis?: boolean | undefined;
+    freeTime?: boolean | undefined;
+    doubleBarline?: boolean | undefined;
+    keySignature?: string | undefined;
+    tripletFeel?: TabBar['tripletFeel'];
+    roadmap?: TabBar['roadmap'];
+    fermata?: boolean | undefined;
+    tempoRamp?: TabBar['tempoRamp'];
   },
 ): TabBar[] {
   const target = bars[barIndex];
@@ -492,8 +520,14 @@ export function updateMeasureMeta(
   const curStepsPerBeat = Math.max(2, Math.round(target.stepsPerBar / (target.beats ?? 4)));
   const nextStepsPerBeat =
     patch.stepsPerBeat ??
-    (patch.beatType !== undefined ? defaultStepsPerBeat : curStepsPerBeat >= 4 ? 4 : 2);
-  const nextStepsPerBar = Math.max(4, Math.min(32, nextBeats * nextStepsPerBeat));
+    (patch.beatType !== undefined
+      ? defaultStepsPerBeat
+      : curStepsPerBeat >= 8
+        ? 8
+        : curStepsPerBeat >= 4
+          ? 4
+          : 2);
+  const nextStepsPerBar = Math.max(4, Math.min(64, nextBeats * nextStepsPerBeat));
 
   let nextColumns = target.columns;
   if (nextStepsPerBar !== target.stepsPerBar) {
@@ -506,7 +540,16 @@ export function updateMeasureMeta(
       isPalmMuted: false,
     }));
     for (const col of target.columns) {
-      if (col.notes.length === 0) continue;
+      const hasMeta = Boolean(
+        col.dynamic ||
+          col.pickStroke ||
+          col.brush ||
+          col.chordName ||
+          col.annotation ||
+          col.lyric ||
+          col.hairpin,
+      );
+      if (col.notes.length === 0 && !hasMeta) continue;
       const mappedStep = Math.min(nextStepsPerBar - 1, Math.round(col.stepInBar * scale));
       const dest = rebuilt[mappedStep]!;
       const merged = [...dest.notes];
@@ -520,6 +563,13 @@ export function updateMeasureMeta(
       }
       dest.notes = merged;
       dest.isPalmMuted = dest.notes.some((n) => n.technique === 'pm');
+      if (col.dynamic && !dest.dynamic) dest.dynamic = col.dynamic;
+      if (col.pickStroke && !dest.pickStroke) dest.pickStroke = col.pickStroke;
+      if (col.brush && !dest.brush) dest.brush = col.brush;
+      if (col.chordName && !dest.chordName) dest.chordName = col.chordName;
+      if (col.annotation && !dest.annotation) dest.annotation = col.annotation;
+      if (col.lyric && !dest.lyric) dest.lyric = col.lyric;
+      if (col.hairpin && !dest.hairpin) dest.hairpin = col.hairpin;
     }
     nextColumns = rebuilt;
   }
@@ -537,6 +587,16 @@ export function updateMeasureMeta(
             section: patch.section !== undefined ? (patch.section.trim() || undefined) : b.section,
             bpm: 'bpm' in patch ? patch.bpm : b.bpm,
             volta: 'volta' in patch ? patch.volta : b.volta,
+            repeatStart: 'repeatStart' in patch ? (patch.repeatStart || undefined) : b.repeatStart,
+            repeatEnd: 'repeatEnd' in patch ? patch.repeatEnd : b.repeatEnd,
+            anacrusis: 'anacrusis' in patch ? (patch.anacrusis || undefined) : b.anacrusis,
+            freeTime: 'freeTime' in patch ? (patch.freeTime || undefined) : b.freeTime,
+            doubleBarline: 'doubleBarline' in patch ? (patch.doubleBarline || undefined) : b.doubleBarline,
+            keySignature: 'keySignature' in patch ? (patch.keySignature || undefined) : b.keySignature,
+            tripletFeel: 'tripletFeel' in patch ? (patch.tripletFeel === 'none' ? undefined : patch.tripletFeel) : b.tripletFeel,
+            roadmap: 'roadmap' in patch ? patch.roadmap : b.roadmap,
+            fermata: 'fermata' in patch ? (patch.fermata || undefined) : b.fermata,
+            tempoRamp: 'tempoRamp' in patch ? patch.tempoRamp : b.tempoRamp,
           },
     ),
   );
@@ -621,9 +681,7 @@ export function summarizeSelection(
         noteCount++;
         if (n.tied) tiedCount++;
 
-        const matchedDur =
-          DURATION_OPTIONS.find((opt) => durationIdToSteps(opt.id, bar) === (n.durationSteps ?? 1))
-            ?.id ?? null;
+        const matchedDur = stepsToDurationId(n.durationSteps, bar);
         if (!durationMismatch) {
           if (noteCount === 1) uniformDuration = matchedDur;
           else if (uniformDuration !== matchedDur) {
@@ -653,17 +711,41 @@ export function summarizeSelection(
   };
 }
 
-/** Applies a musical duration (`1/16`, `1/8`, `1/4`, `1/2`, `1/1`) to every note in `range`. */
+/** Applies a musical duration (`1/32`..`1/1`) to every note in `range`, upgrading bar grids if `1/32` or `1/16` requires finer resolution. */
 export function setDurationForRange(
   bars: readonly TabBar[],
   range: TabSelectionRange,
   durationId: NoteDurationId,
 ): TabBar[] {
-  return bars.map((bar, bIdx) => {
+  let workingBars: TabBar[] = [...bars];
+  const scaleMap = new Map<number, number>();
+
+  for (let bIdx = range.startBar; bIdx <= range.endBar; bIdx++) {
+    const bar = workingBars[bIdx];
+    if (!bar) continue;
+    const beats = bar.beats ?? 4;
+    const beatType = bar.beatType ?? 4;
+    const stepsPerQuarter = (bar.stepsPerBar / Math.max(1, beats)) * (beatType / 4);
+    if (durationId === '1/32' && stepsPerQuarter < 8) {
+      const prevSteps = bar.stepsPerBar;
+      workingBars = updateMeasureMeta(workingBars, bIdx, { stepsPerBeat: beatType === 8 ? 4 : 8 });
+      scaleMap.set(bIdx, workingBars[bIdx]!.stepsPerBar / Math.max(1, prevSteps));
+    } else if (durationId === '1/16' && stepsPerQuarter < 4) {
+      const prevSteps = bar.stepsPerBar;
+      workingBars = updateMeasureMeta(workingBars, bIdx, { stepsPerBeat: beatType === 8 ? 2 : 4 });
+      scaleMap.set(bIdx, workingBars[bIdx]!.stepsPerBar / Math.max(1, prevSteps));
+    }
+  }
+
+  return workingBars.map((bar, bIdx) => {
     if (bIdx < range.startBar || bIdx > range.endBar) return bar;
+    const scale = scaleMap.get(bIdx) ?? 1;
     const durationSteps = durationIdToSteps(durationId, bar);
-    const sStart = bIdx === range.startBar ? range.startStep : 0;
-    const sEnd = bIdx === range.endBar ? range.endStep : bar.stepsPerBar - 1;
+    const sStart = bIdx === range.startBar ? Math.round(range.startStep * scale) : 0;
+    const sEnd =
+      bIdx === range.endBar
+        ? Math.min(bar.stepsPerBar - 1, Math.round((range.endStep + 1) * scale) - 1)
+        : bar.stepsPerBar - 1;
     return {
       ...bar,
       columns: bar.columns.map((col, sIdx) => {

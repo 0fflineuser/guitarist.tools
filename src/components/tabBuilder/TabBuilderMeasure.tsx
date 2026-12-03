@@ -261,12 +261,26 @@ export const TabBuilderMeasure = memo(function TabBuilderMeasure({
   }, [bar.columns]);
 
   const barNum = bar.barNumber ?? bar.index + 1;
+  const hasLyrics = useMemo(() => bar.columns.some((c) => Boolean(c.lyric)), [bar.columns]);
+  const roadmapLabel = bar.roadmap
+    ? ({
+        segno: '𝄋',
+        coda: '⊕',
+        'to-coda': 'To ⊕',
+        'ds-al-coda': 'D.S. al ⊕',
+        'dc-al-coda': 'D.C. al ⊕',
+        'ds-al-fine': 'D.S. al Fine',
+        'dc-al-fine': 'D.C. al Fine',
+        fine: 'Fine',
+      } as const)[bar.roadmap]
+    : null;
 
   return (
     <div
       className={[
         styles.measure,
         isLastBar ? styles.measureFinal : '',
+        bar.doubleBarline ? styles.measureDoubleBarline : '',
         isSelectedBar ? styles.measureSelected : '',
         isInvalidBar ? styles.measureInvalid : '',
         bar.repeatStart ? styles.measureRepeatStart : '',
@@ -352,6 +366,48 @@ export const TabBuilderMeasure = memo(function TabBuilderMeasure({
         {timeSigChanged && (
           <span className={`${styles.measureTimeBadge} mono-tabular`}>
             {bar.beats ?? 4}/{bar.beatType ?? 4}
+          </span>
+        )}
+
+        {bar.keySignature && (
+          <span className={styles.measureGpBadge} title={`Key of ${bar.keySignature}`}>
+            Key:{bar.keySignature}
+          </span>
+        )}
+
+        {bar.anacrusis && (
+          <span className={styles.measureGpBadge} title="Pickup / Anacrusis measure">
+            Pickup
+          </span>
+        )}
+
+        {bar.freeTime && (
+          <span className={styles.measureGpBadge} title="Free time measure">
+            Free
+          </span>
+        )}
+
+        {bar.tripletFeel && bar.tripletFeel !== 'none' && (
+          <span className={styles.measureGpBadge} title={`Swing / triplet feel (${bar.tripletFeel})`}>
+            Swing {bar.tripletFeel}
+          </span>
+        )}
+
+        {bar.tempoRamp && (
+          <span className={`${styles.measureGpBadge} ${styles.measureItalicBadge}`} title={bar.tempoRamp === 'rit' ? 'Ritardando (slow down)' : 'Accelerando (speed up)'}>
+            {bar.tempoRamp}.
+          </span>
+        )}
+
+        {bar.fermata && (
+          <span className={styles.measureGpBadge} title="Fermata (hold)">
+            𝄐
+          </span>
+        )}
+
+        {roadmapLabel && (
+          <span className={styles.measureRoadmapBadge} title={`Navigation marker: ${roadmapLabel}`}>
+            {roadmapLabel}
           </span>
         )}
 
@@ -455,7 +511,8 @@ export const TabBuilderMeasure = memo(function TabBuilderMeasure({
                       note ? styles.cellHasNote : '',
                       note?.tied ? styles.cellTied : '',
                       note?.ghost ? styles.cellGhost : '',
-                      note?.accent ? styles.cellAccent : '',
+                      note?.accent || note?.heavyAccent ? styles.cellAccent : '',
+                      note?.grace ? styles.cellGrace : '',
                       isPlayingNote ? styles.cellPlaying : '',
                       matchStatus === 'hit' ? styles.cellHit : '',
                       matchStatus === 'miss' ? styles.cellMiss : '',
@@ -479,7 +536,10 @@ export const TabBuilderMeasure = memo(function TabBuilderMeasure({
                     aria-label={`Bar ${barNum}, step ${col.stepInBar + 1}, string ${strLabel}${note ? `, fret ${note.fret}` : ', empty'}`}
                   >
                     {note ? (
-                      <span className={styles.fretGlyph}>{formatNoteFretGlyph(note)}</span>
+                      <span className={styles.fretGlyph}>
+                        {formatNoteFretGlyph(note)}
+                        {note.finger && <sup className={styles.fingerSub}>{note.finger}</sup>}
+                      </span>
                     ) : isCursor ? (
                       <span className={styles.cursorDot}>·</span>
                     ) : null}
@@ -529,6 +589,15 @@ export const TabBuilderMeasure = memo(function TabBuilderMeasure({
                 <span>let ring</span>
                 {span.end > span.start && <span className={styles.pmDashLine} />}
               </div>
+            ))}
+          </div>
+        )}
+        {hasLyrics && (
+          <div className={styles.lyricGrid} style={colGrid}>
+            {bar.columns.map((col) => (
+              <span key={`lyr-${col.id}`} className={styles.lyricSyllable}>
+                {col.lyric ?? ''}
+              </span>
             ))}
           </div>
         )}

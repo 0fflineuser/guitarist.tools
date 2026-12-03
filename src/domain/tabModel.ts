@@ -6,8 +6,28 @@ import {
 
 export type TabTrackRole = 'rhythm' | 'lead' | 'solo' | 'clean' | 'custom';
 
-export type BendStyle = 'bend' | 'bend-release' | 'pre-bend';
-export type HarmonicKind = 'natural' | 'pinch';
+export type BendStyle = 'bend' | 'bend-release' | 'pre-bend' | 'pre-bend-release' | 'hold';
+export type HarmonicKind = 'natural' | 'pinch' | 'artificial' | 'tapped' | 'semi';
+export type SlideKind = 'shift' | 'legato' | 'in-below' | 'in-above' | 'out-down' | 'out-up';
+export type WhammyKind = 'dive' | 'dip' | 'pre-dive' | 'flutter';
+export type VibratoKind = 'standard' | 'wide';
+export type TremoloPickSpeed = '1/8' | '1/16' | '1/32';
+export type PickStrokeKind = 'down' | 'up';
+export type BrushKind = 'brush-down' | 'brush-up' | 'arpeggio-down' | 'arpeggio-up' | 'rasgueado';
+export type FadeKind = 'in' | 'out' | 'swell';
+export type DynamicLevel = 'ppp' | 'pp' | 'p' | 'mp' | 'mf' | 'f' | 'ff' | 'fff';
+export type TupletDivision = 3 | 5 | 6 | 7;
+export type TripletFeel = 'none' | '8th' | '16th';
+export type RoadmapMarker =
+  | 'segno'
+  | 'coda'
+  | 'to-coda'
+  | 'ds-al-coda'
+  | 'dc-al-coda'
+  | 'ds-al-fine'
+  | 'dc-al-fine'
+  | 'fine';
+export type LeftHandFinger = '1' | '2' | '3' | '4' | 'T';
 
 export interface TabNote {
   stringIndex: number; // 0 = highest string (e) ... stringCount - 1 = lowest string
@@ -17,25 +37,49 @@ export interface TabNote {
   durationSteps?: number;
   /** True when note duration is dotted (1.5x base value). */
   dotted?: boolean;
-  /** Tuplet subdivision marker (e.g. 3 for triplet). */
-  tuplet?: 3;
+  /** True when note duration is double-dotted (1.75x base value). */
+  doubleDotted?: boolean;
+  /** Tuplet subdivision marker (3=triplet, 5=quintuplet, 6=sextuplet, 7=septuplet). */
+  tuplet?: TupletDivision;
   /** True when this note is a percussive muted/dead note (`X`). */
   dead?: boolean;
   /** True when this note is a soft ghost note (`(n)`) played quietly (~45% velocity). */
   ghost?: boolean;
   /** True when this note is accented (`>`) with extra pick attack (~125% velocity). */
   accent?: boolean;
-  /** Optional harmonic articulation (`natural` = `<12>`, `pinch` = `P.H.`). */
+  /** True when this note has a heavy accent / marcato (`^`, ~140% velocity). */
+  heavyAccent?: boolean;
+  /** True when this note is staccato (`.`, ~50% gate sustain). */
+  staccato?: boolean;
+  /** True when played via right-hand fretboard tapping (`T`). */
+  tapped?: boolean;
+  /** True when this note is a rapid grace note ornament preceding the beat. */
+  grace?: boolean;
+  /** Optional harmonic articulation (`natural` = `<12>`, `pinch` = `P.H.`, `artificial` = `A.H.`, `tapped` = `T.H.`, `semi` = `S.H.`). */
   harmonic?: HarmonicKind;
   /** True when note rings across subsequent notes (`let ring`). */
   letRing?: boolean;
   /** True when this note is a tied sustain continuation (printed in parentheses like `(7)` — held, not re-plucked). */
   tied?: boolean;
   technique?: 'h' | 'p' | 'b' | 's' | 'v' | 'pm';
-  /** Optional bend pitch amount in semitones (1 = ½ step, 2 = full/1 step [default], 3 = 1½, 4 = 2). */
+  /** Optional slide subtype when `technique === 's'`. */
+  slideKind?: SlideKind;
+  /** Optional vibrato intensity when `technique === 'v'`. */
+  vibratoKind?: VibratoKind;
+  /** Optional bend pitch amount in semitones (0.5=¼, 1=½, 1.5=¾, 2=1/full [default], 3=1½, 4=2). */
   bendSemitones?: number;
-  /** Bend contour style (`bend` upward [default], `bend-release` up+down, `pre-bend`). */
+  /** Bend contour style (`bend`, `bend-release`, `pre-bend`, `pre-bend-release`, `hold`). */
   bendStyle?: BendStyle;
+  /** Optional whammy/tremolo bar articulation (`dive`, `dip`, `pre-dive`, `flutter`). */
+  whammy?: WhammyKind;
+  /** Optional tremolo picking speed (`1/8`, `1/16`, `1/32`). */
+  tremoloPick?: TremoloPickSpeed;
+  /** Optional auxiliary fret for a rapid trill (`tr`). */
+  trillFret?: number;
+  /** Optional volume fade envelope (`in`, `out`, `swell`). */
+  fade?: FadeKind;
+  /** Optional suggested left-hand fretting finger (`1`..`4` or `T`). */
+  finger?: LeftHandFinger;
 }
 
 export interface TabColumn {
@@ -44,13 +88,27 @@ export interface TabColumn {
   stepInBar: number; // 0-based column index within bar
   notes: TabNote[];
   isPalmMuted?: boolean;
+  /** Beat-level dynamic marking (`ppp`..`fff`). */
+  dynamic?: DynamicLevel;
+  /** Explicit pick stroke direction (`down` = `⊓`, `up` = `V`). */
+  pickStroke?: PickStrokeKind;
+  /** Chord strum/arpeggio roll articulation. */
+  brush?: BrushKind;
+  /** Optional chord symbol printed above this beat (e.g. `Em`, `Asus2`, `G5`). */
+  chordName?: string;
+  /** Optional free-text performance annotation above this beat (e.g. `"Clean"`, `"Neck PU"`). */
+  annotation?: string;
+  /** Optional syllable lyric aligned under this beat. */
+  lyric?: string;
+  /** Optional crescendo/decrescendo hairpin marker. */
+  hairpin?: 'cresc' | 'decresc';
 }
 
 export interface TabBar {
   index: number;
   /** Printed measure number from the PDF (e.g. starts at 5 after a 4-bar intro rest). */
   barNumber?: number;
-  stepsPerBar: number; // typically 8 or 16 (or 10/20 for 5/4, 4 for 2/4)
+  stepsPerBar: number; // typically 8, 16, or 32 (or 10/20 for 5/4, 4 for 2/4)
   /** Beats per measure (defaults to 4 for 4/4 time; 5 for 5/4; 6 for 6/8; 12 for 12/8). */
   beats?: number;
   /** Time signature denominator (4 for quarter-note beat [default], 8 for eighth-note compound meters like 6/8 or 12/8). */
@@ -63,8 +121,24 @@ export interface TabBar {
   repeatStart?: boolean;
   /** When set (>= 2), a repeat-close barline (`:|`) ends at this measure with this repeat count. */
   repeatEnd?: number;
-  /** Optional alternate ending bracket (`1` = 1st ending, `2` = 2nd ending). */
+  /** Optional alternate ending bracket (`1` = 1st ending, `2` = 2nd ending, `3` = 3rd ending). */
   volta?: number;
+  /** True when this is an incomplete pickup measure (anacrusis) exempt from under-fill validation. */
+  anacrusis?: boolean;
+  /** True when this measure is played in Free Time / rubato (exempt from strict beat-capacity checks). */
+  freeTime?: boolean;
+  /** True when a double barline (`||`) closes this measure. */
+  doubleBarline?: boolean;
+  /** Optional key signature label (e.g. `C`, `G`, `Em`, `F#m`) starting at this measure. */
+  keySignature?: string;
+  /** Optional swing / triplet feel rhythmic interpretation starting at this measure. */
+  tripletFeel?: TripletFeel;
+  /** Optional musical roadmap navigation marker (`segno`, `coda`, `ds-al-coda`, `dc-al-fine`, `fine`). */
+  roadmap?: RoadmapMarker;
+  /** True when a fermata hold applies to this measure. */
+  fermata?: boolean;
+  /** Optional tempo ramp (`rit` = ritardando, `accel` = accelerando). */
+  tempoRamp?: 'rit' | 'accel';
   columns: TabColumn[];
 }
 
@@ -192,7 +266,15 @@ function normalizeTechnique(k?: string): TabNote['technique'] | undefined {
 function normalizeBendStyle(style?: string): BendStyle | undefined {
   if (!style) return undefined;
   const v = style.toLowerCase().trim();
-  if (v === 'bend' || v === 'bend-release' || v === 'pre-bend') return v;
+  if (
+    v === 'bend' ||
+    v === 'bend-release' ||
+    v === 'pre-bend' ||
+    v === 'pre-bend-release' ||
+    v === 'hold'
+  ) {
+    return v;
+  }
   if (v === 'release') return 'bend-release';
   return undefined;
 }
@@ -200,7 +282,15 @@ function normalizeBendStyle(style?: string): BendStyle | undefined {
 function normalizeHarmonic(kind?: string): HarmonicKind | undefined {
   if (!kind) return undefined;
   const v = kind.toLowerCase().trim();
-  if (v === 'natural' || v === 'pinch') return v;
+  if (
+    v === 'natural' ||
+    v === 'pinch' ||
+    v === 'artificial' ||
+    v === 'tapped' ||
+    v === 'semi'
+  ) {
+    return v;
+  }
   return undefined;
 }
 

@@ -57,8 +57,50 @@ export const TabRhythmSvg = memo(function TabRhythmSvg({
             strokeWidth={stemW}
             strokeLinecap="round"
           />
-          {stem.isDotted && (
+          {(stem.isDotted || stem.isDoubleDotted) && (
             <circle cx={stem.x + dotOffsetX} cy={dotY} r={dotR} fill="currentColor" />
+          )}
+          {stem.isDoubleDotted && (
+            <circle cx={stem.x + dotOffsetX + 3.6 * safeZoom} cy={dotY} r={dotR} fill="currentColor" />
+          )}
+          {stem.staccato && (
+            <circle cx={stem.x} cy={stem.yBottom + 3.2 * safeZoom} r={dotR * 0.95} fill="currentColor" />
+          )}
+          {stem.heavyAccent && (
+            <text
+              x={stem.x}
+              y={stem.yBottom + 8.5 * safeZoom}
+              textAnchor="middle"
+              fontSize={8.5 * safeZoom}
+              fontWeight={800}
+              fill="currentColor"
+            >
+              ^
+            </text>
+          )}
+          {!stem.heavyAccent && stem.accent && (
+            <text
+              x={stem.x}
+              y={stem.yBottom + 8 * safeZoom}
+              textAnchor="middle"
+              fontSize={8 * safeZoom}
+              fontWeight={700}
+              fill="currentColor"
+            >
+              &gt;
+            </text>
+          )}
+          {stem.pickStroke && (
+            <text
+              x={stem.x}
+              y={stem.yBottom + (stem.accent || stem.heavyAccent ? 15 : 8.5) * safeZoom}
+              textAnchor="middle"
+              fontSize={7.5 * safeZoom}
+              fontWeight={700}
+              fill="currentColor"
+            >
+              {stem.pickStroke === 'down' ? '⊓' : 'V'}
+            </text>
           )}
         </g>
       ))}
@@ -104,7 +146,7 @@ export const TabRhythmSvg = memo(function TabRhythmSvg({
             fontWeight={700}
             fill="currentColor"
           >
-            3
+            {trip.label ?? '3'}
           </text>
         </g>
       ))}

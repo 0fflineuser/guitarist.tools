@@ -481,11 +481,20 @@ export default function TabBuilderPage() {
           key={activeTrack.id}
           bars={activeTrack.bars}
           backingTracks={backingTracks}
+          allTracks={docTracks}
           activeTrackMuted={activeTrackMuted}
+          capo={activeTrack.capo ?? workingTab.capo ?? 0}
+          autoLetRing={Boolean(activeTrack.autoLetRing ?? workingTab.autoLetRing)}
           bpm={workingTab.bpm}
           tuning={activeTabTuning}
           onChangeBars={(bars) => updateDraftTab((cur) => updateActiveTrackBars(cur, bars))}
           onChangeBpm={(bpm) => updateDraftTab((cur) => ({ ...cur, bpm }))}
+          onChangeCapo={(capo) =>
+            updateDraftTab((cur) => updateTrackProps(cur, activeTrack.id, { capo }))
+          }
+          onChangeAutoLetRing={(autoLetRing) =>
+            updateDraftTab((cur) => updateTrackProps(cur, activeTrack.id, { autoLetRing }))
+          }
         />
       </div>
     );
