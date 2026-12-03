@@ -65,7 +65,16 @@ import { useMultiTrackAudio } from '../../tracks/useMultiTrackAudio';
 import { usePlayAlongRecorder } from '../../tracks/usePlayAlongRecorder';
 import { useSyncedTabAlignment } from '../../tracks/useSyncedTabAlignment';
 import { useTrackBeatMap } from '../../tracks/useTrackBeatMap';
+import {
+  advanceSpeedRampOnPass,
+  createDefaultPercentRampConfig,
+  createInitialSpeedRampState,
+  SONG_SPEED_RAMP_BOUNDS,
+  type SpeedRampConfig,
+  type SpeedRampState,
+} from '../../domain/speedRamp';
 import { Badge, Button, Card, SegmentedControl } from '../ui/Primitives';
+import { SpeedRampControl } from '../ui/SpeedRampControl';
 import { SmartMetronomeBar } from './SmartMetronomeBar';
 import { StemTrackRow } from './StemTrackRow';
 import { SyncedTabPreview } from './SyncedTabPreview';
@@ -153,6 +162,18 @@ export function StemMixer({
   const [loopEnabled, setLoopEnabled] = useState(false);
   const [loopRange, setLoopRange] = useState<TrackLoopRange | null>(null);
   const [draftLoop, setDraftLoop] = useState<TrackLoopRange | null>(null);
+  const [speedRampConfig, setSpeedRampConfig] = useState<SpeedRampConfig>(() =>
+    createDefaultPercentRampConfig(SONG_SPEED_RAMP_BOUNDS),
+  );
+  const [speedRampState, setSpeedRampState] = useState<SpeedRampState>(() =>
+    createInitialSpeedRampState(
+      createDefaultPercentRampConfig(SONG_SPEED_RAMP_BOUNDS),
+      SONG_SPEED_RAMP_BOUNDS,
+    ),
+  );
+  const speedRampConfigRef = useRef(speedRampConfig);
+  const speedRampStateRef = useRef(speedRampState);
+  const prevLoopPassRef = useRef(1);
   const [chapterSelectState, setChapterSelectState] = useState<{
     readonly contextKey: string;
     readonly ids: readonly string[];
@@ -492,9 +513,76 @@ export function StemMixer({
       const clamped = clampSongPlaybackRate(next);
       setAudioPlaybackRate(clamped);
       scheduleMixPresetSave({ playbackRate: clamped });
+      const pct = Math.round(clamped * 100);
+      setSpeedRampState((prev) => {
+        const nextState = {
+          ...prev,
+          currentValue: pct,
+          reachedTarget: pct >= speedRampConfigRef.current.targetValue,
+        };
+        speedRampStateRef.current = nextState;
+        return nextState;
+      });
     },
     [setAudioPlaybackRate, scheduleMixPresetSave],
   );
+
+  const handleChangeSpeedRamp = useCallback(
+    (next: SpeedRampConfig) => {
+      const wasEnabled = speedRampConfigRef.current.enabled;
+      const startChanged = next.startValue !== speedRampConfigRef.current.startValue;
+      setSpeedRampConfig(next);
+      speedRampConfigRef.current = next;
+
+      if (next.enabled && (!wasEnabled || startChanged)) {
+        const fresh = createInitialSpeedRampState(next, SONG_SPEED_RAMP_BOUNDS);
+        setSpeedRampState(fresh);
+        speedRampStateRef.current = fresh;
+        prevLoopPassRef.current = 1;
+        setAudioPlaybackRate(clampSongPlaybackRate(next.startValue / 100));
+        scheduleMixPresetSave({ playbackRate: clampSongPlaybackRate(next.startValue / 100) });
+        if (!loopEnabled) {
+          setLoopEnabled(true);
+        }
+      }
+    },
+    [loopEnabled, scheduleMixPresetSave, setAudioPlaybackRate],
+  );
+
+  const handleResetSpeedRamp = useCallback(() => {
+    const fresh = createInitialSpeedRampState(speedRampConfigRef.current, SONG_SPEED_RAMP_BOUNDS);
+    setSpeedRampState(fresh);
+    speedRampStateRef.current = fresh;
+    prevLoopPassRef.current = 1;
+    const rate = clampSongPlaybackRate(fresh.currentValue / 100);
+    setAudioPlaybackRate(rate);
+    scheduleMixPresetSave({ playbackRate: rate });
+  }, [scheduleMixPresetSave, setAudioPlaybackRate]);
+
+  useEffect(() => {
+    if (!audio.isPlaying || !loopEnabled) {
+      prevLoopPassRef.current = audio.loopPass;
+      return;
+    }
+    if (audio.loopPass > prevLoopPassRef.current && speedRampConfigRef.current.enabled) {
+      const res = advanceSpeedRampOnPass(
+        speedRampConfigRef.current,
+        speedRampStateRef.current,
+        SONG_SPEED_RAMP_BOUNDS,
+      );
+      speedRampStateRef.current = res.state;
+      // Schedule state update asynchronously to satisfy react-hooks/set-state-in-effect cleanly
+      window.queueMicrotask(() => {
+        setSpeedRampState(res.state);
+        if (res.stepped) {
+          const rate = clampSongPlaybackRate(res.nextValue / 100);
+          setAudioPlaybackRate(rate);
+          scheduleMixPresetSave({ playbackRate: rate });
+        }
+      });
+    }
+    prevLoopPassRef.current = audio.loopPass;
+  }, [audio.isPlaying, audio.loopPass, loopEnabled, scheduleMixPresetSave, setAudioPlaybackRate]);
 
   const handleStemVolumeChange = useCallback(
     (stemId: string, volume: number) => {
@@ -1372,6 +1460,16 @@ export function StemMixer({
                 {Math.round(audio.playbackRate * 100)}%
               </button>
             </div>
+
+            <SpeedRampControl
+              config={speedRampConfig}
+              state={speedRampState}
+              bounds={SONG_SPEED_RAMP_BOUNDS}
+              passNoun="loops"
+              disabled={audio.isLoading || audio.duration <= 0}
+              onChangeConfig={handleChangeSpeedRamp}
+              onResetRamp={handleResetSpeedRamp}
+            />
 
             <div className={styles.masterVolumeControl}>
               <button

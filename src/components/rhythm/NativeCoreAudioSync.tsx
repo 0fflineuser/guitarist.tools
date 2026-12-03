@@ -34,8 +34,17 @@ import {
 } from '../../audio/nativeRhythmBridge';
 import { stopAllWebMetronomes } from '../../audio/metronome';
 import { usePractice } from '../../state/store';
+import {
+  advanceSpeedRampOnPass,
+  createDefaultBpmRampConfig,
+  createInitialSpeedRampState,
+  GALLOP_BPM_RAMP_BOUNDS,
+  type SpeedRampConfig,
+  type SpeedRampState,
+} from '../../domain/speedRamp';
 import { getExerciseStats } from '../../domain/progress';
 import { Badge, Button, Card, SegmentedControl } from '../ui/Primitives';
+import { SpeedRampControl } from '../ui/SpeedRampControl';
 import { RhythmSyncCanvas, type RhythmCanvasStateRef } from './RhythmSyncCanvas';
 import { TimingTelemetryCard } from './TimingTelemetryCard';
 import { LatencyTestBench } from './LatencyTestBench';
@@ -97,6 +106,26 @@ export function NativeCoreAudioSync({
   const [bpm, setBpm] = useState<number>(
     () => initialBpm ?? data.lastBpmByExercise[pattern.linkedExerciseId] ?? pattern.defaultBpm,
   );
+  const [speedRampConfig, setSpeedRampConfig] = useState<SpeedRampConfig>(() =>
+    createDefaultBpmRampConfig(
+      initialBpm ?? data.lastBpmByExercise[pattern.linkedExerciseId] ?? pattern.defaultBpm,
+      GALLOP_BPM_RAMP_BOUNDS,
+    ),
+  );
+  const [speedRampState, setSpeedRampState] = useState<SpeedRampState>(() =>
+    createInitialSpeedRampState(
+      createDefaultBpmRampConfig(
+        initialBpm ?? data.lastBpmByExercise[pattern.linkedExerciseId] ?? pattern.defaultBpm,
+        GALLOP_BPM_RAMP_BOUNDS,
+      ),
+      GALLOP_BPM_RAMP_BOUNDS,
+    ),
+  );
+  const speedRampConfigRef = useRef(speedRampConfig);
+  const speedRampStateRef = useRef(speedRampState);
+  const lastRampBarRef = useRef(0);
+  const recentAccuracyRef = useRef<number | null>(null);
+  const updateBpmRef = useRef<(next: number) => void>(() => {});
   const [playBars, setPlayBars] = useState<number>(savedGallop.playBars);
   const [restBars, setRestBars] = useState<number>(savedGallop.restBars);
   const [barPhase, setBarPhase] = useState<BarPhaseInfo>({
@@ -329,6 +358,30 @@ export function NativeCoreAudioSync({
         cs.isRestBar = curPhase.mode === 'rest';
 
         if (step.slotInBar === 0) {
+          if (step.barIndex > lastRampBarRef.current && speedRampConfigRef.current.enabled) {
+            const finishedBarIndex = step.barIndex - 1;
+            const finishedPhase = getBarPhase(
+              finishedBarIndex,
+              cycleRef.current.playBars,
+              cycleRef.current.restBars,
+            );
+            lastRampBarRef.current = step.barIndex;
+            if (finishedPhase.mode === 'play') {
+              const rampRes = advanceSpeedRampOnPass(
+                speedRampConfigRef.current,
+                speedRampStateRef.current,
+                GALLOP_BPM_RAMP_BOUNDS,
+                recentAccuracyRef.current,
+              );
+              speedRampStateRef.current = rampRes.state;
+              setSpeedRampState(rampRes.state);
+              if (rampRes.stepped) {
+                updateBpmRef.current(rampRes.nextValue);
+              }
+            }
+          } else if (step.barIndex < lastRampBarRef.current) {
+            lastRampBarRef.current = step.barIndex;
+          }
           cs.samples = cs.samples.filter((s) => step.barIndex - s.barIndex <= 1);
           cs.markers = cs.markers.filter((m) => step.barIndex - m.barIndex <= 1);
           targetsRef.current = targetsRef.current.filter((t) => step.audioTime - t.audioTime < 3);
@@ -426,6 +479,7 @@ export function NativeCoreAudioSync({
     setIsPlaying(next);
     canvasStateRef.current.isPlaying = next;
     if (next) {
+      lastRampBarRef.current = 0;
       targetsRef.current = [];
       scheduledBarsRef.current.clear();
       consumedRef.current.clear();
@@ -503,16 +557,57 @@ export function NativeCoreAudioSync({
     };
   }, []);
 
-  const updateBpm = (next: number) => {
-    const clamped = Math.max(40, Math.min(260, Math.round(next)));
-    setBpm(clamped);
-    canvasStateRef.current.bpm = clamped;
-    canvasStateRef.current.barDurationSec = (60 / clamped) * 4;
-    scheduledBarsRef.current.clear();
-    targetsRef.current = [];
-    rememberExerciseBpm(pattern.linkedExerciseId, clamped);
-    void updateNativeAudioParams({ bpm: clamped });
-  };
+  const updateBpm = useCallback(
+    (next: number) => {
+      const clamped = Math.max(40, Math.min(240, Math.round(next)));
+      setBpm(clamped);
+      setSpeedRampState((prev) => {
+        const nextState = {
+          ...prev,
+          currentValue: clamped,
+          reachedTarget: clamped >= speedRampConfigRef.current.targetValue,
+        };
+        speedRampStateRef.current = nextState;
+        return nextState;
+      });
+      canvasStateRef.current.bpm = clamped;
+      canvasStateRef.current.barDurationSec = (60 / clamped) * 4;
+      scheduledBarsRef.current.clear();
+      targetsRef.current = [];
+      rememberExerciseBpm(pattern.linkedExerciseId, clamped);
+      void updateNativeAudioParams({ bpm: clamped });
+    },
+    [pattern.linkedExerciseId, rememberExerciseBpm],
+  );
+
+  useEffect(() => {
+    updateBpmRef.current = updateBpm;
+  }, [updateBpm]);
+
+  const handleChangeSpeedRamp = useCallback(
+    (next: SpeedRampConfig) => {
+      const wasEnabled = speedRampConfigRef.current.enabled;
+      const startChanged = next.startValue !== speedRampConfigRef.current.startValue;
+      setSpeedRampConfig(next);
+      speedRampConfigRef.current = next;
+      if (next.enabled && (!wasEnabled || startChanged)) {
+        const fresh = createInitialSpeedRampState(next, GALLOP_BPM_RAMP_BOUNDS);
+        setSpeedRampState(fresh);
+        speedRampStateRef.current = fresh;
+        lastRampBarRef.current = canvasStateRef.current.barIndex;
+        updateBpm(next.startValue);
+      }
+    },
+    [updateBpm],
+  );
+
+  const handleResetSpeedRamp = useCallback(() => {
+    const fresh = createInitialSpeedRampState(speedRampConfigRef.current, GALLOP_BPM_RAMP_BOUNDS);
+    setSpeedRampState(fresh);
+    speedRampStateRef.current = fresh;
+    lastRampBarRef.current = canvasStateRef.current.barIndex;
+    updateBpm(fresh.currentValue);
+  }, [updateBpm]);
 
   const handleRestartWith = (patch: { inDev?: string; outDev?: string; buf?: number; chMode?: string }) => {
     const nextIn = patch.inDev ?? inputDevice;
@@ -568,6 +663,9 @@ export function NativeCoreAudioSync({
   };
 
   const stats = computeTimingStats(judgments);
+  useEffect(() => {
+    recentAccuracyRef.current = judgments.length > 0 ? stats.onGridPercent : null;
+  }, [judgments.length, stats.onGridPercent]);
   const exerciseStats = getExerciseStats(pattern.linkedExerciseId, data.bpmLogs);
   const gatePercent = Math.min(100, Math.round((threshold / 0.15) * 100));
 
@@ -766,6 +864,19 @@ export function NativeCoreAudioSync({
           </div>
 
           <input type="range" min={40} max={240} value={bpm} onChange={(e) => updateBpm(Number(e.target.value))} />
+
+          <div className={styles.calibrateRow}>
+            <span className={styles.calHint}>Skill Ladder</span>
+            <SpeedRampControl
+              config={speedRampConfig}
+              state={speedRampState}
+              bounds={GALLOP_BPM_RAMP_BOUNDS}
+              passNoun="bars"
+              supportsAccuracyGate
+              onChangeConfig={handleChangeSpeedRamp}
+              onResetRamp={handleResetSpeedRamp}
+            />
+          </div>
 
           <div className={styles.calibrateRow}>
             <span className={styles.calHint}>Click Subdivision</span>

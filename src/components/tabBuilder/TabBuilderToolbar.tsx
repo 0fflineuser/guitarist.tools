@@ -1,17 +1,23 @@
-import { useEffect, useId, useRef, type CSSProperties } from 'react';
+import { useEffect, useId, useRef, type CSSProperties, type ReactNode } from 'react';
 import type { TabMetronomeConfig } from '../../audio/guitarSynth';
 import {
-  DURATION_OPTIONS,
+  PRIMARY_DURATION_OPTIONS,
   type NoteDurationId,
   type SelectionSummary,
   type TabSelectionRange,
   type TabTechniqueId,
 } from '../../domain/tabBuilder';
-import type { BendStyle, HarmonicKind, TabBar, TabNote } from '../../domain/tabModel';
+import type { BendStyle, TabBar, TabNote } from '../../domain/tabModel';
+import {
+  TAB_SPEED_RAMP_BOUNDS,
+  type SpeedRampConfig,
+  type SpeedRampState,
+} from '../../domain/speedRamp';
 import { useStickyStuckState } from '../../utils/useStickyStuckState';
 import { RigPresetPicker } from '../rig/RigPresetPicker';
 import { BpmInput } from '../tabs/BpmInput';
 import { MetronomePopoverControl } from '../tabs/MetronomePopoverControl';
+import { SpeedRampControl } from '../ui/SpeedRampControl';
 import styles from './TabBuilder.module.css';
 
 export interface TabSectionAnchor {
@@ -28,6 +34,8 @@ export interface TabBuilderToolbarProps {
   countInStatus: { beat: number; total: number } | null;
   bpm: number;
   speedRatio: number;
+  speedRampConfig: SpeedRampConfig;
+  speedRampState: SpeedRampState;
   isBarTempoOverride?: boolean;
   volume: number;
   sections: readonly TabSectionAnchor[];
@@ -59,6 +67,8 @@ export interface TabBuilderToolbarProps {
   onChangeMetronome: (next: TabMetronomeConfig) => void;
   onChangeBpm: (bpm: number) => void;
   onChangeSpeedRatio: (ratio: number) => void;
+  onChangeSpeedRamp: (next: SpeedRampConfig) => void;
+  onResetSpeedRamp: () => void;
   onChangeVolume: (volume: number) => void;
   onJumpToSection: (barIndex: number) => void;
   onChangeTimeSig: (beats: number, beatType: 4 | 8) => void;
@@ -73,14 +83,17 @@ export interface TabBuilderToolbarProps {
   onToggleGhostNote: () => void;
   onToggleLetRing: () => void;
   onToggleAccent: () => void;
-  onToggleHarmonic: (kind: HarmonicKind) => void;
   onToggleTie: () => void;
   onClearSelectionOrNote: () => void;
   onToggleAutoAdvance: () => void;
   onToggleGuitarInput: () => void;
+  onOpenCommandPalette: () => void;
   onOpenShortcuts: () => void;
   onUndo: () => void;
   onRedo: () => void;
+  effectsMenuSlot?: ReactNode;
+  toolsMenuSlot?: ReactNode;
+  validationSlot?: ReactNode;
 }
 
 const TIME_SIGNATURES: readonly { readonly value: string; readonly beats: number; readonly beatType: 4 | 8; readonly label: string }[] = [
@@ -109,11 +122,12 @@ const BEND_PITCH_OPTIONS: readonly { semitones: number; label: string; title: st
 const BEND_STYLE_OPTIONS: readonly { style: BendStyle; label: string; title: string }[] = [
   { style: 'bend', label: '↗', title: 'Bend up' },
   { style: 'bend-release', label: '↗↘', title: 'Bend & release' },
-  { style: 'pre-bend', label: '↑↘', title: 'Pre-bend & release' },
+  { style: 'pre-bend', label: '↑', title: 'Pre-bend (hold)' },
+  { style: 'pre-bend-release', label: '↑↘', title: 'Pre-bend & release' },
 ];
 
 const TECHNIQUES: readonly { id: TabTechniqueId; label: string; title: string }[] = [
-  { id: 'h', label: 'H', title: 'Hammer-on (H)' },
+  { id: 'h', label: 'H', title: 'Smart Hammer-On / Pull-Off (H)' },
   { id: 'p', label: 'P', title: 'Pull-off (P)' },
   { id: 'b', label: 'Bend', title: 'Bend (B)' },
   { id: 's', label: 'Slide', title: 'Slide (S)' },
@@ -133,6 +147,8 @@ export function TabBuilderToolbar({
   countInStatus,
   bpm,
   speedRatio,
+  speedRampConfig,
+  speedRampState,
   isBarTempoOverride = false,
   volume,
   sections,
@@ -164,6 +180,8 @@ export function TabBuilderToolbar({
   onChangeMetronome,
   onChangeBpm,
   onChangeSpeedRatio,
+  onChangeSpeedRamp,
+  onResetSpeedRamp,
   onChangeVolume,
   onJumpToSection,
   onChangeTimeSig,
@@ -178,14 +196,17 @@ export function TabBuilderToolbar({
   onToggleGhostNote,
   onToggleLetRing,
   onToggleAccent,
-  onToggleHarmonic,
   onToggleTie,
   onClearSelectionOrNote,
   onToggleAutoAdvance,
   onToggleGuitarInput,
+  onOpenCommandPalette,
   onOpenShortcuts,
   onUndo,
   onRedo,
+  effectsMenuSlot,
+  toolsMenuSlot,
+  validationSlot,
 }: TabBuilderToolbarProps) {
   const stickyHostRef = useRef<HTMLDivElement | null>(null);
   const toolbarRef = useRef<HTMLDivElement | null>(null);
@@ -381,6 +402,16 @@ export function TabBuilderToolbar({
                 </button>
               </div>
 
+              <SpeedRampControl
+                config={speedRampConfig}
+                state={speedRampState}
+                bounds={TAB_SPEED_RAMP_BOUNDS}
+                passNoun="loops"
+                supportsAccuracyGate
+                onChangeConfig={onChangeSpeedRamp}
+                onResetRamp={onResetSpeedRamp}
+              />
+
               <label className={styles.inlineSelect} title="Measure time signature">
                 <span>Time</span>
                 <select
@@ -482,7 +513,7 @@ export function TabBuilderToolbar({
                 Rhythm
               </span>
               <div className={styles.clusterButtons}>
-                {DURATION_OPTIONS.map((opt) => (
+                {PRIMARY_DURATION_OPTIONS.map((opt) => (
                   <button
                     key={opt.id}
                     type="button"
@@ -524,7 +555,7 @@ export function TabBuilderToolbar({
                     selection ? Boolean(selectionSummary?.allTied) : Boolean(activeNote?.tied)
                   }
                   onClick={onToggleTie}
-                  title={selection ? 'Toggle tie across selection (L / T)' : 'Tie note sustain (L / T)'}
+                  title={selection ? 'Toggle tie across selection (L)' : 'Tie note sustain (L)'}
                 >
                   ⌒ Tie
                 </button>
@@ -629,28 +660,21 @@ export function TabBuilderToolbar({
                   className={`${styles.tbBtn} ${styles.tbMono}`}
                   aria-pressed={Boolean(activeNote?.accent)}
                   onClick={onToggleAccent}
-                  title="Accented note (A)"
+                  title="Accented note (;)"
                 >
                   &gt;
                 </button>
                 <span className={styles.clusterDiv} aria-hidden="true" />
+                {effectsMenuSlot}
+                {toolsMenuSlot}
+                {validationSlot}
                 <button
                   type="button"
                   className={`${styles.tbBtn} ${styles.tbMono}`}
-                  aria-pressed={activeNote?.harmonic === 'natural'}
-                  onClick={() => onToggleHarmonic('natural')}
-                  title="Natural harmonic <12> (N)"
+                  onClick={onOpenCommandPalette}
+                  title="Guitar Pro Command Palette — search any effect, bar tool, or fix (⌘E / ⌘K)"
                 >
-                  N.H.
-                </button>
-                <button
-                  type="button"
-                  className={`${styles.tbBtn} ${styles.tbMono}`}
-                  aria-pressed={activeNote?.harmonic === 'pinch'}
-                  onClick={() => onToggleHarmonic('pinch')}
-                  title="Pinch harmonic P.H. (K)"
-                >
-                  P.H.
+                  ⌘E
                 </button>
               </div>
             </div>

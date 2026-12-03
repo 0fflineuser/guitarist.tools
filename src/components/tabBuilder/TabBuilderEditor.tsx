@@ -1,7 +1,42 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react';
-import { getEffectiveBpmAtBar, type BendStyle, type HarmonicKind, type TabBar } from '../../domain/tabModel';
+import {
+  getEffectiveBpmAtBar,
+  type BendStyle,
+  type BrushKind,
+  type DynamicLevel,
+  type FadeKind,
+  type HarmonicKind,
+  type LeftHandFinger,
+  type PickStrokeKind,
+  type RoadmapMarker,
+  type SlideKind,
+  type TabBar,
+  type TremoloPickSpeed,
+  type TripletFeel,
+  type TupletDivision,
+  type VibratoKind,
+  type WhammyKind,
+} from '../../domain/tabModel';
+import {
+  advanceSpeedRampOnPass,
+  createDefaultPercentRampConfig,
+  createInitialSpeedRampState,
+  TAB_SPEED_RAMP_BOUNDS,
+  type SpeedRampConfig,
+  type SpeedRampState,
+} from '../../domain/speedRamp';
 import { TabMatchSession, type NoteMatchStatus } from '../../domain/tabMatcher';
-import { validateTabBars } from '../../domain/tabValidation';
+import {
+  arrangeBarsToTimeSignature,
+  autoFixArticulations,
+  completeAndReduceBars,
+  fixAllSafeIssues,
+  fixBarOverlapsAndOverflows,
+  fixSingleIssue,
+  validateTabBars,
+  validateTabScore,
+  type TabScoreIssue,
+} from '../../domain/tabValidation';
 import { DEFAULT_GUITAR_TUNING_CONFIG, type GuitarTuningConfig } from '../../domain/tuning';
 import {
   clearNoteAtCursor,
@@ -49,9 +84,31 @@ import {
   toggleHarmonic,
   toggleLetRing,
   toggleTripletNotes,
-  transposeNotes,
   type TabNoteClipboard,
 } from '../../domain/tabAuthoringOps';
+import {
+  detectChordNameFromNotes,
+  pasteEffectsOnlyAtCursor,
+  rippleDeleteBeat,
+  rippleInsertBeat,
+  scaleSelectionDurations,
+  setColumnBrush,
+  setColumnDynamic,
+  setColumnMeta,
+  setColumnPickStroke,
+  setNoteFade,
+  setNoteFinger,
+  setNoteSlideKind,
+  setNoteTremoloPick,
+  setNoteTuplet,
+  setNoteVibratoKind,
+  setNoteWhammy,
+  smartTransposeNotes,
+  toggleDoubleDottedNotes,
+  toggleNoteFlag,
+  toggleNoteTrill,
+  toggleSmartLegato,
+} from '../../domain/tabGp8Ops';
 import {
   DEFAULT_TAB_METRONOME,
   isPosInLoopRange,
@@ -69,17 +126,26 @@ import { BarContextMenu, type BarContextMenuState } from './BarContextMenu';
 import { TabBuilderToolbar, type TabSectionAnchor } from './TabBuilderToolbar';
 import { TabBuilderCanvas } from './TabBuilderCanvas';
 import { TabShortcutsModal } from './TabShortcutsModal';
+import { TabEffectsPopover } from './TabEffectsPopover';
+import { TabToolsPopover } from './TabToolsPopover';
+import { TabValidationPopover } from './TabValidationPopover';
+import { TabCommandPalette, type TabPaletteCommand } from './TabCommandPalette';
 import styles from './TabBuilder.module.css';
 
 export interface TabBuilderEditorProps {
   bars: TabBar[];
-  backingTracks?: Array<{ bars: TabBar[]; volume: number }>;
+  backingTracks?: Array<{ bars: TabBar[]; volume: number; capo?: number; autoLetRing?: boolean }>;
+  allTracks?: readonly { readonly name: string; readonly bars: readonly TabBar[] }[];
   activeTrackMuted?: boolean;
+  capo?: number;
+  autoLetRing?: boolean;
   bpm: number;
   tuning?: GuitarTuningConfig;
   compact?: boolean;
   onChangeBars: (nextBars: TabBar[]) => void;
   onChangeBpm: (nextBpm: number) => void;
+  onChangeCapo?: (capo: number) => void;
+  onChangeAutoLetRing?: (enabled: boolean) => void;
 }
 
 const MAX_HISTORY = 60;
@@ -93,12 +159,36 @@ const DIGIT_BUFFER_MS = 480;
 export function TabBuilderEditor({
   bars,
   backingTracks,
+  allTracks,
   activeTrackMuted = false,
+  capo: capoProp,
+  autoLetRing: autoLetRingProp,
   bpm,
   tuning = DEFAULT_GUITAR_TUNING_CONFIG,
   onChangeBars,
   onChangeBpm,
+  onChangeCapo,
+  onChangeAutoLetRing,
 }: TabBuilderEditorProps) {
+  const [localCapo, setLocalCapo] = useState(0);
+  const [localAutoLetRing, setLocalAutoLetRing] = useState(false);
+  const effectiveCapo = capoProp ?? localCapo;
+  const effectiveAutoLetRing = autoLetRingProp ?? localAutoLetRing;
+  const handleCapoChange = useCallback(
+    (next: number) => {
+      const clamped = Math.max(0, Math.min(12, Math.round(next)));
+      if (onChangeCapo) onChangeCapo(clamped);
+      else setLocalCapo(clamped);
+      showAppToast({ tone: 'info', message: clamped > 0 ? `Capo set to fret ${clamped}` : 'Capo removed' });
+    },
+    [onChangeCapo],
+  );
+  const handleAutoLetRingToggle = useCallback(() => {
+    const next = !effectiveAutoLetRing;
+    if (onChangeAutoLetRing) onChangeAutoLetRing(next);
+    else setLocalAutoLetRing(next);
+    showAppToast({ tone: 'info', message: next ? 'Auto Let Ring enabled' : 'Auto Let Ring disabled' });
+  }, [effectiveAutoLetRing, onChangeAutoLetRing]);
   const { data, setPedalboard, setCountInEnabled, updateExercisePrefs } = usePractice();
   const tabPrefs = data.exercisePrefs.tabPlayer;
   const { inputShortLabel } = getRuntimeCapabilities();
@@ -114,6 +204,21 @@ export function TabBuilderEditor({
 
   const [activeDuration, setActiveDuration] = useState<NoteDurationId>('1/8');
   const [speedRatio, setSpeedRatio] = useState<number>(tabPrefs.speedRatio);
+  const [speedRampConfig, setSpeedRampConfig] = useState<SpeedRampConfig>(() =>
+    createDefaultPercentRampConfig(TAB_SPEED_RAMP_BOUNDS),
+  );
+  const [speedRampState, setSpeedRampState] = useState<SpeedRampState>(() =>
+    createInitialSpeedRampState(
+      createDefaultPercentRampConfig(TAB_SPEED_RAMP_BOUNDS),
+      TAB_SPEED_RAMP_BOUNDS,
+    ),
+  );
+  const speedRampConfigRef = useRef(speedRampConfig);
+  const speedRampStateRef = useRef(speedRampState);
+  const lastRampIterationRef = useRef(0);
+  const loopEnabledRef = useRef(true);
+  const matchAccuracyRef = useRef<number | null>(null);
+  const updateExercisePrefsRef = useRef(updateExercisePrefs);
   const [volume, setVolume] = useState<number>(tabPrefs.playbackVolume);
   const [autoAdvance, setAutoAdvance] = useState<boolean>(false);
   const [guitarInputEnabled, setGuitarInputEnabled] = useState<boolean>(false);
@@ -127,6 +232,18 @@ export function TabBuilderEditor({
     matchEnabledRef.current = matchEnabled;
   }, [matchEnabled]);
 
+  useEffect(() => {
+    speedRampConfigRef.current = speedRampConfig;
+  }, [speedRampConfig]);
+
+  useEffect(() => {
+    speedRampStateRef.current = speedRampState;
+  }, [speedRampState]);
+
+  useEffect(() => {
+    updateExercisePrefsRef.current = updateExercisePrefs;
+  }, [updateExercisePrefs]);
+
   const resetMatchingState = useCallback(() => {
     matchSessionRef.current.reset();
     setMatchMap({});
@@ -135,6 +252,9 @@ export function TabBuilderEditor({
   const [noteClipboard, setNoteClipboard] = useState<TabNoteClipboard | null>(null);
   const [isPlaying, setIsPlaying] = useState(false);
   const [loopEnabled, setLoopEnabled] = useState(true);
+  useEffect(() => {
+    loopEnabledRef.current = loopEnabled;
+  }, [loopEnabled]);
   const [copiedBar, setCopiedBar] = useState<TabBar | null>(null);
   const [barMenuState, setBarMenuState] = useState<BarContextMenuState | null>(null);
   const barMenuSeqRef = useRef(0);
@@ -163,6 +283,8 @@ export function TabBuilderEditor({
   const [playCursor, setPlayCursor] = useState<{ bar: number; step: number }>({ bar: 0, step: 0 });
   const [pedalboardOpen, setPedalboardOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+  const [validationOpenSignal, setValidationOpenSignal] = useState(0);
   const [namStatus, setNamStatus] = useState<{
     state: 'idle' | 'loading' | 'ready' | 'error';
     message?: string;
@@ -234,6 +356,30 @@ export function TabBuilderEditor({
   );
 
   const barValidation = useMemo(() => validateTabBars(bars), [bars]);
+  const scoreValidation = useMemo(
+    () => validateTabScore(bars, { tracks: allTracks }),
+    [allTracks, bars],
+  );
+
+  // Global editor shortcuts for GP8 Command Palette (⌘E / ⌘K) and Check Score (F4)
+  useEffect(() => {
+    const onGlobalKey = (e: globalThis.KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const inTextField =
+        target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable);
+      if ((e.metaKey || e.ctrlKey) && (e.key.toLowerCase() === 'e' || e.key.toLowerCase() === 'k')) {
+        e.preventDefault();
+        setCommandPaletteOpen((v) => !v);
+        return;
+      }
+      if (e.key === 'F4' && !inTextField) {
+        e.preventDefault();
+        setValidationOpenSignal((n) => n + 1);
+      }
+    };
+    window.addEventListener('keydown', onGlobalKey);
+    return () => window.removeEventListener('keydown', onGlobalKey);
+  }, []);
 
   const sections = useMemo<TabSectionAnchor[]>(() => {
     const out: TabSectionAnchor[] = [];
@@ -262,12 +408,36 @@ export function TabBuilderEditor({
     };
     engine.onCursor = (bar, step, _column, iteration) => {
       setPlayCursor({ bar, step });
+      const prevPassAccuracy = matchEnabledRef.current ? matchAccuracyRef.current : null;
       if (matchEnabledRef.current) {
         const res = matchSessionRef.current.advanceCursor(iteration, performance.now());
         if (res.changed) {
           setMatchMap(res.visibleMap);
           setLoopPass(res.passNumber);
         }
+      }
+      if (
+        loopEnabledRef.current &&
+        speedRampConfigRef.current.enabled &&
+        iteration > lastRampIterationRef.current
+      ) {
+        lastRampIterationRef.current = iteration;
+        const rampRes = advanceSpeedRampOnPass(
+          speedRampConfigRef.current,
+          speedRampStateRef.current,
+          TAB_SPEED_RAMP_BOUNDS,
+          prevPassAccuracy,
+        );
+        speedRampStateRef.current = rampRes.state;
+        setSpeedRampState(rampRes.state);
+        if (rampRes.stepped) {
+          const nextRatio = Math.max(0.25, Math.min(1.5, Math.round(rampRes.nextValue) / 100));
+          setSpeedRatio(nextRatio);
+          updateExercisePrefsRef.current('tabPlayer', { speedRatio: nextRatio });
+          setStatusMessage(`Auto-Speed Ramp: stepped up to ${rampRes.nextValue}%`);
+        }
+      } else if (iteration < lastRampIterationRef.current) {
+        lastRampIterationRef.current = iteration;
       }
     };
     engine.onCountInBeat = (beat, total) => {
@@ -291,6 +461,8 @@ export function TabBuilderEditor({
       bars,
       backingTracks,
       activeTrackMuted,
+      capo: effectiveCapo,
+      autoLetRing: effectiveAutoLetRing,
       baseBpm: bpm,
       speedRatio,
       pedalboard: data.pedalboard,
@@ -308,6 +480,8 @@ export function TabBuilderEditor({
     bpm,
     data.metronomeSound,
     data.pedalboard,
+    effectiveAutoLetRing,
+    effectiveCapo,
     loopEnabled,
     metronome,
     speedRatio,
@@ -664,6 +838,10 @@ export function TabBuilderEditor({
 
   const handleToggleTechnique = useCallback(
     (tech: TabTechniqueId) => {
+      if (tech === 'h') {
+        commitBars(toggleSmartLegato(bars, safeCursor, safeSelection), 'Toggled smart Hammer-On / Pull-Off');
+        return;
+      }
       if (safeSelection) {
         commitBars(
           toggleTechniqueForRange(bars, safeSelection, tech),
@@ -879,6 +1057,326 @@ export function TabBuilderEditor({
     setStatusMessage(`Selected all ${bars.length} bars`);
   }, [bars]);
 
+  // ─── Guitar Pro 8 Advanced Articulation, Bar & Repair Handlers ───
+  const handleToggleDoubleDotted = useCallback(() => {
+    commitBars(toggleDoubleDottedNotes(bars, safeCursor, safeSelection), 'Toggled double-dotted note');
+  }, [bars, commitBars, safeCursor, safeSelection]);
+
+  const handleSetTuplet = useCallback(
+    (tuplet: TupletDivision | undefined) => {
+      commitBars(setNoteTuplet(bars, safeCursor, safeSelection, tuplet), `Updated tuplet (${tuplet ?? 'off'})`);
+    },
+    [bars, commitBars, safeCursor, safeSelection],
+  );
+
+  const handleToggleFlag = useCallback(
+    (flag: 'tapped' | 'staccato' | 'heavyAccent' | 'grace') => {
+      commitBars(toggleNoteFlag(bars, safeCursor, safeSelection, flag), `Toggled ${flag}`);
+    },
+    [bars, commitBars, safeCursor, safeSelection],
+  );
+
+  const handleSetSlideKind = useCallback(
+    (kind: SlideKind | undefined) => {
+      commitBars(setNoteSlideKind(bars, safeCursor, safeSelection, kind), `Set slide (${kind ?? 'off'})`);
+    },
+    [bars, commitBars, safeCursor, safeSelection],
+  );
+
+  const handleSetVibratoKind = useCallback(
+    (kind: VibratoKind | undefined) => {
+      commitBars(setNoteVibratoKind(bars, safeCursor, safeSelection, kind), `Set vibrato (${kind ?? 'off'})`);
+    },
+    [bars, commitBars, safeCursor, safeSelection],
+  );
+
+  const handleSetWhammy = useCallback(
+    (whammy: WhammyKind | undefined) => {
+      commitBars(setNoteWhammy(bars, safeCursor, safeSelection, whammy), `Set whammy (${whammy ?? 'off'})`);
+    },
+    [bars, commitBars, safeCursor, safeSelection],
+  );
+
+  const handleSetTremoloPick = useCallback(
+    (speed: TremoloPickSpeed | undefined) => {
+      commitBars(setNoteTremoloPick(bars, safeCursor, safeSelection, speed), `Set tremolo pick (${speed ?? 'off'})`);
+    },
+    [bars, commitBars, safeCursor, safeSelection],
+  );
+
+  const handleToggleTrill = useCallback(() => {
+    commitBars(toggleNoteTrill(bars, safeCursor, safeSelection), 'Toggled trill');
+  }, [bars, commitBars, safeCursor, safeSelection]);
+
+  const handleSetFade = useCallback(
+    (fade: FadeKind | undefined) => {
+      commitBars(setNoteFade(bars, safeCursor, safeSelection, fade), `Set fade (${fade ?? 'off'})`);
+    },
+    [bars, commitBars, safeCursor, safeSelection],
+  );
+
+  const handleSetFinger = useCallback(
+    (finger: LeftHandFinger | undefined) => {
+      commitBars(setNoteFinger(bars, safeCursor, safeSelection, finger), `Set fingering (${finger ?? 'off'})`);
+    },
+    [bars, commitBars, safeCursor, safeSelection],
+  );
+
+  const handleSetDynamic = useCallback(
+    (dyn: DynamicLevel | undefined) => {
+      commitBars(setColumnDynamic(bars, safeCursor, safeSelection, dyn), `Set dynamic (${dyn ?? 'off'})`);
+    },
+    [bars, commitBars, safeCursor, safeSelection],
+  );
+
+  const handleSetPickStroke = useCallback(
+    (stroke: PickStrokeKind | undefined) => {
+      commitBars(setColumnPickStroke(bars, safeCursor, safeSelection, stroke), `Set pick stroke (${stroke ?? 'off'})`);
+    },
+    [bars, commitBars, safeCursor, safeSelection],
+  );
+
+  const handleSetBrush = useCallback(
+    (brush: BrushKind | undefined) => {
+      commitBars(setColumnBrush(bars, safeCursor, safeSelection, brush), `Set brush/arpeggio (${brush ?? 'off'})`);
+    },
+    [bars, commitBars, safeCursor, safeSelection],
+  );
+
+  const handleSetHairpin = useCallback(
+    (hairpin: 'cresc' | 'decresc' | undefined) => {
+      commitBars(setColumnMeta(bars, safeCursor, { hairpin }), `Toggled hairpin`);
+    },
+    [bars, commitBars, safeCursor],
+  );
+
+  const handleAutoDetectChord = useCallback(() => {
+    const col = bars[safeCursor.barIndex]?.columns[safeCursor.stepInBar];
+    if (!col) return;
+    if (col.chordName) {
+      commitBars(setColumnMeta(bars, safeCursor, { chordName: undefined }), 'Cleared chord symbol');
+      return;
+    }
+    const detected = detectChordNameFromNotes(col.notes);
+    if (!detected) {
+      showAppToast({ tone: 'info', message: 'Place 2+ notes in a beat to auto-detect a chord (or type one in Tools ▾)' });
+      return;
+    }
+    commitBars(setColumnMeta(bars, safeCursor, { chordName: detected }), `Detected chord ${detected}`);
+    showAppToast({ tone: 'success', message: `Chord detected: ${detected}` });
+  }, [bars, commitBars, safeCursor]);
+
+  const handlePromptBeatAnnotation = useCallback(() => {
+    const current = bars[safeCursor.barIndex]?.columns[safeCursor.stepInBar]?.annotation ?? '';
+    const next = window.prompt('Beat annotation text (leave empty to clear):', current);
+    if (next === null) return;
+    commitBars(setColumnMeta(bars, safeCursor, { annotation: next || undefined }), 'Updated beat annotation');
+  }, [bars, commitBars, safeCursor]);
+
+  const handlePatchActiveBarMeta = useCallback(
+    (patch: {
+      anacrusis?: boolean;
+      freeTime?: boolean;
+      doubleBarline?: boolean;
+      keySignature?: string | undefined;
+      tripletFeel?: TripletFeel;
+      roadmap?: RoadmapMarker | undefined;
+      fermata?: boolean;
+      tempoRamp?: 'rit' | 'accel' | undefined;
+      repeatStart?: boolean;
+      repeatEnd?: number | undefined;
+      volta?: number | undefined;
+    }) => {
+      commitBars(updateMeasureMeta(bars, safeCursor.barIndex, patch), `Updated bar ${safeCursor.barIndex + 1} properties`);
+    },
+    [bars, commitBars, safeCursor.barIndex],
+  );
+
+  const handleBarArranger = useCallback(() => {
+    commitBars(arrangeBarsToTimeSignature(bars, safeSelection), 'Arranged bars to time signature');
+    showAppToast({ tone: 'success', message: 'Reflowed notes across barlines cleanly' });
+  }, [bars, commitBars, safeSelection]);
+
+  const handleCompleteReduceBars = useCallback(() => {
+    commitBars(completeAndReduceBars(bars), 'Completed & reduced bars');
+    showAppToast({ tone: 'success', message: 'Normalized bar capacities & trimmed overflows' });
+  }, [bars, commitBars]);
+
+  const handleTrimOverlaps = useCallback(
+    (barIndex?: number) => {
+      commitBars(
+        fixBarOverlapsAndOverflows(bars, barIndex),
+        barIndex !== undefined ? `Trimmed overlaps in bar ${barIndex + 1}` : 'Trimmed overlaps across score',
+      );
+      showAppToast({ tone: 'success', message: 'Trimmed overlapping & overflowing note durations' });
+    },
+    [bars, commitBars],
+  );
+
+  const handleAutoFixArticulations = useCallback(() => {
+    commitBars(autoFixArticulations(bars), 'Auto-fixed H/P directions & dangling ties');
+    showAppToast({ tone: 'success', message: 'Fixed inverted H/P articulations and dangling ties' });
+  }, [bars, commitBars]);
+
+  const handleJumpToIssue = useCallback((issue: TabScoreIssue) => {
+    setSelection(null);
+    setCursor((c) => ({
+      barIndex: Math.max(0, Math.min(bars.length - 1, issue.barIndex)),
+      stepInBar: issue.stepInBar ?? 0,
+      stringIndex: issue.stringIndex ?? c.stringIndex,
+    }));
+  }, [bars.length]);
+
+  const handleFixIssue = useCallback(
+    (issue: TabScoreIssue) => {
+      commitBars(fixSingleIssue(bars, issue), `Fixed: ${issue.fixLabel ?? issue.code}`);
+    },
+    [bars, commitBars],
+  );
+
+  const handleFixAllSafe = useCallback(() => {
+    commitBars(fixAllSafeIssues(bars), 'Fixed all safe score validation issues');
+    showAppToast({ tone: 'success', message: 'Repaired all safe rhythmic & articulation issues' });
+  }, [bars, commitBars]);
+
+  const handleScaleDurations = useCallback(
+    (factor: 2 | 0.5) => {
+      commitBars(
+        scaleSelectionDurations(bars, safeCursor, safeSelection, factor),
+        factor === 2 ? 'Doubled note durations (2×)' : 'Halved note durations (½×)',
+      );
+    },
+    [bars, commitBars, safeCursor, safeSelection],
+  );
+
+  const handleRippleInsertBeat = useCallback(() => {
+    commitBars(rippleInsertBeat(bars, safeCursor), 'Ripple-inserted beat');
+  }, [bars, commitBars, safeCursor]);
+
+  const handleRippleDeleteBeat = useCallback(() => {
+    commitBars(rippleDeleteBeat(bars, safeCursor), 'Ripple-deleted beat');
+  }, [bars, commitBars, safeCursor]);
+
+  const handlePasteEffectsOnly = useCallback(() => {
+    if (!noteClipboard) return;
+    commitBars(pasteEffectsOnlyAtCursor(bars, safeCursor, noteClipboard), 'Pasted effects only');
+    showAppToast({ tone: 'info', message: 'Applied copied effects onto existing notes' });
+  }, [bars, commitBars, noteClipboard, safeCursor]);
+
+  const handleSmartTranspose = useCallback(
+    (mode: 'chromatic' | 'diatonic', amount: number) => {
+      commitBars(
+        smartTransposeNotes(bars, safeCursor, safeSelection, {
+          mode,
+          amount,
+          keySignature: safeBar?.keySignature ?? 'C',
+          tuning,
+        }),
+        `Transposed ${amount > 0 ? `+${amount}` : amount} (${mode})`,
+      );
+    },
+    [bars, commitBars, safeBar?.keySignature, safeCursor, safeSelection, tuning],
+  );
+
+  const paletteCommands = useMemo<TabPaletteCommand[]>(
+    () => [
+      { id: 'check-f4', category: 'Validation', label: 'Check Score & Bar Durations Inspector', keywords: 'validate errors warnings f4', shortcut: 'F4', run: () => setValidationOpenSignal((n) => n + 1) },
+      { id: 'fix-all', category: 'Validation', label: 'Fix All Safe Validation Issues', keywords: 'repair trim overlaps auto fix', run: handleFixAllSafe },
+      { id: 'bar-arranger', category: 'Bar Tools', label: 'Bar Arranger (Reflow Across Barlines)', keywords: 'reflow rebeam pack bars', run: handleBarArranger },
+      { id: 'complete-reduce', category: 'Bar Tools', label: 'Complete / Reduce Bars with Rests', keywords: 'normalize capacity', run: handleCompleteReduceBars },
+      { id: 'auto-fix-art', category: 'Validation', label: 'Auto-Fix Inverted H/P & Dangling Ties', keywords: 'hammer pull tie', run: handleAutoFixArticulations },
+      { id: 'smart-hp', category: 'Technique', label: 'Smart Hammer-On / Pull-Off', keywords: 'legato', shortcut: 'H', run: () => handleToggleTechnique('h') },
+      { id: 'tap', category: 'Technique', label: 'Toggle Tapping (T)', keywords: 'right hand tap', shortcut: 'T', run: () => handleToggleFlag('tapped') },
+      { id: 'grace', category: 'Technique', label: 'Toggle Grace Note', keywords: 'ornament', shortcut: 'G', run: () => handleToggleFlag('grace') },
+      { id: 'staccato', category: 'Dynamics', label: 'Toggle Staccato (Short Note)', shortcut: '⇧S', run: () => handleToggleFlag('staccato') },
+      { id: 'marcato', category: 'Dynamics', label: 'Toggle Heavy Accent / Marcato (^)', shortcut: '⇧;', run: () => handleToggleFlag('heavyAccent') },
+      { id: 'wide-vib', category: 'Technique', label: 'Toggle Wide Vibrato', shortcut: '⇧V', run: () => handleSetVibratoKind('wide') },
+      { id: 'trill', category: 'Technique', label: 'Toggle Trill (+2 frets)', run: handleToggleTrill },
+      { id: 'whammy-dive', category: 'Whammy', label: 'Whammy Bar Dive ↘', shortcut: '⇧B', run: () => handleSetWhammy('dive') },
+      { id: 'whammy-dip', category: 'Whammy', label: 'Whammy Bar Dip ∨', run: () => handleSetWhammy('dip') },
+      { id: 'whammy-predive', category: 'Whammy', label: 'Whammy Pre-Dive ↗', run: () => handleSetWhammy('pre-dive') },
+      { id: 'whammy-flutter', category: 'Whammy', label: 'Whammy Flutter', run: () => handleSetWhammy('flutter') },
+      { id: 'slide-legato', category: 'Slide', label: 'Legato Slide (Connected)', run: () => handleSetSlideKind('legato') },
+      { id: 'slide-in-below', category: 'Slide', label: 'Slide In from Below ↗', run: () => handleSetSlideKind('in-below') },
+      { id: 'slide-in-above', category: 'Slide', label: 'Slide In from Above ↘', run: () => handleSetSlideKind('in-above') },
+      { id: 'slide-out-down', category: 'Slide', label: 'Slide Out Downwards ↘', run: () => handleSetSlideKind('out-down') },
+      { id: 'slide-out-up', category: 'Slide', label: 'Slide Out Upwards ↗', run: () => handleSetSlideKind('out-up') },
+      { id: 'harm-nat', category: 'Harmonics', label: 'Natural Harmonic <12>', shortcut: 'Y / N', run: () => handleToggleHarmonic('natural') },
+      { id: 'harm-pinch', category: 'Harmonics', label: 'Pinch Harmonic (P.H.)', shortcut: 'K', run: () => handleToggleHarmonic('pinch') },
+      { id: 'harm-art', category: 'Harmonics', label: 'Artificial Harmonic (A.H.)', run: () => handleToggleHarmonic('artificial') },
+      { id: 'harm-tap', category: 'Harmonics', label: 'Tapped Harmonic (T.H.)', run: () => handleToggleHarmonic('tapped') },
+      { id: 'harm-semi', category: 'Harmonics', label: 'Semi Harmonic (S.H.)', run: () => handleToggleHarmonic('semi') },
+      { id: 'pick-down', category: 'Right-Hand', label: 'Pick Downstroke (⊓)', run: () => handleSetPickStroke('down') },
+      { id: 'pick-up', category: 'Right-Hand', label: 'Pick Upstroke (V)', run: () => handleSetPickStroke('up') },
+      { id: 'brush-down', category: 'Strum', label: 'Brush Down ↓', run: () => handleSetBrush('brush-down') },
+      { id: 'brush-up', category: 'Strum', label: 'Brush Up ↑', run: () => handleSetBrush('brush-up') },
+      { id: 'arp-down', category: 'Strum', label: 'Arpeggio Roll Down ↓', run: () => handleSetBrush('arpeggio-down') },
+      { id: 'arp-up', category: 'Strum', label: 'Arpeggio Roll Up ↑', run: () => handleSetBrush('arpeggio-up') },
+      { id: 'rasg', category: 'Strum', label: 'Rasgueado Strum', run: () => handleSetBrush('rasgueado') },
+      { id: 'trem-16', category: 'Right-Hand', label: 'Tremolo Picking (1/16)', run: () => handleSetTremoloPick('1/16') },
+      { id: 'trem-32', category: 'Right-Hand', label: 'Tremolo Picking (1/32)', run: () => handleSetTremoloPick('1/32') },
+      { id: 'fade-in', category: 'Envelope', label: 'Fade In (Volume Swell)', run: () => handleSetFade('in') },
+      { id: 'fade-out', category: 'Envelope', label: 'Fade Out', run: () => handleSetFade('out') },
+      { id: 'fade-swell', category: 'Envelope', label: 'Volume Swell <>', run: () => handleSetFade('swell') },
+      { id: 'dur-32', category: 'Rhythm', label: 'Set 32nd Note (1/32)', run: () => handleSelectDuration('1/32') },
+      { id: 'dbl-dot', category: 'Rhythm', label: 'Toggle Double-Dotted Note (1.75×)', shortcut: '⇧.', run: handleToggleDoubleDotted },
+      { id: 'tup-5', category: 'Rhythm', label: 'Quintuplet (5)', run: () => handleSetTuplet(5) },
+      { id: 'tup-6', category: 'Rhythm', label: 'Sextuplet (6)', run: () => handleSetTuplet(6) },
+      { id: 'tup-7', category: 'Rhythm', label: 'Septuplet (7)', run: () => handleSetTuplet(7) },
+      { id: 'detect-chord', category: 'Chord & Text', label: 'Auto-Detect / Clear Chord Symbol', shortcut: 'A', run: handleAutoDetectChord },
+      { id: 'beat-ann', category: 'Chord & Text', label: 'Edit Beat Annotation Text', shortcut: '⇧T', run: handlePromptBeatAnnotation },
+      { id: 'pickup', category: 'Bar Structure', label: 'Toggle Pickup Bar (Anacrusis)', run: () => handlePatchActiveBarMeta({ anacrusis: !safeBar?.anacrusis }) },
+      { id: 'free-time', category: 'Bar Structure', label: 'Toggle Free Time Measure', run: () => handlePatchActiveBarMeta({ freeTime: !safeBar?.freeTime }) },
+      { id: 'dbl-bar', category: 'Bar Structure', label: 'Toggle Double Barline (||)', run: () => handlePatchActiveBarMeta({ doubleBarline: !safeBar?.doubleBarline }) },
+      { id: 'fermata', category: 'Bar Structure', label: 'Toggle Fermata Hold (𝄐)', run: () => handlePatchActiveBarMeta({ fermata: !safeBar?.fermata }) },
+      { id: 'swing-8', category: 'Bar Structure', label: 'Swing / Triplet Feel (8th)', run: () => handlePatchActiveBarMeta({ tripletFeel: safeBar?.tripletFeel === '8th' ? 'none' : '8th' }) },
+      { id: 'auto-lr', category: 'Track', label: 'Toggle Auto Let Ring on Track', run: handleAutoLetRingToggle },
+      { id: 'scale-2x', category: 'Transform', label: 'Double Selection Durations (2×)', run: () => handleScaleDurations(2) },
+      { id: 'scale-half', category: 'Transform', label: 'Halve Selection Durations (½×)', run: () => handleScaleDurations(0.5) },
+      { id: 'ripple-ins', category: 'Transform', label: 'Ripple Insert Empty Beat', shortcut: 'Insert', run: handleRippleInsertBeat },
+      { id: 'ripple-del', category: 'Transform', label: 'Ripple Delete Beat', run: handleRippleDeleteBeat },
+      { id: 'paste-fx', category: 'Transform', label: 'Paste Effects Only (Keep Pitches)', run: handlePasteEffectsOnly },
+      { id: 'trans-up-oct', category: 'Transpose', label: 'Transpose +1 Octave (+12 semitones)', run: () => handleSmartTranspose('chromatic', 12) },
+      { id: 'trans-dn-oct', category: 'Transpose', label: 'Transpose −1 Octave (−12 semitones)', run: () => handleSmartTranspose('chromatic', -12) },
+      { id: 'trans-dia-up', category: 'Transpose', label: 'Transpose Diatonic +1 Scale Degree', run: () => handleSmartTranspose('diatonic', 1) },
+      { id: 'trans-dia-dn', category: 'Transpose', label: 'Transpose Diatonic −1 Scale Degree', run: () => handleSmartTranspose('diatonic', -1) },
+    ],
+    [
+      handleAutoDetectChord,
+      handleAutoFixArticulations,
+      handleAutoLetRingToggle,
+      handleBarArranger,
+      handleCompleteReduceBars,
+      handleFixAllSafe,
+      handlePasteEffectsOnly,
+      handlePatchActiveBarMeta,
+      handlePromptBeatAnnotation,
+      handleRippleDeleteBeat,
+      handleRippleInsertBeat,
+      handleScaleDurations,
+      handleSelectDuration,
+      handleSetBrush,
+      handleSetFade,
+      handleSetPickStroke,
+      handleSetSlideKind,
+      handleSetTremoloPick,
+      handleSetTuplet,
+      handleSetVibratoKind,
+      handleSetWhammy,
+      handleSmartTranspose,
+      handleToggleDoubleDotted,
+      handleToggleFlag,
+      handleToggleHarmonic,
+      handleToggleTechnique,
+      handleToggleTrill,
+      safeBar?.anacrusis,
+      safeBar?.doubleBarline,
+      safeBar?.fermata,
+      safeBar?.freeTime,
+      safeBar?.tripletFeel,
+    ],
+  );
+
   const handleCanvasKeyDown = useCallback(
     (e: KeyboardEvent<HTMLDivElement>) => {
       const key = e.key;
@@ -915,7 +1413,7 @@ export function TabBuilderEditor({
         return;
       }
 
-      if ((mod && key === 'Enter') || key === 'Insert') {
+      if (mod && key === 'Enter') {
         e.preventDefault();
         const next = insertMeasureAfter(bars, safeCursor.barIndex);
         commitBars(next, `Inserted bar after bar ${safeCursor.barIndex + 1}`);
@@ -925,6 +1423,12 @@ export function TabBuilderEditor({
           stepInBar: 0,
           stringIndex: safeCursor.stringIndex,
         });
+        return;
+      }
+
+      if (key === 'Insert') {
+        e.preventDefault();
+        handleRippleInsertBeat();
         return;
       }
 
@@ -1009,13 +1513,10 @@ export function TabBuilderEditor({
       if (key === 'ArrowUp' || key === 'ArrowDown') {
         e.preventDefault();
         digitBufRef.current = null;
-        // Alt+Shift+Up/Down: transpose selection or note by ±1 semitone
+        // Alt+Shift+Up/Down: smart transpose selection or note by ±1 semitone (auto string re-voicing)
         if (e.altKey && e.shiftKey) {
           const deltaSemi = key === 'ArrowUp' ? 1 : -1;
-          commitBars(
-            transposeNotes(bars, safeCursor, safeSelection, deltaSemi, tuning),
-            `Transposed ${deltaSemi > 0 ? '+1' : '-1'} semitone`,
-          );
+          handleSmartTranspose('chromatic', deltaSemi);
           return;
         }
         // Alt+Up/Down: Guitar-Pro string shift preserving exact MIDI pitch
@@ -1082,6 +1583,11 @@ export function TabBuilderEditor({
         handleToggleDotted();
         return;
       }
+      if (key === '>' && e.shiftKey && e.code === 'Period') {
+        e.preventDefault();
+        handleToggleDoubleDotted();
+        return;
+      }
 
       if (key === '/') {
         e.preventDefault();
@@ -1107,10 +1613,56 @@ export function TabBuilderEditor({
         return;
       }
 
+      if (key === ';') {
+        e.preventDefault();
+        handleToggleAccent();
+        return;
+      }
+      if (key === ':') {
+        e.preventDefault();
+        handleToggleFlag('heavyAccent');
+        return;
+      }
+
       const lower = key.toLowerCase();
       if (lower === 'm' && e.shiftKey) {
         e.preventDefault();
         handleEditBarLabel(safeCursor.barIndex);
+        return;
+      }
+      if (lower === 't' && e.shiftKey) {
+        e.preventDefault();
+        handlePromptBeatAnnotation();
+        return;
+      }
+      if (lower === 'b' && e.shiftKey) {
+        e.preventDefault();
+        handleSetWhammy('dive');
+        return;
+      }
+      if (lower === 's' && e.shiftKey) {
+        e.preventDefault();
+        handleToggleFlag('staccato');
+        return;
+      }
+      if (lower === 'v' && e.shiftKey) {
+        e.preventDefault();
+        handleSetVibratoKind('wide');
+        return;
+      }
+      if (lower === 't') {
+        e.preventDefault();
+        handleToggleFlag('tapped');
+        return;
+      }
+      if (lower === 'g') {
+        e.preventDefault();
+        handleToggleFlag('grace');
+        return;
+      }
+      if (lower === 'a') {
+        e.preventDefault();
+        handleAutoDetectChord();
         return;
       }
       if (lower === 'x') {
@@ -1128,12 +1680,7 @@ export function TabBuilderEditor({
         handleToggleLetRing();
         return;
       }
-      if (lower === 'a' || key === '>') {
-        e.preventDefault();
-        handleToggleAccent();
-        return;
-      }
-      if (lower === 'n') {
+      if (lower === 'n' || lower === 'y') {
         e.preventDefault();
         handleToggleHarmonic('natural');
         return;
@@ -1165,7 +1712,7 @@ export function TabBuilderEditor({
         handleToggleTechnique(techMap[lower]!);
         return;
       }
-      if (lower === 't' || lower === 'l') {
+      if (lower === 'l') {
         e.preventDefault();
         handleToggleTie();
         return;
@@ -1185,16 +1732,24 @@ export function TabBuilderEditor({
       applyFret,
       bars,
       commitBars,
+      handleAutoDetectChord,
       handleClearSelectionOrNote,
       handleCutSelectionOrNote,
       handleDuplicateBarAt,
       handleEditBarLabel,
+      handlePromptBeatAnnotation,
       handleRedo,
+      handleRippleInsertBeat,
       handleSelectAllBars,
       handleSelectDuration,
+      handleSetVibratoKind,
+      handleSetWhammy,
+      handleSmartTranspose,
       handleToggleAccent,
       handleToggleDeadNote,
       handleToggleDotted,
+      handleToggleDoubleDotted,
+      handleToggleFlag,
       handleToggleGhostNote,
       handleToggleHarmonic,
       handleToggleLetRing,
@@ -1210,11 +1765,48 @@ export function TabBuilderEditor({
     ],
   );
 
+  const handleChangeSpeedRamp = useCallback(
+    (next: SpeedRampConfig) => {
+      const wasEnabled = speedRampConfigRef.current.enabled;
+      const startChanged = next.startValue !== speedRampConfigRef.current.startValue;
+      setSpeedRampConfig(next);
+      speedRampConfigRef.current = next;
+
+      if (next.enabled && (!wasEnabled || startChanged)) {
+        const fresh = createInitialSpeedRampState(next, TAB_SPEED_RAMP_BOUNDS);
+        setSpeedRampState(fresh);
+        speedRampStateRef.current = fresh;
+        lastRampIterationRef.current = 0;
+        const ratio = Math.max(0.25, Math.min(1.5, next.startValue / 100));
+        setSpeedRatio(ratio);
+        updateExercisePrefs('tabPlayer', { speedRatio: ratio });
+        if (!loopEnabledRef.current) {
+          setLoopEnabled(true);
+        }
+      }
+    },
+    [updateExercisePrefs],
+  );
+
+  const handleResetSpeedRamp = useCallback(() => {
+    const fresh = createInitialSpeedRampState(speedRampConfigRef.current, TAB_SPEED_RAMP_BOUNDS);
+    setSpeedRampState(fresh);
+    speedRampStateRef.current = fresh;
+    lastRampIterationRef.current = 0;
+    const ratio = Math.max(0.25, Math.min(1.5, fresh.currentValue / 100));
+    setSpeedRatio(ratio);
+    updateExercisePrefs('tabPlayer', { speedRatio: ratio });
+    setStatusMessage(`Speed ramp reset to ${fresh.currentValue}%`);
+  }, [updateExercisePrefs]);
+
   const matchEntries = Object.values(matchMap);
   const matchHitCount = matchEntries.filter((v) => v === 'hit').length;
   const matchTotalCount = matchEntries.length;
   const matchAccuracyPct =
     matchTotalCount > 0 ? Math.round((matchHitCount / matchTotalCount) * 100) : 0;
+  useEffect(() => {
+    matchAccuracyRef.current = matchTotalCount > 0 ? matchAccuracyPct : null;
+  }, [matchAccuracyPct, matchTotalCount]);
 
   return (
     <div className={styles.editor}>
@@ -1233,6 +1825,8 @@ export function TabBuilderEditor({
         countInStatus={countInStatus}
         bpm={effectiveBpm}
         speedRatio={speedRatio}
+        speedRampConfig={speedRampConfig}
+        speedRampState={speedRampState}
         isBarTempoOverride={hasAnyBarTempo}
         volume={volume}
         sections={sections}
@@ -1266,8 +1860,15 @@ export function TabBuilderEditor({
         onChangeSpeedRatio={(next) => {
           const clamped = Math.max(0.25, Math.min(1.5, Math.round(next * 100) / 100));
           setSpeedRatio(clamped);
+          setSpeedRampState((prev) => ({
+            ...prev,
+            currentValue: Math.round(clamped * 100),
+            reachedTarget: Math.round(clamped * 100) >= speedRampConfigRef.current.targetValue,
+          }));
           updateExercisePrefs('tabPlayer', { speedRatio: clamped });
         }}
+        onChangeSpeedRamp={handleChangeSpeedRamp}
+        onResetSpeedRamp={handleResetSpeedRamp}
         onChangeVolume={setVolume}
         onJumpToSection={handleJumpToSection}
         onChangeTimeSig={(beats, beatType) =>
@@ -1287,14 +1888,77 @@ export function TabBuilderEditor({
         onToggleGhostNote={handleToggleGhostNote}
         onToggleLetRing={handleToggleLetRing}
         onToggleAccent={handleToggleAccent}
-        onToggleHarmonic={handleToggleHarmonic}
         onToggleTie={handleToggleTie}
         onClearSelectionOrNote={handleClearSelectionOrNote}
         onToggleAutoAdvance={() => setAutoAdvance((v) => !v)}
         onToggleGuitarInput={handleToggleGuitarInput}
+        onOpenCommandPalette={() => setCommandPaletteOpen(true)}
         onOpenShortcuts={() => setShortcutsOpen(true)}
         onUndo={handleUndo}
         onRedo={handleRedo}
+        effectsMenuSlot={
+          <TabEffectsPopover
+            activeNote={activeNote}
+            activeColumn={activeCol}
+            activeDuration={displayedDuration}
+            onToggleHarmonic={handleToggleHarmonic}
+            onToggleFlag={handleToggleFlag}
+            onSetSlideKind={handleSetSlideKind}
+            onSetVibratoKind={handleSetVibratoKind}
+            onSetWhammy={handleSetWhammy}
+            onSetTremoloPick={handleSetTremoloPick}
+            onToggleTrill={handleToggleTrill}
+            onSetFade={handleSetFade}
+            onSetFinger={handleSetFinger}
+            onSetDynamic={handleSetDynamic}
+            onSetPickStroke={handleSetPickStroke}
+            onSetBrush={handleSetBrush}
+            onSetHairpin={handleSetHairpin}
+            onToggleDoubleDotted={handleToggleDoubleDotted}
+            onSetTuplet={handleSetTuplet}
+            onSelectDuration={handleSelectDuration}
+          />
+        }
+        toolsMenuSlot={
+          <TabToolsPopover
+            activeBar={safeBar}
+            activeColumn={activeCol}
+            capo={effectiveCapo}
+            autoLetRing={effectiveAutoLetRing}
+            canPasteEffects={noteClipboard !== null}
+            onPatchBarMeta={handlePatchActiveBarMeta}
+            onChangeCapo={handleCapoChange}
+            onToggleAutoLetRing={handleAutoLetRingToggle}
+            onAutoDetectChord={handleAutoDetectChord}
+            onSetChordName={(chordName) =>
+              commitBars(setColumnMeta(bars, safeCursor, { chordName }), 'Updated chord symbol')
+            }
+            onSetAnnotation={(annotation) =>
+              commitBars(setColumnMeta(bars, safeCursor, { annotation }), 'Updated beat annotation')
+            }
+            onSetLyric={(lyric) =>
+              commitBars(setColumnMeta(bars, safeCursor, { lyric }), 'Updated lyric syllable')
+            }
+            onBarArranger={handleBarArranger}
+            onCompleteReduceBars={handleCompleteReduceBars}
+            onTrimOverlaps={() => handleTrimOverlaps()}
+            onAutoFixArticulations={handleAutoFixArticulations}
+            onScaleDurations={handleScaleDurations}
+            onRippleInsertBeat={handleRippleInsertBeat}
+            onRippleDeleteBeat={handleRippleDeleteBeat}
+            onPasteEffectsOnly={handlePasteEffectsOnly}
+            onTranspose={handleSmartTranspose}
+          />
+        }
+        validationSlot={
+          <TabValidationPopover
+            report={scoreValidation}
+            openSignal={validationOpenSignal}
+            onJumpToIssue={handleJumpToIssue}
+            onFixIssue={handleFixIssue}
+            onFixAllSafe={handleFixAllSafe}
+          />
+        }
       />
 
       <TabBuilderCanvas
@@ -1339,30 +2003,54 @@ export function TabBuilderEditor({
         onCycleVolta={handleCycleVolta}
         onEditLabel={handleEditBarLabel}
         onEditTempo={handleEditBarTempo}
+        onToggleAnacrusis={(idx) =>
+          commitBars(
+            updateMeasureMeta(bars, idx, { anacrusis: !bars[idx]?.anacrusis }),
+            `Toggled pickup bar on bar ${idx + 1}`,
+          )
+        }
+        onToggleFreeTime={(idx) =>
+          commitBars(
+            updateMeasureMeta(bars, idx, { freeTime: !bars[idx]?.freeTime }),
+            `Toggled free time on bar ${idx + 1}`,
+          )
+        }
+        onToggleDoubleBarline={(idx) =>
+          commitBars(
+            updateMeasureMeta(bars, idx, { doubleBarline: !bars[idx]?.doubleBarline }),
+            `Toggled double barline on bar ${idx + 1}`,
+          )
+        }
+        onTrimBarOverlaps={(idx) => handleTrimOverlaps(idx)}
         onDelete={handleDeleteBarAt}
       />
 
       <div className={styles.shortcutStrip}>
         <span>
-          <kbd>Right-Click Bar</kbd> Insert / Repeats / Voltas / Tempo
+          <kbd>⌘E</kbd> Command Palette · <kbd>F4</kbd> Check Score
         </span>
         <span>
-          <kbd>⌘C</kbd>/<kbd>⌘X</kbd>/<kbd>⌘V</kbd> Copy/Cut/Paste
+          <kbd>H</kbd> Smart H/P · <kbd>T</kbd> Tap · <kbd>G</kbd> Grace · <kbd>L</kbd> Tie · <kbd>;</kbd> Accent · <kbd>A</kbd> Chord
         </span>
         <span>
-          <kbd>⌥↑↓</kbd> Shift String · <kbd>⇧⌥↑↓</kbd> Transpose
+          <kbd>⌥↑↓</kbd> Shift String · <kbd>⇧⌥↑↓</kbd> Smart Transpose
         </span>
         <span>
-          <kbd>L</kbd> Tie · <kbd>O</kbd> Ghost · <kbd>I</kbd> Let Ring · <kbd>A</kbd> Accent · <kbd>X</kbd> Dead
-        </span>
-        <span>
-          <kbd>[</kbd>/<kbd>]</kbd> Repeats · <kbd>?</kbd> All Shortcuts
+          <kbd>Right-Click Bar</kbd> Structure · <kbd>?</kbd> All Shortcuts
         </span>
       </div>
 
       <p role="status" className="sr-only">
         {statusMessage}
       </p>
+
+      {commandPaletteOpen && (
+        <TabCommandPalette
+          open={commandPaletteOpen}
+          commands={paletteCommands}
+          onClose={() => setCommandPaletteOpen(false)}
+        />
+      )}
 
       {shortcutsOpen && (
         <TabShortcutsModal open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />

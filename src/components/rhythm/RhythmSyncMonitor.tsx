@@ -17,8 +17,17 @@ import { getWebChannelOptions, type WebInputChannelMode } from '../../audio/chan
 import { rhythmInput } from '../../audio/rhythmInput';
 import { usePractice } from '../../state/store';
 import { getExerciseStats } from '../../domain/progress';
+import {
+  advanceSpeedRampOnPass,
+  createDefaultBpmRampConfig,
+  createInitialSpeedRampState,
+  GALLOP_BPM_RAMP_BOUNDS,
+  type SpeedRampConfig,
+  type SpeedRampState,
+} from '../../domain/speedRamp';
 import type { ClickSubdivision } from '../../audio/nativeRhythmBridge';
 import { Badge, Button, Card, SegmentedControl } from '../ui/Primitives';
+import { SpeedRampControl } from '../ui/SpeedRampControl';
 import { RhythmSyncCanvas, type RhythmCanvasStateRef } from './RhythmSyncCanvas';
 import { TimingTelemetryCard } from './TimingTelemetryCard';
 import styles from './RhythmSyncMonitor.module.css';
@@ -65,6 +74,26 @@ export function RhythmSyncMonitor({ initialPatternId, initialBpm }: RhythmSyncMo
   const [bpm, setBpm] = useState<number>(
     () => initialBpm ?? data.lastBpmByExercise[pattern.linkedExerciseId] ?? pattern.defaultBpm,
   );
+  const [speedRampConfig, setSpeedRampConfig] = useState<SpeedRampConfig>(() =>
+    createDefaultBpmRampConfig(
+      initialBpm ?? data.lastBpmByExercise[pattern.linkedExerciseId] ?? pattern.defaultBpm,
+      GALLOP_BPM_RAMP_BOUNDS,
+    ),
+  );
+  const [speedRampState, setSpeedRampState] = useState<SpeedRampState>(() =>
+    createInitialSpeedRampState(
+      createDefaultBpmRampConfig(
+        initialBpm ?? data.lastBpmByExercise[pattern.linkedExerciseId] ?? pattern.defaultBpm,
+        GALLOP_BPM_RAMP_BOUNDS,
+      ),
+      GALLOP_BPM_RAMP_BOUNDS,
+    ),
+  );
+  const speedRampConfigRef = useRef(speedRampConfig);
+  const speedRampStateRef = useRef(speedRampState);
+  const lastRampBarRef = useRef(0);
+  const recentAccuracyRef = useRef<number | null>(null);
+  const updateBpmRef = useRef<(next: number) => void>(() => {});
   const [clickSubdivision, setClickSubdivision] = useState<ClickSubdivision>(
     savedGallop.clickSubdivision,
   );
@@ -145,6 +174,22 @@ export function RhythmSyncMonitor({ initialPatternId, initialBpm }: RhythmSyncMo
       const curState = canvasStateRef.current;
 
       if (slotInBar === 0) {
+        if (step.barIndex > lastRampBarRef.current && speedRampConfigRef.current.enabled) {
+          lastRampBarRef.current = step.barIndex;
+          const rampRes = advanceSpeedRampOnPass(
+            speedRampConfigRef.current,
+            speedRampStateRef.current,
+            GALLOP_BPM_RAMP_BOUNDS,
+            recentAccuracyRef.current,
+          );
+          speedRampStateRef.current = rampRes.state;
+          setSpeedRampState(rampRes.state);
+          if (rampRes.stepped) {
+            updateBpmRef.current(rampRes.nextValue);
+          }
+        } else if (step.barIndex < lastRampBarRef.current) {
+          lastRampBarRef.current = step.barIndex;
+        }
         curState.barIndex = step.barIndex;
         curState.barStartAudioTime = step.audioTime;
         curState.barDurationSec = step.barDurationSec;
@@ -307,6 +352,7 @@ export function RhythmSyncMonitor({ initialPatternId, initialBpm }: RhythmSyncMo
       canvasStateRef.current.samples = [];
       canvasStateRef.current.markers = [];
       const startAt = engine.start();
+      lastRampBarRef.current = 0;
       canvasStateRef.current.barIndex = 0;
       canvasStateRef.current.barStartAudioTime = startAt;
       canvasStateRef.current.barDurationSec = (60 / engine.tempo) * 4;
@@ -327,11 +373,52 @@ export function RhythmSyncMonitor({ initialPatternId, initialBpm }: RhythmSyncMo
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [togglePlay]);
 
-  const updateBpm = (next: number) => {
-    const clamped = Math.max(40, Math.min(260, Math.round(next)));
-    setBpm(clamped);
-    rememberExerciseBpm(pattern.linkedExerciseId, clamped);
-  };
+  const updateBpm = useCallback(
+    (next: number) => {
+      const clamped = Math.max(40, Math.min(240, Math.round(next)));
+      setBpm(clamped);
+      setSpeedRampState((prev) => {
+        const nextState = {
+          ...prev,
+          currentValue: clamped,
+          reachedTarget: clamped >= speedRampConfigRef.current.targetValue,
+        };
+        speedRampStateRef.current = nextState;
+        return nextState;
+      });
+      rememberExerciseBpm(pattern.linkedExerciseId, clamped);
+    },
+    [pattern.linkedExerciseId, rememberExerciseBpm],
+  );
+
+  useEffect(() => {
+    updateBpmRef.current = updateBpm;
+  }, [updateBpm]);
+
+  const handleChangeSpeedRamp = useCallback(
+    (next: SpeedRampConfig) => {
+      const wasEnabled = speedRampConfigRef.current.enabled;
+      const startChanged = next.startValue !== speedRampConfigRef.current.startValue;
+      setSpeedRampConfig(next);
+      speedRampConfigRef.current = next;
+      if (next.enabled && (!wasEnabled || startChanged)) {
+        const fresh = createInitialSpeedRampState(next, GALLOP_BPM_RAMP_BOUNDS);
+        setSpeedRampState(fresh);
+        speedRampStateRef.current = fresh;
+        lastRampBarRef.current = canvasStateRef.current.barIndex;
+        updateBpm(next.startValue);
+      }
+    },
+    [updateBpm],
+  );
+
+  const handleResetSpeedRamp = useCallback(() => {
+    const fresh = createInitialSpeedRampState(speedRampConfigRef.current, GALLOP_BPM_RAMP_BOUNDS);
+    setSpeedRampState(fresh);
+    speedRampStateRef.current = fresh;
+    lastRampBarRef.current = canvasStateRef.current.barIndex;
+    updateBpm(fresh.currentValue);
+  }, [updateBpm]);
 
   const handleLogBpm = () => {
     logBpm(pattern.linkedExerciseId, bpm, pattern.subdivision, `${pattern.title} sync (${stats.onGridPercent}% on-grid)`);
@@ -340,6 +427,9 @@ export function RhythmSyncMonitor({ initialPatternId, initialBpm }: RhythmSyncMo
   };
 
   const stats = computeTimingStats(judgments);
+  useEffect(() => {
+    recentAccuracyRef.current = judgments.length > 0 ? stats.onGridPercent : null;
+  }, [judgments.length, stats.onGridPercent]);
   const exerciseStats = getExerciseStats(pattern.linkedExerciseId, data.bpmLogs);
   const isConnected = inputSnap.status === 'connected';
   const gatePercent = Math.min(100, Math.round((inputSnap.threshold / 0.25) * 100));
@@ -563,6 +653,19 @@ export function RhythmSyncMonitor({ initialPatternId, initialBpm }: RhythmSyncMo
             onChange={(e) => updateBpm(Number(e.target.value))}
             aria-label="Tempo slider"
           />
+
+          <div className={styles.calibrateRow}>
+            <span className={styles.calHint}>Skill Ladder</span>
+            <SpeedRampControl
+              config={speedRampConfig}
+              state={speedRampState}
+              bounds={GALLOP_BPM_RAMP_BOUNDS}
+              passNoun="bars"
+              supportsAccuracyGate
+              onChangeConfig={handleChangeSpeedRamp}
+              onResetRamp={handleResetSpeedRamp}
+            />
+          </div>
 
           <div className={styles.calibrateRow}>
             <span className={styles.calHint}>Click Subdivision</span>
