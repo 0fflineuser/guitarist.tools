@@ -665,6 +665,11 @@ fn spawn_uvicorn(
     .env("TRACKS_MODELS_DIR", models_dir)
     .stdout(Stdio::null())
     .stderr(stderr_stdio);
+    if let Some(ca_bundle) = python_env::ca_bundle_for_python(python_path) {
+        cmd.env("SSL_CERT_FILE", &ca_bundle)
+            .env("REQUESTS_CA_BUNDLE", &ca_bundle)
+            .env("CURL_CA_BUNDLE", &ca_bundle);
+    }
     apply_no_window(&mut cmd);
     cmd.spawn()
         .map_err(|e| format!("Failed to launch local Python engine: {e}"))
