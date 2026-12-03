@@ -24,6 +24,7 @@ __pycache__/
 .vscode/*
 !.vscode/extensions.json
 .idea
+.ropeproject/
 .DS_Store
 *.suo
 *.ntvs*
