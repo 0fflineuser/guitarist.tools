@@ -2,7 +2,7 @@ import { Link } from 'react-router-dom';
 import { Badge, Card } from '../ui/Primitives';
 import styles from '../../pages/TrackExtractionPage.module.css';
 
-const RELEASES_URL = 'https://github.com/mgechev/guitarist.tools/releases';
+const RELEASES_URL = 'https://github.com/Guitarist-Tools/guitarist.tools/releases/latest';
 
 /**
  * Shown in the Web app when visiting Studio -> Track Extraction.

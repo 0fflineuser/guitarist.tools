@@ -898,4 +898,24 @@ mod tests {
         );
         assert_eq!(out, "/usr/bin:/opt/homebrew/bin:/usr/local/bin");
     }
+
+    #[test]
+    fn tracks_requirements_use_valid_python_multipart_spec() {
+        let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let reqs = std::fs::read_to_string(manifest_dir.join("tracks-engine/requirements.txt"))
+            .expect("reads tracks-engine/requirements.txt");
+        let pyproject =
+            std::fs::read_to_string(manifest_dir.join("tracks-engine/pyproject.toml"))
+                .expect("reads tracks-engine/pyproject.toml");
+
+        assert!(
+            reqs.contains("python-multipart>=0.0.12") && !reqs.contains("python-multipart>=0.12."),
+            "requirements.txt must pin valid python-multipart>=0.0.x"
+        );
+        assert!(
+            pyproject.contains("python-multipart>=0.0.12")
+                && !pyproject.contains("python-multipart>=0.12."),
+            "pyproject.toml must pin valid python-multipart>=0.0.x"
+        );
+    }
 }
