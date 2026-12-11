@@ -220,21 +220,67 @@ fn validate_release_url(url: &str) -> Result<&str, String> {
     }
 }
 
+/// Environment variables that the AppImage runtime points at its bundled files.
+/// The browser opener and the browser inherit them. Host programs then load
+/// AppImage libraries and modules instead of their own. For example, NixOS bash
+/// aborts with an undefined `rl_completion_rewrite_hook` symbol, and Python
+/// browsers fail to import `encodings` from the bundled `PYTHONHOME`.
+const APPIMAGE_RUNTIME_ENV_VARS: &[&str] = &[
+    "LD_LIBRARY_PATH",
+    "LD_PRELOAD",
+    "PYTHONHOME",
+    "PYTHONPATH",
+    "PERLLIB",
+    "GI_TYPELIB_PATH",
+    "GIO_MODULE_DIR",
+    "GDK_PIXBUF_MODULE_FILE",
+    "GSETTINGS_SCHEMA_DIR",
+    "GTK_DATA_PREFIX",
+    "GTK_EXE_PREFIX",
+    "GTK_IM_MODULE_FILE",
+    "GTK_PATH",
+    "GST_PLUGIN_PATH",
+    "GST_PLUGIN_PATH_1_0",
+    "GST_PLUGIN_SYSTEM_PATH",
+    "GST_PLUGIN_SYSTEM_PATH_1_0",
+    "GST_PLUGIN_SCANNER",
+    "GST_PLUGIN_SCANNER_1_0",
+    "GST_PTP_HELPER",
+    "GST_PTP_HELPER_1_0",
+    "GST_REGISTRY",
+    "GST_REGISTRY_1_0",
+    "GST_REGISTRY_REUSE_PLUGIN_SCANNER",
+];
+
+/// Removes AppImage-private variables from a host child process environment.
+fn sanitize_host_child_env(command: &mut std::process::Command) {
+    for name in APPIMAGE_RUNTIME_ENV_VARS {
+        command.env_remove(name);
+    }
+}
+
 fn open_url_in_system_browser(url: &str) -> Result<(), String> {
     let safe_url = validate_release_url(url)?;
 
     #[cfg(target_os = "macos")]
-    let status = std::process::Command::new("open").arg(safe_url).status();
+    let status = {
+        let mut command = std::process::Command::new("open");
+        command.arg(safe_url);
+        sanitize_host_child_env(&mut command);
+        command.status()
+    };
 
     #[cfg(target_os = "windows")]
     let status = {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         // Use rundll32 FileProtocolHandler directly instead of `cmd /C start` so no shell metacharacters are parsed.
-        std::process::Command::new("rundll32")
+        let mut command = std::process::Command::new("rundll32");
+        command
             .args(["url.dll,FileProtocolHandler", safe_url])
-            .creation_flags(CREATE_NO_WINDOW)
-            .status()
+            .creation_flags(CREATE_NO_WINDOW);
+        sanitize_host_child_env(&mut command);
+        command.status()
     };
 
     #[cfg(all(
@@ -243,9 +289,12 @@ fn open_url_in_system_browser(url: &str) -> Result<(), String> {
         not(target_os = "ios"),
         not(target_os = "android")
     ))]
-    let status = std::process::Command::new("xdg-open")
-        .arg(safe_url)
-        .status();
+    let status = {
+        let mut command = std::process::Command::new("xdg-open");
+        command.arg(safe_url);
+        sanitize_host_child_env(&mut command);
+        command.status()
+    };
 
     #[cfg(any(target_os = "ios", target_os = "android"))]
     let status: std::io::Result<std::process::ExitStatus> = {
@@ -1185,7 +1234,7 @@ mod ipc_e2e_tests;
 
 #[cfg(test)]
 mod tests {
-    use super::validate_release_url;
+    use super::{sanitize_host_child_env, validate_release_url};
 
     #[test]
     fn accepts_official_github_release_urls_and_rejects_arbitrary_urls() {
@@ -1220,6 +1269,27 @@ mod tests {
                 "https://github.com/Guitarist-Tools/guitarist.tools/releases/../../other/repo"
             )
             .is_err()
+        );
+    }
+
+    #[test]
+    fn strips_appimage_runtime_variables_from_host_commands() {
+        use std::collections::HashMap;
+        use std::ffi::OsStr;
+
+        let mut command = std::process::Command::new("xdg-open");
+        command
+            .env("LD_LIBRARY_PATH", "/tmp/appimage/usr/lib")
+            .env("PYTHONHOME", "/tmp/appimage/usr")
+            .env("DISPLAY", ":0");
+        sanitize_host_child_env(&mut command);
+        let envs: HashMap<&OsStr, Option<&OsStr>> = command.get_envs().collect();
+
+        assert_eq!(envs.get(OsStr::new("LD_LIBRARY_PATH")).copied(), Some(None));
+        assert_eq!(envs.get(OsStr::new("PYTHONHOME")).copied(), Some(None));
+        assert_eq!(
+            envs.get(OsStr::new("DISPLAY")).copied().flatten(),
+            Some(OsStr::new(":0"))
         );
     }
 }
